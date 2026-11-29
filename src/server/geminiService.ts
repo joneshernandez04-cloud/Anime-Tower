@@ -104,9 +104,19 @@ function setCachedValidation(key: string, entry: CachedValidationEntry): void {
 
 let cachedClient: GoogleGenAI | null = null;
 
+function getCleanGeminiApiKey(): string | null {
+  const raw = process.env.GEMINI_API_KEY?.trim();
+  if (!raw) return null;
+  const cleaned = raw.replace(/^["']+|["']+$/g, '').trim();
+  if (!cleaned || cleaned === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return cleaned;
+}
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = getCleanGeminiApiKey();
+  if (!apiKey) {
     return null;
   }
   if (!cachedClient) {
@@ -143,9 +153,42 @@ function isApiKeyError(error: unknown): boolean {
   const text = getErrorText(error);
   return (
     text.includes('API_KEY_INVALID') ||
+    text.includes('API key not valid') ||
     text.includes('PERMISSION_DENIED') ||
     text.includes('403')
   );
+}
+
+function isModelUnavailableError(error: unknown): boolean {
+  const text = getErrorText(error);
+  return (
+    text.includes('404') ||
+    text.includes('NOT_FOUND') ||
+    text.includes('is not found') ||
+    text.includes('not supported for generateContent')
+  );
+}
+
+function withCallTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`TIMEOUT (${timeoutMs}ms) on ${label}`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 function getOrderedAvailableModels(preferred: FreeTierModel[]): FreeTierModel[] {
@@ -160,17 +203,32 @@ function getOrderedAvailableModels(preferred: FreeTierModel[]): FreeTierModel[] 
 
 async function runAcrossModels<T>(
   preferredModels: FreeTierModel[],
-  execute: (model: FreeTierModel) => Promise<T>
+  execute: (model: FreeTierModel) => Promise<T>,
+  options: { timeoutMs?: number; maxRetriesPerModel?: number } = {}
 ): Promise<T> {
   const modelsToTry = getOrderedAvailableModels(preferredModels);
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const maxRetriesPerModel = options.maxRetriesPerModel ?? 1;
   let lastError: unknown;
 
   for (const model of modelsToTry) {
-    for (let attempt = 0; attempt <= 1; attempt += 1) {
+    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt += 1) {
       try {
-        return await execute(model);
+        return await withCallTimeout(execute(model), timeoutMs, model);
       } catch (error) {
         lastError = error;
+
+        if (isApiKeyError(error)) {
+          throw error;
+        }
+
+        if (isModelUnavailableError(error)) {
+          modelCooldownUntil.set(model, Date.now() + DAILY_QUOTA_COOLDOWN_MS);
+          console.warn(
+            `[ANIME TOWER] Model ${model} unavailable (404/NOT_FOUND); switching immediately to fallback model.`
+          );
+          break; // Move immediately to next model without retrying
+        }
 
         if (isQuotaExhaustedError(error)) {
           const errText = getErrorText(error);
@@ -178,8 +236,8 @@ async function runAcrossModels<T>(
             errText.includes('PerDay') ||
             errText.includes('per day') ||
             errText.includes('daily');
-          if (!isDailyLimit && attempt < 1) {
-            await new Promise((resolve) => setTimeout(resolve, 1200));
+          if (!isDailyLimit && attempt < maxRetriesPerModel) {
+            await new Promise((resolve) => setTimeout(resolve, 900));
             continue;
           }
           const cooldownMs = isDailyLimit
@@ -192,11 +250,14 @@ async function runAcrossModels<T>(
           break; // Move to next model
         }
 
-        if (isApiKeyError(error)) {
-          throw error;
+        if (getErrorText(error).includes('TIMEOUT')) {
+          console.warn(
+            `[ANIME TOWER] Model ${model} timed out after ${timeoutMs}ms; switching to fallback model.`
+          );
+          break; // Don't waste another full timeout on the same slow model
         }
 
-        if (attempt < 1) {
+        if (attempt < maxRetriesPerModel) {
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
@@ -1168,40 +1229,49 @@ async function runGeminiJudge(
     playerAnswer: userAnswer,
   });
 
-  const response = await runAcrossModels(VALIDATION_MODEL_ORDER, (model) => {
-    const thinkingLevel = strictSecondCheck
-      ? ThinkingLevel.MEDIUM
-      : ThinkingLevel.LOW;
+  const response = await runAcrossModels(
+    VALIDATION_MODEL_ORDER,
+    (model) => {
+      // gemini-3.1-flash-lite supports ThinkingLevel.MINIMAL (fastest, ~0.5-1.5s),
+      // while gemini-4-hydrogen requires at least ThinkingLevel.LOW.
+      const thinkingLevel =
+        model === 'gemini-3.1-flash-lite'
+          ? strictSecondCheck
+            ? ThinkingLevel.LOW
+            : ThinkingLevel.MINIMAL
+          : ThinkingLevel.LOW;
 
-    return ai.models.generateContent({
-      model,
-      contents: payload,
-      config: {
-        systemInstruction,
-        thinkingConfig: {
-          thinkingLevel,
-        },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            isValid: { type: Type.BOOLEAN },
-            canonicalAnswer: { type: Type.STRING },
-            confidence: { type: Type.NUMBER },
-            reason: { type: Type.STRING },
-            alreadyUsed: { type: Type.BOOLEAN },
+      return ai.models.generateContent({
+        model,
+        contents: payload,
+        config: {
+          systemInstruction,
+          thinkingConfig: {
+            thinkingLevel,
           },
-          required: [
-            'isValid',
-            'canonicalAnswer',
-            'confidence',
-            'reason',
-            'alreadyUsed',
-          ],
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              isValid: { type: Type.BOOLEAN },
+              canonicalAnswer: { type: Type.STRING },
+              confidence: { type: Type.NUMBER },
+              reason: { type: Type.STRING },
+              alreadyUsed: { type: Type.BOOLEAN },
+            },
+            required: [
+              'isValid',
+              'canonicalAnswer',
+              'confidence',
+              'reason',
+              'alreadyUsed',
+            ],
+          },
         },
-      },
-    });
-  });
+      });
+    },
+    { timeoutMs: 6500, maxRetriesPerModel: 0 }
+  );
 
   const text = (response.text ?? '{}').trim();
   const parsed = JSON.parse(text) as Partial<GeminiValidationPayload>;
@@ -1300,6 +1370,7 @@ export async function validateAnswerWithAI(params: {
   }
 
   try {
+    const startedAt = Date.now();
     let verdict = await runGeminiJudge(ai, {
       question,
       userAnswer,
@@ -1309,20 +1380,28 @@ export async function validateAnswerWithAI(params: {
 
     let doubleChecked = false;
 
-    // Second check when Gemini is uncertain around the configurable threshold
+    // Second check only when Gemini is uncertain AND we still have comfortable latency budget
     if (
       verdict.isValid &&
       !verdict.alreadyUsed &&
       verdict.confidence < threshold &&
-      verdict.confidence >= 0.45
+      verdict.confidence >= 0.45 &&
+      Date.now() - startedAt < 4500
     ) {
       doubleChecked = true;
-      verdict = await runGeminiJudge(ai, {
-        question,
-        userAnswer,
-        usedAnswers,
-        strictSecondCheck: true,
-      });
+      try {
+        verdict = await runGeminiJudge(ai, {
+          question,
+          userAnswer,
+          usedAnswers,
+          strictSecondCheck: true,
+        });
+      } catch (secondError) {
+        console.warn(
+          '[ANIME TOWER] Gemini second-check skipped after error:',
+          getErrorText(secondError)
+        );
+      }
     }
 
     const canonicalName = verdict.canonicalAnswer || userAnswer.trim();
@@ -1406,10 +1485,10 @@ export async function validateAnswerWithAI(params: {
       'Error temporal de conexión con el validador IA. Puedes reintentar sin penalización.';
     if (isQuotaExhaustedError(error)) {
       reason =
-        'Se alcanzó temporalmente el límite de cuota del validador IA. Intenta de nuevo en unos segundos o prueba otra respuesta conocida.';
+        'Se alcanzó temporalmente el límite gratuito del validador IA. Intenta de nuevo en unos segundos o prueba otra respuesta conocida.';
     } else if (isApiKeyError(error)) {
       reason =
-        'La clave de API de IA no es válida o no tiene permisos. Revisa Settings > Secrets.';
+        'La clave GEMINI_API_KEY configurada en el servidor no es válida o no tiene permisos. Revísala en las variables de entorno sin comillas.';
     }
 
     return {

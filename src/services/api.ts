@@ -315,7 +315,7 @@ export async function validatePlayerAnswer(params: {
     return await postJsonWithRetry<ValidationResult>(
       '/api/answers/validate',
       params,
-      { timeoutMs: 9_000, maxRetries: 1, retryBaseDelayMs: 280 }
+      { timeoutMs: 16_000, maxRetries: 0 }
     );
   } catch {
     return {

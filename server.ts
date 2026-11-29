@@ -69,10 +69,12 @@ async function startServer() {
   const roomManager = new RoomManager();
 
   app.get('/api/health', (_req, res) => {
+    const cleanKey = (process.env.GEMINI_API_KEY ?? '')
+      .trim()
+      .replace(/^["']+|["']+$/g, '')
+      .trim();
     const geminiConfigured = Boolean(
-      process.env.GEMINI_API_KEY &&
-        process.env.GEMINI_API_KEY.trim() !== '' &&
-        process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
+      cleanKey !== '' && cleanKey !== 'MY_GEMINI_API_KEY'
     );
     res.json({ status: 'ok', geminiConfigured });
   });
