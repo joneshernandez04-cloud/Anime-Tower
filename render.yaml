@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: anime-tower
+    runtime: node
+    plan: free
+    region: virginia
+    autoDeploy: true
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: GEMINI_API_KEY
+        sync: false

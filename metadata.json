@@ -1,0 +1,6 @@
+{
+  "name": "ANIME TOWER",
+  "description": "Juego web de trivia estratégica de anime de siete niveles con validación inteligente y partidas ilimitadas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

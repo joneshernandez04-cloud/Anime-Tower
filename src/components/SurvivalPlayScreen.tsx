@@ -1,0 +1,1509 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { findUsedCollision } from '../game/matcher';
+import {
+  buildInfiniteSeedQuestions,
+  mergeUniqueUpcomingQuestions,
+  selectPredictiveFloor7Question,
+} from '../game/questionBank';
+import {
+  calculateLevelScore,
+  getDifficultyForLevel,
+  getInfiniteTierLabel,
+  getInfiniteTrapTier,
+  LOCAL_BANK_MAX_FLOOR,
+  QUESTION_TIME_LIMIT_SECONDS,
+  TOTAL_TOWER_LEVELS,
+} from '../game/scoring';
+import { soundEngine } from '../game/sound';
+import {
+  loadRecentQuestionIds,
+  recordRecentQuestions,
+} from '../game/storage';
+import {
+  applySurvivalLifeLoss,
+  buildSurvivalPodium,
+  createSurvivalPlayers,
+  getAvailableSurvivalTopics,
+  getNextLivingPlayerIndex,
+  getPoolTopicsByFilter,
+  SURVIVAL_SEAT_META,
+} from '../game/survivalEngine';
+import type {
+  GameSettings,
+  SurvivalConfig,
+  SurvivalMatchSummary,
+  SurvivalPlayerState,
+  SurvivalSeatSlot,
+  SurvivalTowerRecord,
+  SurvivalUsedAnswerRecord,
+  TopicDefinition,
+  TowerLevelStatus,
+  TowerQuestion,
+} from '../game/types';
+import { PixelIcon } from '../pixel/PixelIcons';
+import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
+import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
+import {
+  fetchInfiniteNextQuestions,
+  validatePlayerAnswer,
+} from '../services/api';
+import {
+  SurvivalRouletteStage,
+  type SurvivalCasualtyNotice,
+} from './SurvivalRouletteStage';
+import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+
+interface SurvivalPlayScreenProps {
+  config: SurvivalConfig;
+  settings: GameSettings;
+  runKey: number;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  onFinish: (summary: SurvivalMatchSummary) => void;
+  onRestartMatch: () => void;
+  onExitToSetup: () => void;
+  onPauseStateChange: (paused: boolean) => void;
+}
+
+type SurvivalPhase = 'roulette' | 'handoff' | 'active';
+
+interface TowerFloorRecord {
+  level: number;
+  status: 'completed' | 'failed';
+  answer?: string;
+  playerSlot: SurvivalSeatSlot;
+}
+
+type FeedbackState =
+  | { type: 'idle' }
+  | { type: 'accepted'; message: string; points: number }
+  | { type: 'invalid'; message: string }
+  | { type: 'duplicate'; message: string }
+  | { type: 'error'; message: string }
+  | { type: 'timeout'; message: string };
+
+const TIMER_SEGMENTS = Array.from(
+  { length: QUESTION_TIME_LIMIT_SECONDS },
+  (_, idx) => idx + 1
+);
+
+export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
+  config,
+  settings,
+  runKey,
+  soundEnabled,
+  onToggleSound,
+  onFinish,
+  onRestartMatch,
+  onExitToSetup,
+  onPauseStateChange,
+}) => {
+  const [players, setPlayers] = useState<SurvivalPlayerState[]>(() =>
+    createSurvivalPlayers(config)
+  );
+  const [activePlayerIndex, setActivePlayerIndex] = useState(0);
+  const [roundNumber, setRoundNumber] = useState(1);
+  const [phase, setPhase] = useState<SurvivalPhase>('roulette');
+  const [handoffReadyUnlocked, setHandoffReadyUnlocked] = useState(true);
+
+  const [currentTopic, setCurrentTopic] = useState<TopicDefinition | null>(null);
+  const [exhaustedTopicIds, setExhaustedTopicIds] = useState<string[]>([]);
+  const [lastTopicId, setLastTopicId] = useState<string | undefined>(undefined);
+  const [towerHistory, setTowerHistory] = useState<SurvivalTowerRecord[]>([]);
+  const [casualtyNotice, setCasualtyNotice] =
+    useState<SurvivalCasualtyNotice | null>(null);
+
+  // Per-tower state (resets cleanly to Floor 1 / Fácil on every newly spun tower)
+  const [questions, setQuestions] = useState<TowerQuestion[]>([]);
+  const [isPrefetching, setIsPrefetching] = useState(false);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [usedAnswers, setUsedAnswers] = useState<SurvivalUsedAnswerRecord[]>([]);
+  const [towerFloors, setTowerFloors] = useState<TowerFloorRecord[]>([]);
+  const [timeLeftMs, setTimeLeftMs] = useState(
+    QUESTION_TIME_LIMIT_SECONDS * 1000
+  );
+  const [inputValue, setInputValue] = useState('');
+  const [isValidating, setIsValidating] = useState(false);
+  const [isTransitioning, setIsTransitioning] = useState(false);
+  const [ascendingLevel, setAscendingLevel] = useState<number | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
+  const [shakeTrigger, setShakeTrigger] = useState(0);
+  const [feedback, setFeedback] = useState<FeedbackState>({ type: 'idle' });
+  const [lastClearedRecap, setLastClearedRecap] = useState<{
+    level: number;
+    playerSlot: SurvivalSeatSlot;
+    playerName: string;
+    answer: string;
+    points: number;
+  } | null>(null);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const readyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastTickSecondRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS);
+  const finishedRef = useRef(false);
+  const transitionTimeoutRef = useRef<number | null>(null);
+  const handoffDebounceRef = useRef<number | null>(null);
+  const prefetchInFlightRef = useRef(false);
+  const towerSessionRef = useRef(0);
+  const questionsRef = useRef<TowerQuestion[]>([]);
+  const usedAnswersRef = useRef<SurvivalUsedAnswerRecord[]>([]);
+
+  questionsRef.current = questions;
+  usedAnswersRef.current = usedAnswers;
+
+  // Sync pause state with parent
+  useEffect(() => {
+    onPauseStateChange(isPaused);
+  }, [isPaused, onPauseStateChange]);
+
+  // Cleanup timeouts on unmount
+  useEffect(() => {
+    return () => {
+      if (transitionTimeoutRef.current !== null) {
+        window.clearTimeout(transitionTimeoutRef.current);
+      }
+      if (handoffDebounceRef.current !== null) {
+        window.clearTimeout(handoffDebounceRef.current);
+      }
+    };
+  }, []);
+
+  // Reset full Survival match on runKey change
+  useEffect(() => {
+    towerSessionRef.current += 1;
+    finishedRef.current = false;
+    prefetchInFlightRef.current = false;
+
+    if (transitionTimeoutRef.current !== null) {
+      window.clearTimeout(transitionTimeoutRef.current);
+      transitionTimeoutRef.current = null;
+    }
+    if (handoffDebounceRef.current !== null) {
+      window.clearTimeout(handoffDebounceRef.current);
+      handoffDebounceRef.current = null;
+    }
+
+    setPlayers(createSurvivalPlayers(config));
+    setActivePlayerIndex(0);
+    setRoundNumber(1);
+    setPhase('roulette');
+    setHandoffReadyUnlocked(true);
+    setCurrentTopic(null);
+    setExhaustedTopicIds([]);
+    setLastTopicId(undefined);
+    setTowerHistory([]);
+    setCasualtyNotice(null);
+
+    setQuestions([]);
+    setIsPrefetching(false);
+    setCurrentIndex(0);
+    setUsedAnswers([]);
+    setTowerFloors([]);
+    setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
+    setInputValue('');
+    setIsValidating(false);
+    setIsTransitioning(false);
+    setAscendingLevel(null);
+    setIsPaused(false);
+    setFeedback({ type: 'idle' });
+    setLastClearedRecap(null);
+    lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+  }, [runKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activePlayer = players[activePlayerIndex] ?? players[0];
+  const activeSeat = SURVIVAL_SEAT_META[activePlayer.slot];
+
+  const totalPoolSize = useMemo(
+    () => getPoolTopicsByFilter(config.poolFilter).length,
+    [config.poolFilter]
+  );
+
+  const roulettePoolInfo = useMemo(
+    () =>
+      getAvailableSurvivalTopics(
+        config.poolFilter,
+        exhaustedTopicIds,
+        lastTopicId
+      ),
+    [config.poolFilter, exhaustedTopicIds, lastTopicId]
+  );
+
+  // Enter a newly spun tower starting cleanly at Floor 1 (Fácil)
+  const handleTopicConfirmed = useCallback((topic: TopicDefinition) => {
+    soundEngine.play('select');
+    towerSessionRef.current += 1;
+    prefetchInFlightRef.current = false;
+
+    const recentIds = loadRecentQuestionIds(topic.id);
+    const { seedQuestions } = buildInfiniteSeedQuestions(topic.id, recentIds);
+    recordRecentQuestions(
+      topic.id,
+      seedQuestions.map((q) => q.prompt)
+    );
+
+    setCurrentTopic(topic);
+    questionsRef.current = seedQuestions;
+    setQuestions(seedQuestions);
+    setCurrentIndex(0);
+    setUsedAnswers([]);
+    usedAnswersRef.current = [];
+    setTowerFloors([]);
+    setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
+    lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+    setInputValue('');
+    setIsValidating(false);
+    setIsTransitioning(false);
+    setIsPrefetching(false);
+    setAscendingLevel(null);
+    setFeedback({ type: 'idle' });
+    setLastClearedRecap(null);
+    setCasualtyNotice(null);
+    setPhase('handoff');
+    setHandoffReadyUnlocked(true);
+  }, []);
+
+  // Local predictive Floor 7 after Floor 6 + background AI prefetch strictly for Floors 8+
+  useEffect(() => {
+    if (
+      finishedRef.current ||
+      prefetchInFlightRef.current ||
+      phase === 'roulette' ||
+      !currentTopic ||
+      questions.length === 0
+    ) {
+      return;
+    }
+
+    if (questions.length < LOCAL_BANK_MAX_FLOOR) {
+      if (currentIndex < 6) return;
+      const floor7 = selectPredictiveFloor7Question({
+        topicId: currentTopic.id,
+        usedAnswers: usedAnswersRef.current,
+        askedPrompts: questions.map((q) => q.prompt),
+        askedQuestions: questions,
+        alreadyTargetedIds: [],
+      });
+      setQuestions((prev) => {
+        if (prev.some((q) => q.level === LOCAL_BANK_MAX_FLOOR)) return prev;
+        const merged = [...prev, floor7].sort((a, b) => a.level - b.level);
+        questionsRef.current = merged;
+        return merged;
+      });
+      recordRecentQuestions(currentTopic.id, [floor7.prompt]);
+      return;
+    }
+
+    // Do not call AI until Floor 6 is completed and players enter Floor 7
+    if (currentIndex < 6) return;
+
+    const targetBufferEnd = currentIndex + 4;
+    if (questions.length >= targetBufferEnd) return;
+
+    const sessionId = towerSessionRef.current;
+    const startLevel = questions.length + 1;
+    const askedPrompts = questions.map((q) => q.prompt);
+    const alreadyTargetedIds = questions
+      .filter((q) => q.level >= 7 && q.mostObviousCanonicalId)
+      .map((q) => q.mostObviousCanonicalId);
+
+    prefetchInFlightRef.current = true;
+    setIsPrefetching(true);
+
+    const batchCount = 2;
+
+    fetchInfiniteNextQuestions({
+      topicId: currentTopic.id,
+      startLevel,
+      count: batchCount,
+      usedAnswers: usedAnswersRef.current,
+      askedPrompts,
+      alreadyTargetedIds,
+      useAiGeneration: settings.useAiGeneration,
+    })
+      .then((res) => {
+        if (towerSessionRef.current !== sessionId || finishedRef.current) return;
+
+        let addedPrompts: string[] = [];
+        setQuestions((prev) => {
+          const merged = mergeUniqueUpcomingQuestions({
+            existing: prev,
+            incoming: res.questions,
+            topicId: currentTopic.id,
+            usedAnswers: usedAnswersRef.current,
+          });
+          if (merged === prev) return prev;
+          const prevLevels = new Set(prev.map((q) => q.level));
+          addedPrompts = merged
+            .filter((q) => !prevLevels.has(q.level))
+            .map((q) => q.prompt);
+          questionsRef.current = merged;
+          return merged;
+        });
+
+        if (addedPrompts.length > 0) {
+          recordRecentQuestions(currentTopic.id, addedPrompts);
+        }
+      })
+      .finally(() => {
+        if (towerSessionRef.current === sessionId) {
+          prefetchInFlightRef.current = false;
+          setIsPrefetching(false);
+        }
+      });
+  }, [
+    phase,
+    currentTopic,
+    questions,
+    currentIndex,
+    usedAnswers.length,
+    settings.useAiGeneration,
+    isPrefetching,
+  ]);
+
+  const currentQuestion = questions[currentIndex] ?? null;
+  const waitingForNextFloor = phase !== 'roulette' && !currentQuestion;
+
+  // Focus input on active turn
+  useEffect(() => {
+    if (
+      phase === 'active' &&
+      !waitingForNextFloor &&
+      !isPaused &&
+      !isTransitioning &&
+      !isValidating
+    ) {
+      inputRef.current?.focus();
+    }
+  }, [
+    phase,
+    waitingForNextFloor,
+    isPaused,
+    isTransitioning,
+    isValidating,
+    currentIndex,
+  ]);
+
+  // Focus ready button on handoff
+  useEffect(() => {
+    if (phase === 'handoff' && handoffReadyUnlocked && !isPaused) {
+      readyBtnRef.current?.focus();
+    }
+  }, [phase, handoffReadyUnlocked, isPaused]);
+
+  const handleStartTurn = useCallback(() => {
+    if (phase !== 'handoff' || !handoffReadyUnlocked || isPaused) return;
+    soundEngine.play('turnSwap');
+    setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
+    lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+    setFeedback({ type: 'idle' });
+    setInputValue('');
+    setPhase('active');
+  }, [phase, handoffReadyUnlocked, isPaused]);
+
+  // Keyboard shortcuts: Escape pauses; Enter/Space starts turn from handoff
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (finishedRef.current) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setIsPaused((prev) => !prev);
+        return;
+      }
+      if (
+        phase === 'handoff' &&
+        handoffReadyUnlocked &&
+        !isPaused &&
+        (event.key === 'Enter' || event.key === ' ')
+      ) {
+        const tag = (event.target as HTMLElement | null)?.tagName;
+        if (tag !== 'BUTTON') {
+          event.preventDefault();
+          handleStartTurn();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [phase, handoffReadyUnlocked, isPaused, handleStartTurn]);
+
+  const resolveLifeLoss = useCallback(
+    (finishReason: 'timeout' | 'forfeit') => {
+      if (!currentTopic || isTransitioning || finishedRef.current) return;
+
+      setIsTransitioning(true);
+      const loss = applySurvivalLifeLoss(players, activePlayerIndex);
+      soundEngine.play(loss.wasEliminated ? 'eliminated' : 'lifeLost');
+
+      const fallenSeat = SURVIVAL_SEAT_META[loss.fallenPlayer.slot];
+      setFeedback({
+        type: 'timeout',
+        message: loss.wasEliminated
+          ? `¡${loss.fallenPlayer.name} (${fallenSeat.code}) se quedó sin vidas y ha sido ELIMINADO!`
+          : `¡Tiempo agotado! ${loss.fallenPlayer.name} (${fallenSeat.code}) pierde 1 vida (quedan ${loss.fallenPlayer.lives}).`,
+      });
+
+      const usedSet = new Set(usedAnswersRef.current.map((u) => u.canonicalId));
+      const validPool = currentQuestion
+        ? currentQuestion.knownAnswers
+            .filter((k) => !usedSet.has(k.canonicalId))
+            .map((k) => k.canonicalName)
+        : [];
+      const fallbackPool =
+        validPool.length > 0
+          ? validPool
+          : currentQuestion?.obviousAnswers ?? [];
+      const decisiveValidAnswers = Array.from(new Set(fallbackPool)).slice(
+        0,
+        4
+      );
+
+      const decisiveFloor = currentQuestion?.level ?? currentIndex + 1;
+      const floorsClearedInTower = towerFloors.filter(
+        (f) => f.status === 'completed'
+      ).length;
+
+      setTowerFloors((prev) => [
+        ...prev.filter((f) => f.level !== decisiveFloor),
+        {
+          level: decisiveFloor,
+          status: 'failed',
+          playerSlot: loss.fallenPlayer.slot,
+        },
+      ]);
+
+      const towerRecord: SurvivalTowerRecord = {
+        roundNumber,
+        topicId: currentTopic.id,
+        topicName: currentTopic.name,
+        floorsCleared: floorsClearedInTower,
+        fallenPlayerSlot: loss.fallenPlayer.slot,
+        fallenPlayerName: loss.fallenPlayer.name,
+        fallenPlayerEliminated: loss.wasEliminated,
+        fallenPlayerRemainingLives: loss.fallenPlayer.lives,
+        finishReason,
+        decisiveFloor,
+        decisivePrompt: currentQuestion?.prompt ?? '',
+        decisiveValidAnswers,
+      };
+
+      const nextHistory = [...towerHistory, towerRecord];
+      const nextExhausted = exhaustedTopicIds.includes(currentTopic.id)
+        ? exhaustedTopicIds
+        : [...exhaustedTopicIds, currentTopic.id];
+
+      transitionTimeoutRef.current = window.setTimeout(() => {
+        if (loss.winner) {
+          finishedRef.current = true;
+          soundEngine.play('victory');
+          const podium = buildSurvivalPodium(loss.players);
+          const totalFloorsCleared = loss.players.reduce(
+            (sum, p) => sum + p.floorsCleared,
+            0
+          );
+          const summary: SurvivalMatchSummary = {
+            config,
+            winner: loss.winner,
+            podium,
+            totalFloorsCleared,
+            totalTowersPlayed: nextHistory.length,
+            towerHistory: nextHistory,
+            playedAt: new Date().toISOString(),
+          };
+          onFinish(summary);
+          return;
+        }
+
+        // 2+ survivors remain -> Lock this tower forever, reset to Roulette for next living player!
+        towerSessionRef.current += 1;
+        prefetchInFlightRef.current = false;
+
+        setPlayers(loss.players);
+        setActivePlayerIndex(loss.nextActiveIndex);
+        setTowerHistory(nextHistory);
+        setExhaustedTopicIds(nextExhausted);
+        setLastTopicId(currentTopic.id);
+        setRoundNumber((r) => r + 1);
+        setCasualtyNotice({
+          fallenPlayer: loss.fallenPlayer,
+          wasEliminated: loss.wasEliminated,
+          previousTopicName: currentTopic.name,
+          decisiveFloor,
+          decisivePrompt: currentQuestion?.prompt ?? '',
+          decisiveValidAnswers,
+          finishReason,
+        });
+
+        setCurrentTopic(null);
+        setQuestions([]);
+        setCurrentIndex(0);
+        setUsedAnswers([]);
+        usedAnswersRef.current = [];
+        setTowerFloors([]);
+        setLastClearedRecap(null);
+        setInputValue('');
+        setFeedback({ type: 'idle' });
+        setAscendingLevel(null);
+        setIsTransitioning(false);
+        setPhase('roulette');
+      }, 1050);
+    },
+    [
+      activePlayerIndex,
+      config,
+      currentIndex,
+      currentQuestion,
+      currentTopic,
+      exhaustedTopicIds,
+      isTransitioning,
+      onFinish,
+      players,
+      roundNumber,
+      towerFloors,
+      towerHistory,
+    ]
+  );
+
+  // Real-time 30s countdown timer (ONLY ticks while phase === 'active')
+  useEffect(() => {
+    if (
+      phase !== 'active' ||
+      waitingForNextFloor ||
+      isPaused ||
+      isValidating ||
+      isTransitioning ||
+      !currentQuestion ||
+      finishedRef.current
+    ) {
+      return;
+    }
+
+    let lastNow = performance.now();
+    const intervalId = window.setInterval(() => {
+      const now = performance.now();
+      const delta = Math.min(now - lastNow, 250);
+      lastNow = now;
+
+      setTimeLeftMs((prev) => {
+        const next = Math.max(0, prev - delta);
+        const nextSec = Math.ceil(next / 1000);
+
+        if (nextSec <= 7 && nextSec > 0 && nextSec < lastTickSecondRef.current) {
+          lastTickSecondRef.current = nextSec;
+          soundEngine.playCountdownTension(nextSec);
+        }
+
+        if (next <= 0) {
+          window.clearInterval(intervalId);
+        }
+        return next;
+      });
+    }, 80);
+
+    return () => window.clearInterval(intervalId);
+  }, [
+    phase,
+    waitingForNextFloor,
+    isPaused,
+    isValidating,
+    isTransitioning,
+    currentQuestion,
+  ]);
+
+  // Trigger life loss when timer hits 0
+  useEffect(() => {
+    if (
+      phase === 'active' &&
+      !waitingForNextFloor &&
+      !isTransitioning &&
+      !finishedRef.current &&
+      currentQuestion &&
+      timeLeftMs <= 0
+    ) {
+      resolveLifeLoss('timeout');
+    }
+  }, [
+    phase,
+    timeLeftMs,
+    waitingForNextFloor,
+    isTransitioning,
+    currentQuestion,
+    resolveLifeLoss,
+  ]);
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (
+      phase !== 'active' ||
+      !currentQuestion ||
+      isValidating ||
+      isTransitioning ||
+      isPaused ||
+      finishedRef.current
+    ) {
+      return;
+    }
+
+    const trimmed = inputValue.trim();
+    if (!trimmed) {
+      setFeedback({
+        type: 'invalid',
+        message: 'Escribe una respuesta antes de confirmar.',
+      });
+      setShakeTrigger((n) => n + 1);
+      inputRef.current?.focus();
+      return;
+    }
+
+    setIsValidating(true);
+
+    const verdict = await validatePlayerAnswer({
+      userAnswer: trimmed,
+      question: currentQuestion,
+      usedAnswers,
+      confidenceThreshold: settings.confidenceThreshold,
+    });
+
+    setIsValidating(false);
+    if (finishedRef.current) return;
+
+    if (verdict.connectionError) {
+      setFeedback({ type: 'error', message: verdict.reason });
+      inputRef.current?.focus();
+      return;
+    }
+
+    if (verdict.alreadyUsed) {
+      soundEngine.play('duplicate');
+      const matchedRecord =
+        usedAnswers.find(
+          (u) =>
+            u.canonicalId &&
+            verdict.canonicalId &&
+            u.canonicalId === verdict.canonicalId
+        ) ??
+        (findUsedCollision(trimmed, usedAnswers) as
+          | SurvivalUsedAnswerRecord
+          | null);
+
+      const dupMessage = matchedRecord
+        ? `«${matchedRecord.canonicalName}» ya fue sellada por ${matchedRecord.playerName} (${SURVIVAL_SEAT_META[matchedRecord.playerSlot].code}) en el piso ${matchedRecord.level} de esta torre.`
+        : verdict.reason;
+
+      setFeedback({ type: 'duplicate', message: dupMessage });
+      setShakeTrigger((n) => n + 1);
+      inputRef.current?.select();
+      inputRef.current?.focus();
+      return;
+    }
+
+    if (!verdict.isValid) {
+      soundEngine.play('incorrect');
+      setFeedback({ type: 'invalid', message: verdict.reason });
+      setShakeTrigger((n) => n + 1);
+      inputRef.current?.select();
+      inputRef.current?.focus();
+      return;
+    }
+
+    // Valid answer! Seal for this tower, credit active player, rotate to next living player
+    const remainingSec = Math.ceil(timeLeftMs / 1000);
+    const timeUsedSec = Math.max(
+      1,
+      QUESTION_TIME_LIMIT_SECONDS - remainingSec
+    );
+    const scoreBreakdown = calculateLevelScore(
+      currentQuestion.level,
+      remainingSec
+    );
+    const knownEntry = currentQuestion.knownAnswers.find(
+      (k) => k.canonicalId === verdict.canonicalId
+    );
+
+    const newUsedRecord: SurvivalUsedAnswerRecord = {
+      level: currentQuestion.level,
+      playerSlot: activePlayer.slot,
+      playerName: activePlayer.name,
+      canonicalId: verdict.canonicalId,
+      canonicalName: verdict.canonicalAnswer,
+      rawInput: trimmed,
+      aliases: knownEntry?.aliases ?? [],
+      questionPrompt: currentQuestion.prompt,
+    };
+
+    const nextUsed = [...usedAnswers, newUsedRecord];
+    usedAnswersRef.current = nextUsed;
+    setUsedAnswers(nextUsed);
+
+    // Immediately select predictive local Floor 7 once Floor 6 is sealed
+    if (currentQuestion.level === 6 && currentTopic) {
+      const firstSix = questionsRef.current.slice(0, 6);
+      const floor7 = selectPredictiveFloor7Question({
+        topicId: currentTopic.id,
+        usedAnswers: nextUsed,
+        askedPrompts: firstSix.map((q) => q.prompt),
+        askedQuestions: firstSix,
+        alreadyTargetedIds: [],
+      });
+      setQuestions((prev) => {
+        const merged = [
+          ...prev.filter((q) => q.level !== LOCAL_BANK_MAX_FLOOR),
+          floor7,
+        ].sort((a, b) => a.level - b.level);
+        questionsRef.current = merged;
+        return merged;
+      });
+      recordRecentQuestions(currentTopic.id, [floor7.prompt]);
+    }
+
+    const updatedPlayers = players.map((p, idx) =>
+      idx === activePlayerIndex
+        ? {
+            ...p,
+            floorsCleared: p.floorsCleared + 1,
+            score: p.score + scoreBreakdown.totalPoints,
+            fastestSeconds:
+              p.fastestSeconds === null
+                ? timeUsedSec
+                : Math.min(p.fastestSeconds, timeUsedSec),
+          }
+        : p
+    );
+    setPlayers(updatedPlayers);
+
+    setTowerFloors((prev) => [
+      ...prev.filter((f) => f.level !== currentQuestion.level),
+      {
+        level: currentQuestion.level,
+        status: 'completed',
+        answer: verdict.canonicalAnswer,
+        playerSlot: activePlayer.slot,
+      },
+    ]);
+
+    setIsTransitioning(true);
+    setAscendingLevel(currentQuestion.level);
+    setFeedback({
+      type: 'accepted',
+      message: `Sellada por ${activePlayer.name} (${activeSeat.code}): ${verdict.canonicalAnswer}`,
+      points: scoreBreakdown.totalPoints,
+    });
+    soundEngine.play('correct');
+
+    const clearedLevel = currentQuestion.level;
+    const clearedSlot = activePlayer.slot;
+    const clearedName = activePlayer.name;
+    const nextIdx = getNextLivingPlayerIndex(updatedPlayers, activePlayerIndex);
+
+    transitionTimeoutRef.current = window.setTimeout(() => {
+      soundEngine.play('levelUp');
+      setLastClearedRecap({
+        level: clearedLevel,
+        playerSlot: clearedSlot,
+        playerName: clearedName,
+        answer: verdict.canonicalAnswer,
+        points: scoreBreakdown.totalPoints,
+      });
+      setCurrentIndex((prev) => prev + 1);
+      setActivePlayerIndex(nextIdx);
+      setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
+      lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+      setInputValue('');
+      setFeedback({ type: 'idle' });
+      setAscendingLevel(null);
+      setIsTransitioning(false);
+      setPhase('handoff');
+      setHandoffReadyUnlocked(false);
+      handoffDebounceRef.current = window.setTimeout(() => {
+        setHandoffReadyUnlocked(true);
+      }, 260);
+    }, 760);
+  };
+
+  const handleForfeitTurn = () => {
+    setIsPaused(false);
+    resolveLifeLoss('forfeit');
+  };
+
+  const activeFloorNumber = currentIndex + 1;
+  const activeTrapTier = getInfiniteTrapTier(activeFloorNumber);
+  const completedInTower = towerFloors.filter(
+    (f) => f.status === 'completed'
+  ).length;
+
+  const towerTiers: TowerTierInfo[] = useMemo(() => {
+    const floorMap = new Map(towerFloors.map((f) => [f.level, f]));
+    const windowStart = Math.max(1, activeFloorNumber - 4);
+    return Array.from({ length: TOTAL_TOWER_LEVELS }, (_, idx) => {
+      const level = windowStart + idx;
+      const done = floorMap.get(level);
+      let status: TowerLevelStatus = 'locked';
+      if (done?.status === 'completed') status = 'completed';
+      else if (done?.status === 'failed') status = 'failed';
+      else if (level === activeFloorNumber) status = 'active';
+      return {
+        level,
+        status,
+        answer: done?.answer,
+        playerCode: done ? SURVIVAL_SEAT_META[done.playerSlot].code : undefined,
+      };
+    });
+  }, [towerFloors, activeFloorNumber]);
+
+  const displayedUsedAnswers = useMemo(
+    () => [...usedAnswers].reverse(),
+    [usedAnswers]
+  );
+
+  const secondsDisplay = Math.ceil(timeLeftMs / 1000);
+  const isUrgent =
+    phase === 'active' &&
+    secondsDisplay <= 7 &&
+    !isTransitioning &&
+    !waitingForNextFloor;
+
+  const inputStateClass =
+    feedback.type === 'invalid' ||
+    feedback.type === 'duplicate' ||
+    feedback.type === 'timeout'
+      ? 'rpg-input-error'
+      : feedback.type === 'accepted'
+        ? 'rpg-input-accepted'
+        : '';
+
+  return (
+    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+      <PixelSceneBackdrop variant="arena" dimLevel="deep" />
+
+      {/* Top Survival HUD Bar */}
+      <div className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-2.5 sm:px-8">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+          <div className="min-w-0 flex items-center gap-2.5">
+            {currentTopic ? (
+              <div className="rpg-inset hidden sm:flex h-10 w-10 shrink-0 items-center justify-center">
+                <TopicPixelIcon topicId={currentTopic.id} size={24} />
+              </div>
+            ) : (
+              <PixelIcon name="roulette" size={20} />
+            )}
+            <span className="font-pixel-hud text-xl leading-none text-[#7FB5A4] whitespace-nowrap">
+              RONDA {roundNumber}
+            </span>
+            <span aria-hidden="true" className="text-[#8993A8]">
+              ·
+            </span>
+            <span className="font-pixel-body text-base sm:text-lg font-bold text-[#F2E8D5] truncate px-text-shadow">
+              {currentTopic ? currentTopic.name : 'Ruleta de Supervivencia'}
+            </span>
+            {currentTopic && (
+              <>
+                <span aria-hidden="true" className="text-[#8993A8]">
+                  ·
+                </span>
+                <span
+                  data-testid="survival-hud-floor"
+                  className="font-pixel-hud text-xl sm:text-2xl leading-none text-[#F0C66A] whitespace-nowrap"
+                >
+                  PISO {activeFloorNumber}
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleSound();
+              }}
+              aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
+              className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+            >
+              <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="survival-pause-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setIsPaused(true);
+              }}
+              aria-label="Pausar partida"
+              className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+            >
+              <PixelIcon name="pause" size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Live 2-4 Players Lives Roster Strip */}
+        <div
+          data-testid="survival-roster-strip"
+          className={`mx-auto mt-2.5 grid max-w-6xl gap-2 ${
+            players.length === 2
+              ? 'grid-cols-2'
+              : players.length === 3
+                ? 'grid-cols-1 sm:grid-cols-3'
+                : 'grid-cols-2 lg:grid-cols-4'
+          }`}
+        >
+          {players.map((p, idx) => {
+            const seat = SURVIVAL_SEAT_META[p.slot];
+            const isCurrent = idx === activePlayerIndex && !p.eliminated;
+
+            return (
+              <div
+                key={p.id}
+                data-testid={`survival-player-card-${p.slot}`}
+                className={`flex items-center justify-between gap-2 border-2 px-3 py-1.5 ${
+                  p.eliminated
+                    ? 'border-[#394D70] bg-[#101426]/80 opacity-55'
+                    : isCurrent
+                      ? 'border-[#F0C66A] bg-[#202B49]'
+                      : 'border-[#394D70] bg-[#101426]'
+                }`}
+              >
+                <div className="min-w-0 flex items-center gap-2">
+                  <PixelIcon
+                    name={p.eliminated ? 'skull' : seat.iconName}
+                    size={16}
+                  />
+                  <span
+                    className={`font-pixel-hud text-lg leading-none shrink-0 ${
+                      p.eliminated ? 'text-[#8993A8]' : seat.textAccentClass
+                    }`}
+                  >
+                    {seat.code}
+                  </span>
+                  <span
+                    className={`truncate font-pixel-body text-sm font-bold ${
+                      p.eliminated
+                        ? 'text-[#8993A8] line-through'
+                        : 'text-[#F2E8D5]'
+                    }`}
+                  >
+                    {p.name}
+                  </span>
+                </div>
+
+                {p.eliminated ? (
+                  <span className="font-pixel-hud text-sm leading-none text-[#D87872] uppercase shrink-0">
+                    ELIMINADO
+                  </span>
+                ) : (
+                  <div
+                    className="flex items-center gap-0.5 shrink-0"
+                    aria-label={`${p.lives} de ${p.maxLives} vidas`}
+                  >
+                    {Array.from({ length: p.maxLives }, (_, h) => (
+                      <PixelIcon
+                        key={h}
+                        name={h < p.lives ? 'heart' : 'heartEmpty'}
+                        size={14}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Arena Stage */}
+      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-5 sm:px-8 sm:py-7">
+        {phase === 'roulette' ? (
+          <SurvivalRouletteStage
+            roundNumber={roundNumber}
+            availableTopics={roulettePoolInfo.topics}
+            totalPoolSize={totalPoolSize}
+            poolRecycled={roulettePoolInfo.poolRecycled}
+            nextPlayer={activePlayer}
+            casualtyNotice={casualtyNotice}
+            onTopicConfirmed={handleTopicConfirmed}
+          />
+        ) : (
+          <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
+            {/* Mobile Compact Horizontal Pagoda */}
+            <div className="lg:hidden">
+              <TowerVisual
+                tiers={towerTiers}
+                variant="horizontal"
+                gameMode="survival"
+                topicId={currentTopic?.id}
+                activePlayerColor={activeSeat.borderHex}
+                isUrgent={isUrgent}
+                totalCompletedCount={completedInTower}
+                ascendingLevel={ascendingLevel}
+              />
+            </div>
+
+            {/* LEFT STAGE: Handoff OR Active Turn */}
+            {phase === 'handoff' ? (
+              <section
+                data-testid="survival-handoff-panel"
+                aria-label="Pase de turno"
+                className={`flex flex-col justify-between p-6 sm:p-8 ${activeSeat.panelClass}`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span
+                      className={`inline-flex items-center gap-2 font-pixel-hud text-xl tracking-[0.14em] uppercase ${activeSeat.textAccentClass}`}
+                    >
+                      <PixelIcon name={activeSeat.iconName} size={18} />
+                      PASE DE TURNO · {activeSeat.code} ({activeSeat.colorName})
+                    </span>
+
+                    <span className="rpg-inset px-3 py-1 font-pixel-hud text-xl leading-none text-[#F0C66A]">
+                      PISO {activeFloorNumber} ·{' '}
+                      {getInfiniteTierLabel(activeTrapTier).toUpperCase()}
+                    </span>
+                  </div>
+
+                  {lastClearedRecap && (
+                    <div className="rpg-inset mt-5 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm">
+                      <span className="font-pixel-body text-[#D8CCB6]">
+                        Piso {lastClearedRecap.level} sellado por{' '}
+                        <strong
+                          className={
+                            SURVIVAL_SEAT_META[lastClearedRecap.playerSlot]
+                              .textAccentClass
+                          }
+                        >
+                          {lastClearedRecap.playerName} (
+                          {SURVIVAL_SEAT_META[lastClearedRecap.playerSlot].code}
+                          )
+                        </strong>
+                        :{' '}
+                        <strong className="text-[#F2E8D5]">
+                          {lastClearedRecap.answer}
+                        </strong>
+                      </span>
+                      <span className="font-pixel-hud text-xl leading-none text-[#F0C66A]">
+                        +{lastClearedRecap.points} PTS
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="my-7 text-center sm:my-9">
+                    <div
+                      className="rpg-inset mx-auto flex h-16 w-16 items-center justify-center"
+                      style={{ borderColor: activeSeat.borderHex }}
+                    >
+                      <PixelIcon name={activeSeat.iconName} size={36} />
+                    </div>
+
+                    <p
+                      className={`mt-4 font-pixel-hud text-2xl tracking-[0.14em] uppercase ${activeSeat.textAccentClass}`}
+                    >
+                      TURNO DE {activeSeat.code}
+                    </p>
+
+                    <h1
+                      data-testid="survival-handoff-player-name"
+                      className="mt-2 font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.35] text-[#FFFDF7] px-text-shadow-lg"
+                    >
+                      {activePlayer.name.toUpperCase()}
+                    </h1>
+
+                    <div className="mt-3 flex items-center justify-center gap-1.5">
+                      {Array.from({ length: activePlayer.maxLives }, (_, h) => (
+                        <PixelIcon
+                          key={h}
+                          name={h < activePlayer.lives ? 'heart' : 'heartEmpty'}
+                          size={20}
+                        />
+                      ))}
+                    </div>
+
+                    <p className="mx-auto mt-3 max-w-md font-pixel-body text-sm sm:text-base text-[#D8CCB6]">
+                      Pasa el dispositivo a{' '}
+                      <strong className="text-[#FFFDF7]">
+                        {activePlayer.name}
+                      </strong>
+                      . Torre:{' '}
+                      <strong className="text-[#F0C66A]">
+                        {currentTopic?.name}
+                      </strong>{' '}
+                      (Piso {activeFloorNumber}). El reloj de 30s está pausado hasta que confirmes.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-center gap-3">
+                  <button
+                    ref={readyBtnRef}
+                    type="button"
+                    data-testid="survival-ready-btn"
+                    disabled={!handoffReadyUnlocked}
+                    onClick={handleStartTurn}
+                    className="rpg-btn rpg-btn-gold h-14 w-full max-w-md px-6 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-60"
+                  >
+                    <PixelIcon name="play" size={18} tone="dark" />
+                    LISTO, EMPEZAR TURNO
+                  </button>
+                  <span className="font-pixel-body text-xs text-[#AEBAD0]">
+                    También puedes pulsar Enter o Espacio para revelar el piso {activeFloorNumber}.
+                  </span>
+                </div>
+              </section>
+            ) : (
+              <section
+                aria-label="Turno activo de Supervivencia"
+                className={`flex flex-col p-5 sm:p-7 ${activeSeat.panelClass}`}
+              >
+                {/* Active Player Header + 30s Countdown */}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <PixelIcon name={activeSeat.iconName} size={18} />
+                      <span
+                        data-testid="survival-active-player-badge"
+                        className={`font-pixel-title text-xs sm:text-sm px-text-shadow truncate ${activeSeat.textAccentClass}`}
+                      >
+                        {activeSeat.code} · {activePlayer.name.toUpperCase()}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-pixel-hud text-lg leading-none text-[#D8CCB6] uppercase">
+                      PISO {activeFloorNumber} ·{' '}
+                      {currentQuestion?.difficulty ??
+                        getDifficultyForLevel(activeFloorNumber)}
+                    </p>
+                  </div>
+
+                  <div
+                    data-testid="countdown-timer"
+                    role="timer"
+                    aria-live="off"
+                    className={`rpg-inset flex items-center gap-2 px-3 py-1 font-pixel-hud text-3xl sm:text-4xl leading-none shrink-0 ${
+                      waitingForNextFloor
+                        ? 'text-[#8993A8]'
+                        : isUrgent
+                          ? 'animate-px-urgent border-[#D87872]'
+                          : activeSeat.textAccentClass
+                    }`}
+                  >
+                    <PixelIcon
+                      name="clock"
+                      size={20}
+                      className={isUrgent ? 'animate-px-float' : ''}
+                    />
+                    <span>{secondsDisplay}s</span>
+                  </div>
+                </div>
+
+                {/* 30-Segment Pixel Bar */}
+                <div
+                  aria-hidden="true"
+                  className="mt-3 grid gap-[2px] border-2 border-[#080B16] bg-[#101426] p-[3px]"
+                  style={{
+                    gridTemplateColumns: `repeat(${QUESTION_TIME_LIMIT_SECONDS}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {TIMER_SEGMENTS.map((seg) => {
+                    const isFilled =
+                      seg <= secondsDisplay && !waitingForNextFloor;
+                    let segColor = 'bg-[#151B32]';
+                    if (isFilled) {
+                      if (isUrgent) {
+                        segColor = 'bg-[#D87872]';
+                      } else if (seg <= 7) {
+                        segColor = 'bg-[#F0C66A]';
+                      } else {
+                        segColor = activeSeat.barBgClass;
+                      }
+                    }
+                    return <span key={seg} className={`block h-2.5 ${segColor}`} />;
+                  })}
+                </div>
+
+                {isUrgent && (
+                  <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.12em] uppercase text-[#F2ACA6] animate-px-urgent">
+                    ¡ÚLTIMOS SEGUNDOS — CUIDA TU VIDA!
+                  </p>
+                )}
+
+                {waitingForNextFloor ? (
+                  <div className="my-12 flex flex-col items-center justify-center text-center">
+                    <PixelIcon
+                      name="hourglass"
+                      size={36}
+                      className="animate-px-float"
+                    />
+                    <h2 className="mt-4 font-pixel-title text-sm sm:text-base leading-relaxed text-[#F0C66A] px-text-shadow">
+                      FORJANDO EL PISO {activeFloorNumber}...
+                    </h2>
+                    <p className="mt-2 max-w-sm font-pixel-body text-sm sm:text-base text-[#D8CCB6]">
+                      Preparando el siguiente desafío de {currentTopic?.name}. El reloj está pausado.
+                    </p>
+                  </div>
+                ) : currentQuestion ? (
+                  <>
+                    <div className="rpg-inset mt-5 mb-5 min-h-[112px] sm:min-h-[128px] flex items-center px-5 py-5">
+                      <h1
+                        data-testid="question-prompt"
+                        className="font-pixel-body text-[21px] sm:text-[26px] font-bold leading-[1.42] text-[#FFFDF7]"
+                      >
+                        {currentQuestion.prompt}
+                      </h1>
+                    </div>
+
+                    <form
+                      onSubmit={handleSubmit}
+                      key={shakeTrigger}
+                      className={
+                        feedback.type === 'invalid' ||
+                        feedback.type === 'duplicate'
+                          ? 'animate-shake'
+                          : ''
+                      }
+                    >
+                      <label htmlFor="survival-answer-input" className="sr-only">
+                        Respuesta de {activePlayer.name} para el piso{' '}
+                        {currentQuestion.level}
+                      </label>
+                      <div className="flex flex-col gap-3 sm:flex-row">
+                        <input
+                          ref={inputRef}
+                          id="survival-answer-input"
+                          data-testid="survival-answer-input"
+                          type="text"
+                          autoComplete="off"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          disabled={isValidating || isTransitioning || isPaused}
+                          value={inputValue}
+                          onChange={(e) => {
+                            setInputValue(e.target.value);
+                            if (
+                              feedback.type === 'invalid' ||
+                              feedback.type === 'duplicate' ||
+                              feedback.type === 'error'
+                            ) {
+                              setFeedback({ type: 'idle' });
+                            }
+                          }}
+                          placeholder={`Respuesta de ${activePlayer.name}...`}
+                          className={`rpg-input min-h-[54px] flex-1 px-4 py-3 text-lg sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
+                        />
+
+                        <button
+                          type="submit"
+                          disabled={isValidating || isTransitioning || isPaused}
+                          className="rpg-btn rpg-btn-gold min-h-[52px] px-5 py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0"
+                        >
+                          {isValidating ? (
+                            <>
+                              <PixelIcon
+                                name="hourglass"
+                                size={18}
+                                tone="dark"
+                                className="animate-px-float"
+                              />
+                              VALIDANDO
+                            </>
+                          ) : (
+                            <>
+                              CONFIRMAR
+                              <PixelIcon name="send" size={16} tone="dark" />
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* Feedback Banner */}
+                    <div
+                      aria-live="polite"
+                      className="mt-4 min-h-[48px] flex items-center"
+                    >
+                      {feedback.type === 'accepted' && (
+                        <div className="rpg-panel-green flex w-full items-center justify-between gap-3 px-4 py-2.5 text-sm sm:text-base">
+                          <span className="flex items-center gap-2.5 font-bold text-[#F2E8D5]">
+                            <PixelIcon name="check" size={18} />
+                            {feedback.message}
+                          </span>
+                          <span className="flex items-center gap-1 font-pixel-hud text-2xl leading-none text-[#F0C66A] whitespace-nowrap">
+                            <PixelIcon name="arrowUp" size={16} />+
+                            {feedback.points} PTS
+                          </span>
+                        </div>
+                      )}
+
+                      {feedback.type === 'invalid' && (
+                        <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#F2ACA6]">
+                          <PixelIcon name="cross" size={18} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+
+                      {feedback.type === 'duplicate' && (
+                        <div
+                          data-testid="survival-duplicate-banner"
+                          className="rpg-panel-gold flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#FCE6A6]"
+                        >
+                          <PixelIcon name="alert" size={18} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+
+                      {feedback.type === 'error' && (
+                        <div className="rpg-panel-cyan flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#77D8D5]">
+                          <PixelIcon name="alert" size={18} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+
+                      {feedback.type === 'timeout' && (
+                        <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-bold text-[#F2ACA6]">
+                          <PixelIcon name="heartEmpty" size={18} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : null}
+              </section>
+            )}
+
+            {/* CENTER VERTICAL PAGODA */}
+            <div className="hidden lg:flex lg:justify-center">
+              <TowerVisual
+                tiers={towerTiers}
+                variant="vertical"
+                gameMode="survival"
+                topicId={currentTopic?.id}
+                activePlayerColor={activeSeat.borderHex}
+                isUrgent={isUrgent}
+                totalCompletedCount={completedInTower}
+                ascendingLevel={ascendingLevel}
+              />
+            </div>
+
+            {/* RIGHT SHARED SEALED LEDGER FOR CURRENT TOWER */}
+            <aside
+              aria-label="Respuestas selladas en esta torre"
+              className="rpg-panel-dark flex flex-col p-4 sm:p-5 lg:max-h-[500px]"
+            >
+              <div className="flex items-center justify-between gap-2 border-b-2 border-[#394D70] pb-2.5">
+                <span className="inline-flex items-center gap-2 font-pixel-title text-xs text-[#7FB5A4] px-text-shadow">
+                  <PixelIcon name="lock" size={14} />
+                  SELLADAS
+                </span>
+                <span className="font-pixel-hud text-xl leading-none text-[#F0C66A]">
+                  {usedAnswers.length}
+                </span>
+              </div>
+
+              <p className="mt-2 font-pixel-body text-xs sm:text-sm leading-snug text-[#C4D0E5]">
+                Compartidas en la torre actual; se limpian al cambiar de torre.
+              </p>
+
+              <div className="mt-3 flex-1 overflow-y-auto space-y-2 pr-1 max-h-[220px] lg:max-h-[360px]">
+                {displayedUsedAnswers.length === 0 ? (
+                  <div className="rpg-inset px-3 py-4 text-center font-pixel-body text-sm text-[#C4D0E5]">
+                    Aún no hay respuestas selladas en esta torre.
+                  </div>
+                ) : (
+                  displayedUsedAnswers.map((item) => {
+                    const seat = SURVIVAL_SEAT_META[item.playerSlot];
+                    return (
+                      <div
+                        key={`${item.level}-${item.canonicalId}`}
+                        className="rpg-inset flex items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-pixel-body text-sm font-bold text-[#F2E8D5]">
+                            {item.canonicalName}
+                          </p>
+                          <p
+                            className={`font-pixel-hud text-base leading-none ${seat.textAccentClass}`}
+                          >
+                            {seat.code} · {item.playerName}
+                          </p>
+                        </div>
+                        <span className="font-pixel-hud text-lg leading-none text-[#F0C66A] shrink-0">
+                          P{item.level}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </aside>
+          </div>
+        )}
+      </main>
+
+      {/* Pause Modal */}
+      {isPaused && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Partida en pausa"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B16]/80 p-4"
+        >
+          <div className="rpg-panel w-full max-w-md p-6">
+            <h2 className="font-pixel-title text-base sm:text-lg text-[#F0C66A] px-text-shadow">
+              SUPERVIVENCIA EN PAUSA
+            </h2>
+            <p className="mt-2 font-pixel-body text-sm text-[#D8CCB6]">
+              El reloj está detenido. Ronda {roundNumber}
+              {currentTopic ? ` · ${currentTopic.name}` : ' · Ruleta'}.
+            </p>
+
+            <div className="mt-5 flex flex-col gap-3">
+              <button
+                type="button"
+                onClick={() => setIsPaused(false)}
+                className="rpg-btn rpg-btn-gold h-12 font-pixel-title text-xs tracking-wider"
+              >
+                <PixelIcon name="play" size={16} tone="dark" />
+                CONTINUAR
+              </button>
+
+              {phase !== 'roulette' && currentTopic && (
+                <button
+                  type="button"
+                  data-testid="survival-forfeit-btn"
+                  onClick={handleForfeitTurn}
+                  className="rpg-btn rpg-btn-red h-12 font-pixel-body text-sm font-bold"
+                >
+                  <PixelIcon name="heartEmpty" size={16} />
+                  Ceder turno de {activePlayer.name} (-1 vida)
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPaused(false);
+                  onRestartMatch();
+                }}
+                className="rpg-btn rpg-btn-slate h-12 font-pixel-body text-sm font-bold"
+              >
+                <PixelIcon name="restart" size={16} />
+                Reiniciar supervivencia
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPaused(false);
+                  onExitToSetup();
+                }}
+                className="rpg-btn rpg-btn-slate h-12 font-pixel-body text-sm font-bold"
+              >
+                <PixelIcon name="arrowLeft" size={16} />
+                Cambiar jugadores y vidas
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

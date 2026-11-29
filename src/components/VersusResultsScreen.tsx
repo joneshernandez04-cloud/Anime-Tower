@@ -1,0 +1,394 @@
+import React from 'react';
+import type {
+  TowerLevelStatus,
+  VersusMatchSummary,
+  VersusSessionState,
+} from '../game/types';
+import { PixelIcon } from '../pixel/PixelIcons';
+import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
+import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
+import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+
+interface VersusResultsScreenProps {
+  summary: VersusMatchSummary;
+  session: VersusSessionState;
+  onRematch: () => void;
+  onSpinRoulette: () => void;
+  onChangeTopic: () => void;
+  onEditTeams: () => void;
+  onBackToMenu: () => void;
+}
+
+export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
+  summary,
+  session,
+  onRematch,
+  onSpinRoulette,
+  onChangeTopic,
+  onEditTeams,
+  onBackToMenu,
+}) => {
+  const redWon = summary.winnerTeam === 'red';
+  const winnerName = redWon ? summary.redName : summary.blueName;
+  const loserName = redWon ? summary.blueName : summary.redName;
+  const totalCleared = summary.redFloorsCleared + summary.blueFloorsCleared;
+
+  const tiers: TowerTierInfo[] = (() => {
+    const mapped = summary.outcomes.map((o) => {
+      let status: TowerLevelStatus = 'locked';
+      if (o.status === 'completed') status = 'completed';
+      else if (o.status === 'failed') status = 'failed';
+      return {
+        level: o.level,
+        status,
+        answer: o.acceptedAnswer,
+        team: o.team,
+      };
+    });
+    const highest = mapped.reduce((m, t) => Math.max(m, t.level), 1);
+    const windowStart = Math.max(1, highest - 6);
+    const byLevel = new Map(mapped.map((t) => [t.level, t]));
+    return Array.from({ length: 7 }, (_, idx) => {
+      const level = windowStart + idx;
+      return (
+        byLevel.get(level) ?? {
+          level,
+          status: 'locked' as TowerLevelStatus,
+        }
+      );
+    });
+  })();
+
+  return (
+    <main className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] px-4 py-8 sm:px-8 sm:py-10">
+      <PixelSceneBackdrop variant="arena" dimLevel="medium" />
+
+      <div className="relative z-10 mx-auto max-w-5xl">
+        {/* Top Winner Hero + Shared Pagoda Monument */}
+        <section
+          className={`grid grid-cols-1 gap-8 p-6 sm:p-8 lg:grid-cols-[1fr_230px] lg:items-center ${
+            redWon ? 'rpg-panel-red' : 'rpg-panel-blue'
+          }`}
+        >
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5 font-pixel-hud text-xl">
+              <TopicPixelIcon topicId={summary.topicId} size={22} />
+              <PixelIcon name="swords" size={18} />
+              <span className={redWon ? 'text-[#F2ACA6]' : 'text-[#77D8D5]'}>
+                MODO VERSUS
+              </span>
+              <span aria-hidden="true" className="text-[#A6B4CC]">
+                ·
+              </span>
+              <span className="text-[#FFFDF7]">
+                {summary.topicName.toUpperCase()}
+              </span>
+              <span aria-hidden="true" className="text-[#A6B4CC]">
+                ·
+              </span>
+              <span className="text-[#F0C66A]">
+                {summary.topicSource === 'roulette' ? 'RULETA' : 'MANUAL'}
+              </span>
+            </div>
+
+            <p
+              className={`mt-4 inline-flex items-center gap-2 font-pixel-hud text-2xl tracking-[0.14em] uppercase ${
+                redWon ? 'text-[#F2ACA6]' : 'text-[#77D8D5]'
+              }`}
+            >
+              <PixelIcon name="crown" size={20} />
+              VICTORIA DEL EQUIPO {redWon ? 'ROJO' : 'AZUL'}
+            </p>
+
+            <h1
+              data-testid="versus-winner-heading"
+              className="mt-1.5 font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.4] text-[#F0C66A] px-text-shadow-lg"
+            >
+              ¡{winnerName.toUpperCase()} GANA!
+            </h1>
+
+            <p className="mt-2.5 font-pixel-body text-base text-[#D8CCB6]">
+              {summary.finishReason === 'forfeit'
+                ? `${loserName} se rindió en el piso ${summary.decisiveFloor}.`
+                : `${loserName} se quedó sin tiempo en el piso ${summary.decisiveFloor}.`}
+            </p>
+
+            {/* Updated Persistent Local Series Scoreboard */}
+            <div
+              data-testid="versus-results-scoreboard"
+              className="rpg-inset mt-5 flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+            >
+              <span className="inline-flex items-center gap-2 font-pixel-title text-xs text-[#F0C66A]">
+                <PixelIcon name="trophy" size={16} />
+                SERIE LOCAL
+              </span>
+
+              <div className="flex items-center gap-3 font-pixel-hud text-2xl sm:text-3xl leading-none">
+                <span className="text-[#F2ACA6]">{summary.redName}</span>
+                <strong
+                  data-testid="versus-results-red-wins"
+                  className="text-[#FFFDF7]"
+                >
+                  {session.redWins}
+                </strong>
+                <span className="text-[#A6B4CC]">—</span>
+                <strong
+                  data-testid="versus-results-blue-wins"
+                  className="text-[#FFFDF7]"
+                >
+                  {session.blueWins}
+                </strong>
+                <span className="text-[#77D8D5]">{summary.blueName}</span>
+              </div>
+
+              <span className="font-pixel-body text-xs sm:text-sm font-semibold text-[#C4D0E5]">
+                {session.matchesPlayed}{' '}
+                {session.matchesPlayed === 1 ? 'duelo' : 'duelos'}
+              </span>
+            </div>
+
+            {/* Head-to-Head Match Stats */}
+            <div className="mt-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div className="rpg-inset border-[#D87872] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-pixel-hud text-xl text-[#F2ACA6] truncate">
+                    ROJO · {summary.redName}
+                  </span>
+                  {redWon && <PixelIcon name="crown" size={16} />}
+                </div>
+                <div className="mt-2 flex items-baseline justify-between font-pixel-hud text-2xl leading-none text-[#FFFDF7]">
+                  <span>{summary.redFloorsCleared} PISOS</span>
+                  <span className="text-[#F0C66A]">{summary.redScore} PTS</span>
+                </div>
+                <p className="mt-1.5 font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
+                  Más rápida:{' '}
+                  {summary.redFastestSeconds !== null
+                    ? `${summary.redFastestSeconds}s`
+                    : '—'}
+                </p>
+              </div>
+
+              <div className="rpg-inset border-[#39B9D0] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-pixel-hud text-xl text-[#77D8D5] truncate">
+                    AZUL · {summary.blueName}
+                  </span>
+                  {!redWon && <PixelIcon name="crown" size={16} />}
+                </div>
+                <div className="mt-2 flex items-baseline justify-between font-pixel-hud text-2xl leading-none text-[#FFFDF7]">
+                  <span>{summary.blueFloorsCleared} PISOS</span>
+                  <span className="text-[#F0C66A]">{summary.blueScore} PTS</span>
+                </div>
+                <p className="mt-1.5 font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
+                  Más rápida:{' '}
+                  {summary.blueFastestSeconds !== null
+                    ? `${summary.blueFastestSeconds}s`
+                    : '—'}
+                </p>
+              </div>
+            </div>
+
+            {/* Primary Instant Rematch & Navigation Actions */}
+            <div className="mt-7 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                data-testid="versus-rematch-btn"
+                onClick={onRematch}
+                className="rpg-btn rpg-btn-gold h-12 px-5 font-pixel-title text-xs tracking-wider"
+              >
+                <PixelIcon name="restart" size={16} tone="dark" />
+                REVANCHA
+              </button>
+
+              <button
+                type="button"
+                data-testid="versus-results-roulette-btn"
+                onClick={onSpinRoulette}
+                className="rpg-btn rpg-btn-primary h-12 px-4 font-pixel-body text-base font-bold"
+              >
+                <PixelIcon name="roulette" size={16} />
+                Girar ruleta
+              </button>
+
+              <button
+                type="button"
+                onClick={onChangeTopic}
+                className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-base font-bold"
+              >
+                <PixelIcon name="grid" size={16} />
+                Cambiar tema
+              </button>
+
+              <button
+                type="button"
+                onClick={onEditTeams}
+                className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-base font-bold"
+              >
+                <PixelIcon name="swords" size={16} />
+                Equipos
+              </button>
+
+              <button
+                type="button"
+                onClick={onBackToMenu}
+                className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-base font-bold"
+              >
+                <PixelIcon name="home" size={16} />
+                Menú
+              </button>
+            </div>
+          </div>
+
+          {/* Right Completed Shared Pagoda Monument */}
+          <div className="flex justify-center">
+            <div className="hidden sm:block w-full">
+              <TowerVisual
+                tiers={tiers}
+                variant="vertical"
+                gameMode="versus"
+                topicId={summary.topicId}
+                totalCompletedCount={totalCleared}
+                celebrateSummit
+              />
+            </div>
+            <div className="sm:hidden w-full">
+              <TowerVisual
+                tiers={tiers}
+                variant="horizontal"
+                gameMode="versus"
+                topicId={summary.topicId}
+                totalCompletedCount={totalCleared}
+                celebrateSummit
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Fatal Floor Reveal with Valid Escape Answers */}
+        {summary.decisivePrompt && (
+          <section
+            aria-label="Piso decisivo del duelo"
+            className="rpg-panel-gold mt-6 flex items-start gap-3.5 px-5 py-4"
+          >
+            <span className="mt-0.5 shrink-0">
+              <PixelIcon name="alert" size={24} />
+            </span>
+            <div className="min-w-0">
+              <p className="font-pixel-title text-xs sm:text-sm text-[#F0C66A] px-text-shadow">
+                PISO DECISIVO (P{summary.decisiveFloor})
+              </p>
+              <p className="mt-1.5 font-pixel-body text-base font-bold text-[#F2E8D5]">
+                {summary.decisivePrompt}
+              </p>
+              {summary.decisiveValidAnswers.length > 0 && (
+                <p className="mt-2 font-pixel-body text-sm text-[#D8CCB6]">
+                  Salidas válidas disponibles:{' '}
+                  <strong className="text-[#77D8D5]">
+                    {summary.decisiveValidAnswers.join(' · ')}
+                  </strong>
+                </p>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Shared Pagoda Duel Log */}
+        <section className="mt-8" aria-label="Recorrido del duelo por pisos">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="font-pixel-title text-sm sm:text-base text-[#F0C66A] px-text-shadow">
+              RECORRIDO DEL DUELO
+            </h2>
+            <p className="font-pixel-body text-sm text-[#D8CCB6]">
+              {summary.outcomes.length}{' '}
+              {summary.outcomes.length === 1
+                ? 'piso disputado'
+                : 'pisos disputados'}
+            </p>
+          </div>
+
+          <div className="rpg-panel-dark mt-3 divide-y-2 divide-[#202B49]">
+            {summary.outcomes.map((outcome) => {
+              const isCompleted = outcome.status === 'completed';
+              const isRed = outcome.team === 'red';
+              const teamLabel = isRed ? summary.redName : summary.blueName;
+              const teamTag = isRed ? 'ROJO' : 'AZUL';
+
+              return (
+                <div
+                  key={`${outcome.level}-${outcome.team}`}
+                  className="px-5 py-4"
+                >
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="flex flex-col items-center shrink-0">
+                        <span className="font-pixel-hud text-2xl leading-none text-[#F0C66A]">
+                          P{outcome.level}
+                        </span>
+                        <span
+                          className={`mt-1 font-pixel-hud text-base leading-none ${
+                            isRed ? 'text-[#F2ACA6]' : 'text-[#77D8D5]'
+                          }`}
+                        >
+                          {teamTag}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="font-pixel-body text-base sm:text-lg font-bold leading-snug text-[#FFFDF7]">
+                          {outcome.prompt}
+                        </p>
+                        <p className="mt-1 font-pixel-body text-sm text-[#C4D0E5]">
+                          <strong
+                            className={
+                              isRed ? 'text-[#F2ACA6]' : 'text-[#77D8D5]'
+                            }
+                          >
+                            {teamLabel}
+                          </strong>
+                          <span aria-hidden="true"> · </span>
+                          {outcome.acceptedAnswer ? (
+                            <span>
+                              Selló:{' '}
+                              <strong className="text-[#FFFDF7]">
+                                {outcome.acceptedAnswer}
+                              </strong>{' '}
+                              ({outcome.timeUsedSeconds}s)
+                            </span>
+                          ) : (
+                            <span className="font-bold text-[#F2ACA6]">
+                              {summary.finishReason === 'forfeit'
+                                ? 'Rendición en este piso'
+                                : 'Tiempo agotado sin acierto'}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 self-end sm:self-start shrink-0 pt-0.5">
+                      {isCompleted ? (
+                        <>
+                          <span className="font-pixel-hud text-2xl leading-none text-[#7FB5A4]">
+                            +{outcome.totalPoints} PTS
+                          </span>
+                          <PixelIcon name="check" size={18} />
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-pixel-hud text-2xl leading-none text-[#D87872]">
+                            CAÍDA
+                          </span>
+                          <PixelIcon name="cross" size={18} />
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+};

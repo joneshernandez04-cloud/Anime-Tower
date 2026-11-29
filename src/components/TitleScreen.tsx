@@ -1,0 +1,201 @@
+import React, { useEffect, useState } from 'react';
+import { PixelIcon } from '../pixel/PixelIcons';
+import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
+import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+
+interface TitleScreenProps {
+  onPlay: () => void;
+  onOpenOnlineRoom: () => void;
+  onOpenStats: () => void;
+  onOpenHowToPlay: () => void;
+  onOpenSettings: () => void;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  hasModalOpen: boolean;
+}
+
+const SHOWCASE_TOPICS = [
+  'default',
+  'one-piece',
+  'naruto',
+  'attack-on-titan',
+  'jojos-bizarre-adventure',
+  'cyberpunk-sci-fi',
+  'frieren',
+] as const;
+
+export const TitleScreen: React.FC<TitleScreenProps> = ({
+  onPlay,
+  onOpenOnlineRoom,
+  onOpenStats,
+  onOpenHowToPlay,
+  onOpenSettings,
+  soundEnabled,
+  onToggleSound,
+  hasModalOpen,
+}) => {
+  // Subtle ambient ascent preview + rotating thematic tower showcase
+  const [previewFloor, setPreviewFloor] = useState(4);
+  const [showcaseIdx, setShowcaseIdx] = useState(0);
+
+  useEffect(() => {
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) return;
+
+    const id = window.setInterval(() => {
+      setPreviewFloor((prev) => {
+        if (prev >= 7) {
+          setShowcaseIdx((i) => (i + 1) % SHOWCASE_TOPICS.length);
+          return 2;
+        }
+        return prev + 1;
+      });
+    }, 1800);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (hasModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === 'BUTTON' || activeTag === 'INPUT') return;
+        event.preventDefault();
+        onPlay();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [hasModalOpen, onPlay]);
+
+  const showcaseTiers: TowerTierInfo[] = Array.from({ length: 7 }, (_, idx) => {
+    const level = idx + 1;
+    if (level < previewFloor) {
+      return { level, status: 'completed' };
+    }
+    if (level === previewFloor) {
+      return { level, status: 'active' };
+    }
+    return { level, status: 'locked' };
+  });
+
+  return (
+    <main className="relative min-h-screen w-full overflow-hidden bg-[#101426] flex flex-col justify-between">
+      {/* 16-Bit Nocturnal Japanese Sanctuary Backdrop + Animated Pixel Sky Canvas */}
+      <PixelSceneBackdrop variant="title" dimLevel="light" />
+
+      {/* Top-Right Compact Pixel Utility Buttons */}
+      <div className="relative z-10 flex items-center justify-end gap-3 px-5 pt-5 sm:px-10 sm:pt-7">
+        <button
+          type="button"
+          onClick={onToggleSound}
+          aria-label={soundEnabled ? 'Silenciar efectos de sonido' : 'Activar efectos de sonido'}
+          title={soundEnabled ? 'Sonido activado' : 'Sonido desactivado'}
+          className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+        >
+          <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={20} />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="Abrir configuración"
+          title="Configuración"
+          className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+        >
+          <PixelIcon name="gear" size={20} />
+        </button>
+      </div>
+
+      {/* Hero Stage: Title Lockup + Retro RPG Menu (Left) & Living 7-Floor Pixel Pagoda (Right) */}
+      <section className="relative z-10 mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-8 px-5 py-6 sm:px-10 lg:grid-cols-[minmax(0,1.2fr)_minmax(260px,0.8fr)]">
+        {/* Left: Emblem, Dialogue Blurb, Dominant Play CTA & Classic Menu */}
+        <div className="max-w-xl">
+          <AnimeTowerEmblem />
+
+          <div className="rpg-panel mt-6 max-w-lg px-5 py-4">
+            <p className="font-pixel-body text-base sm:text-lg leading-relaxed text-[#F2E8D5]">
+              Asciende siete pisos de trivia anime en{' '}
+              <span className="font-pixel-hud text-2xl leading-none text-[#F0C66A]">30</span>{' '}
+              <span className="font-bold text-[#F0C66A]">segundos</span> por nivel.
+              Cada respuesta válida queda sellada: reserva tus cartas clave para sobrevivir a las trampas.
+            </p>
+          </div>
+
+          <div className="mt-7 flex flex-col gap-3.5 sm:max-w-md">
+            <button
+              type="button"
+              data-start="true"
+              onClick={onPlay}
+              className="rpg-btn rpg-btn-gold h-14 w-full px-6 font-pixel-title text-base sm:text-lg tracking-[0.12em]"
+            >
+              <PixelIcon
+                name="play"
+                size={20}
+                paletteOverrides={{ y: '#101426', g: '#101426', O: '#080B16', d: '#101426' }}
+              />
+              JUGAR
+            </button>
+
+            <button
+              type="button"
+              data-testid="title-online-room-btn"
+              onClick={onOpenOnlineRoom}
+              className="rpg-btn rpg-btn-primary h-12 w-full px-5 font-pixel-title text-xs sm:text-sm tracking-[0.1em]"
+            >
+              <PixelIcon name="swords" size={18} />
+              SALA ONLINE · CON AMIGOS
+            </button>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={onOpenStats}
+                className="rpg-btn rpg-btn-slate h-12 px-3 font-pixel-body text-sm sm:text-base font-bold tracking-wide"
+              >
+                <PixelIcon name="stats" size={18} />
+                ESTADÍSTICAS
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenHowToPlay}
+                className="rpg-btn rpg-btn-slate h-12 px-3 font-pixel-body text-sm sm:text-base font-bold tracking-wide"
+              >
+                <PixelIcon name="scroll" size={18} />
+                CÓMO JUGAR
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Hero 7-Level Themed Tower Monument Standing Directly in the Nocturnal Sky */}
+        <div className="hidden lg:flex flex-col items-center justify-center">
+          <TowerVisual
+            tiers={showcaseTiers}
+            variant="vertical"
+            topicId={SHOWCASE_TOPICS[showcaseIdx]}
+            celebrateSummit={previewFloor === 7}
+            showcase
+          />
+        </div>
+      </section>
+
+      {/* Crisp Retro Control Hint Bar */}
+      <footer className="relative z-10 border-t-2 border-[#394D70] bg-[#101426]/92 px-5 py-2.5 sm:px-10">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center sm:justify-start gap-x-5 gap-y-1 font-pixel-hud text-lg sm:text-xl tracking-wider text-[#D8CCB6] px-text-shadow">
+          <span className="hidden sm:inline text-[#F0C66A]">[ENTER] JUGAR</span>
+          <span aria-hidden="true" className="hidden sm:inline text-[#8993A8]">·</span>
+          <span>7 NIVELES + MODO INFINITO</span>
+          <span aria-hidden="true" className="hidden sm:inline text-[#8993A8]">·</span>
+          <span>30S POR PISO</span>
+          <span aria-hidden="true" className="hidden sm:inline text-[#8993A8]">·</span>
+          <span>PARTIDAS ILIMITADAS</span>
+        </div>
+      </footer>
+    </main>
+  );
+};

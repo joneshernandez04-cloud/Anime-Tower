@@ -1,0 +1,887 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Pixelify Sans", "Press Start 2P", monospace;
+  --font-pixel-title: "Pixelify Sans", "Press Start 2P", monospace;
+  --font-pixel-arcade: "Press Start 2P", "Pixelify Sans", monospace;
+  --font-pixel-hud: "Jersey 15", "Pixelify Sans", monospace;
+  --font-sans: "Pixelify Sans", monospace;
+  --font-pixel-body: "Pixelify Sans", monospace;
+  --font-mono: "Jersey 15", monospace;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* Shared 16-Bit Pixel Art Palette (harmonized high-contrast JRPG tokens) */
+  --px-ink: #080B16;
+  --px-night: #101426;
+  --px-abyss: #151B32;
+  --px-deep: #202B49;
+  --px-deep-lit: #2A3759;
+  --px-slate: #394D70;
+  --px-slate-lit: #526A92;
+
+  --px-violet-dark: #4E377A;
+  --px-violet: #7254A5;
+  --px-lavender: #A27AD4;
+  --px-lavender-lit: #C9ADF0;
+
+  --px-cyan-dark: #237A91;
+  --px-cyan: #39B9D0;
+  --px-turquoise: #77D8D5;
+
+  --px-gold-dark: #9B6E24;
+  --px-gold: #F0C66A;
+  --px-gold-lit: #FCE6A6;
+
+  --px-white: #FFFDF7;
+  --px-ivory: #F7F2E7;
+  --px-parchment: #E6DEC9;
+  --px-muted: #A6B4CC;
+  --px-muted-lit: #C4D0E5;
+
+  --px-coral-dark: #8E4340;
+  --px-coral: #D87872;
+  --px-coral-lit: #F2ACA6;
+
+  --px-green-dark: #335049;
+  --px-green: #557A70;
+  --px-green-lit: #7FB5A4;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--px-night);
+  color: var(--px-ivory);
+  font-family: var(--font-pixel-body);
+  font-weight: 500;
+  letter-spacing: 0.025em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+/* Crisp nearest-neighbor pixel rendering for images, sprites & canvases */
+.pixel-art {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Typography helpers — 100% unified pixel-art family */
+.font-pixel-arcade {
+  font-family: var(--font-pixel-arcade);
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+}
+
+.font-pixel-title {
+  font-family: var(--font-pixel-title);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.045em;
+}
+
+/* Optical size calibration so chunky Pixelify Sans titles & buttons match arcade prominence */
+.font-pixel-title.text-xs { font-size: 1rem; }
+.font-pixel-title.text-sm { font-size: 1.125rem; }
+.font-pixel-title.text-base { font-size: 1.25rem; }
+.font-pixel-title.text-lg { font-size: 1.4rem; }
+.font-pixel-title.text-xl { font-size: 1.65rem; }
+.font-pixel-title.text-2xl { font-size: 2rem; }
+.font-pixel-title.text-3xl { font-size: 2.35rem; }
+
+@media (width >= 40rem) {
+  .font-pixel-title.sm\:text-sm { font-size: 1.125rem; }
+  .font-pixel-title.sm\:text-base { font-size: 1.3rem; }
+  .font-pixel-title.sm\:text-lg { font-size: 1.5rem; }
+  .font-pixel-title.sm\:text-xl { font-size: 1.75rem; }
+  .font-pixel-title.sm\:text-2xl { font-size: 2.1rem; }
+  .font-pixel-title.sm\:text-3xl { font-size: 2.5rem; }
+}
+
+@media (width >= 64rem) {
+  .font-pixel-title.lg\:text-2xl { font-size: 2.15rem; }
+  .font-pixel-title.lg\:text-3xl { font-size: 2.5rem; }
+  .font-pixel-title.lg\:text-4xl { font-size: 3rem; }
+}
+
+.font-pixel-hud {
+  font-family: var(--font-pixel-hud);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+.font-pixel-body {
+  font-family: var(--font-pixel-body);
+  letter-spacing: 0.025em;
+}
+
+.px-text-shadow {
+  text-shadow: 1px 1px 0px rgba(8, 11, 22, 0.92);
+}
+
+.px-text-shadow-lg {
+  text-shadow: 2px 2px 0px #080B16, -1px -1px 0px #080B16, 1px -1px 0px #080B16, -1px 1px 0px #080B16;
+}
+
+/* ============================================================
+   16-BIT JRPG DIALOGUE PANELS (Hard pixel borders, zero blur)
+   ============================================================ */
+
+.rpg-panel {
+  position: relative;
+  background-color: var(--px-deep);
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-slate),
+    inset -2px -2px 0px var(--px-abyss),
+    0 0 0 2px var(--px-slate),
+    0 0 0 4px var(--px-ink),
+    6px 6px 0px var(--px-ink);
+}
+
+.rpg-panel-dark {
+  position: relative;
+  background-color: var(--px-abyss);
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-deep),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-deep-lit),
+    0 0 0 4px var(--px-ink),
+    4px 4px 0px var(--px-ink);
+}
+
+.rpg-panel-cyan {
+  position: relative;
+  background-color: var(--px-deep);
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-cyan-dark),
+    inset -2px -2px 0px var(--px-abyss),
+    0 0 0 2px var(--px-cyan),
+    0 0 0 4px var(--px-ink),
+    6px 6px 0px var(--px-ink);
+}
+
+.rpg-panel-violet {
+  position: relative;
+  background-color: #1D1E3E;
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-violet),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-lavender),
+    0 0 0 4px var(--px-ink),
+    6px 6px 0px var(--px-ink);
+}
+
+.rpg-panel-gold {
+  position: relative;
+  background-color: #23203A;
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-gold-dark),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-gold),
+    0 0 0 4px var(--px-ink),
+    6px 6px 0px var(--px-ink);
+}
+
+.rpg-panel-coral {
+  position: relative;
+  background-color: #2B1A28;
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-coral-dark),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-coral),
+    0 0 0 4px var(--px-ink),
+    4px 4px 0px var(--px-ink);
+}
+
+.rpg-panel-green {
+  position: relative;
+  background-color: #182C2D;
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-green),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-turquoise),
+    0 0 0 4px var(--px-ink),
+    4px 4px 0px var(--px-ink);
+}
+
+.rpg-panel-red {
+  position: relative;
+  background-color: #2A1724;
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-coral-dark),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-coral),
+    0 0 0 4px var(--px-ink),
+    6px 6px 0px var(--px-ink);
+}
+
+.rpg-panel-blue {
+  position: relative;
+  background-color: #15263D;
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-cyan-dark),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-cyan),
+    0 0 0 4px var(--px-ink),
+    6px 6px 0px var(--px-ink);
+}
+
+.rpg-panel-emerald {
+  position: relative;
+  background-color: #152A29;
+  border: 2px solid var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-green),
+    inset -2px -2px 0px var(--px-night),
+    0 0 0 2px var(--px-green-lit),
+    0 0 0 4px var(--px-ink),
+    6px 6px 0px var(--px-ink);
+}
+
+/* Inset compact sub-box (used inside RPG panels for stats, answers, options) */
+.rpg-inset {
+  background-color: var(--px-night);
+  border: 2px solid var(--px-slate);
+  box-shadow:
+    inset 2px 2px 0px var(--px-ink),
+    inset -2px -2px 0px var(--px-deep);
+}
+
+/* ============================================================
+   CLASSIC 16-BIT GAME BUTTONS (Crisp bevel + immediate press)
+   ============================================================ */
+
+.rpg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: 2px solid var(--px-ink);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  position: relative;
+  transition: none;
+}
+
+.rpg-btn:focus-visible {
+  outline: 2px solid var(--px-gold);
+  outline-offset: 2px;
+}
+
+.rpg-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.rpg-btn-gold {
+  background-color: var(--px-gold);
+  color: var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-gold-lit),
+    inset -2px -2px 0px var(--px-gold-dark),
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-gold:hover:not(:disabled) {
+  background-color: var(--px-gold-lit);
+}
+
+.rpg-btn-gold:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0px var(--px-gold-dark),
+    inset -2px -2px 0px var(--px-gold-lit),
+    0 1px 0px var(--px-ink);
+}
+
+.rpg-btn-primary {
+  background-color: #5A3E8C;
+  color: var(--px-white);
+  text-shadow: 2px 2px 0px var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-lavender),
+    inset -2px -2px 0px var(--px-violet-dark),
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-primary:hover:not(:disabled) {
+  background-color: #6A4B9E;
+  box-shadow:
+    inset 2px 2px 0px var(--px-lavender-lit),
+    inset -2px -2px 0px var(--px-violet-dark),
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-primary:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0px var(--px-violet-dark),
+    inset -2px -2px 0px var(--px-lavender),
+    0 1px 0px var(--px-ink);
+}
+
+.rpg-btn-cyan {
+  background-color: var(--px-cyan);
+  color: var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-turquoise),
+    inset -2px -2px 0px var(--px-cyan-dark),
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-cyan:hover:not(:disabled) {
+  background-color: var(--px-turquoise);
+}
+
+.rpg-btn-cyan:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0px var(--px-cyan-dark),
+    inset -2px -2px 0px var(--px-turquoise),
+    0 1px 0px var(--px-ink);
+}
+
+.rpg-btn-slate {
+  background-color: var(--px-deep);
+  color: var(--px-ivory);
+  text-shadow: 1px 1px 0px var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-slate),
+    inset -2px -2px 0px var(--px-abyss),
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-slate:hover:not(:disabled) {
+  background-color: var(--px-deep-lit);
+  color: var(--px-turquoise);
+  box-shadow:
+    inset 2px 2px 0px var(--px-cyan),
+    inset -2px -2px 0px var(--px-abyss),
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-slate:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0px var(--px-abyss),
+    inset -2px -2px 0px var(--px-slate),
+    0 1px 0px var(--px-ink);
+}
+
+.rpg-btn-danger {
+  background-color: var(--px-coral);
+  color: var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-coral-lit),
+    inset -2px -2px 0px var(--px-coral-dark),
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-danger:hover:not(:disabled) {
+  background-color: var(--px-coral-lit);
+}
+
+.rpg-btn-danger:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0px var(--px-coral-dark),
+    inset -2px -2px 0px var(--px-coral-lit),
+    0 1px 0px var(--px-ink);
+}
+
+.rpg-btn-red {
+  background-color: #9E3E3C;
+  color: #FFFDF7;
+  text-shadow: 2px 2px 0px var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-coral),
+    inset -2px -2px 0px #5E2223,
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-red:hover:not(:disabled) {
+  background-color: #B44946;
+  box-shadow:
+    inset 2px 2px 0px var(--px-coral-lit),
+    inset -2px -2px 0px #5E2223,
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-red:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0px #5E2223,
+    inset -2px -2px 0px var(--px-coral),
+    0 1px 0px var(--px-ink);
+}
+
+.rpg-btn-emerald {
+  background-color: #2E685C;
+  color: #FFFDF7;
+  text-shadow: 2px 2px 0px var(--px-ink);
+  box-shadow:
+    inset 2px 2px 0px var(--px-green-lit),
+    inset -2px -2px 0px #1C3E38,
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-emerald:hover:not(:disabled) {
+  background-color: #397E70;
+  box-shadow:
+    inset 2px 2px 0px #9AD1BF,
+    inset -2px -2px 0px #1C3E38,
+    0 4px 0px var(--px-ink);
+}
+
+.rpg-btn-emerald:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0px #1C3E38,
+    inset -2px -2px 0px var(--px-green-lit),
+    0 1px 0px var(--px-ink);
+}
+
+/* ============================================================
+   RETRO PIXEL TEXT INPUT
+   ============================================================ */
+
+.rpg-input {
+  background-color: var(--px-night);
+  color: var(--px-white);
+  border: 2px solid var(--px-slate-lit);
+  box-shadow:
+    inset 3px 3px 0px var(--px-ink),
+    inset -2px -2px 0px var(--px-deep),
+    0 0 0 2px var(--px-ink);
+  font-family: var(--font-pixel-body);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.rpg-input::placeholder {
+  color: #9BAAC6;
+  font-weight: 500;
+}
+
+.rpg-input:focus {
+  outline: none;
+  border-color: var(--px-cyan);
+  box-shadow:
+    inset 3px 3px 0px var(--px-ink),
+    inset -2px -2px 0px var(--px-cyan-dark),
+    0 0 0 2px var(--px-ink);
+}
+
+.rpg-input-error {
+  border-color: var(--px-coral) !important;
+  box-shadow:
+    inset 3px 3px 0px var(--px-ink),
+    inset -2px -2px 0px var(--px-coral-dark),
+    0 0 0 2px var(--px-ink) !important;
+}
+
+.rpg-input-accepted {
+  border-color: var(--px-turquoise) !important;
+  box-shadow:
+    inset 3px 3px 0px var(--px-ink),
+    inset -2px -2px 0px var(--px-green),
+    0 0 0 2px var(--px-ink) !important;
+}
+
+/* ============================================================
+   DISCRETE-FRAME PIXEL ANIMATIONS (steps() only, no smooth blur)
+   ============================================================ */
+
+@keyframes px-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.animate-shake {
+  animation: px-shake 240ms steps(4, end);
+}
+
+@keyframes px-urgent-flash {
+  0%, 100% { color: #D87872; }
+  50% { color: #F0C66A; }
+}
+
+.animate-px-urgent {
+  animation: px-urgent-flash 450ms steps(2, end) infinite;
+}
+
+@keyframes px-float-step {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-3px); }
+}
+
+.animate-px-float {
+  animation: px-float-step 700ms steps(2, end) infinite;
+}
+
+@keyframes px-hop {
+  0% { transform: translateY(0px); }
+  25% { transform: translateY(-6px); }
+  50% { transform: translateY(-10px); }
+  75% { transform: translateY(-4px); }
+  100% { transform: translateY(0px); }
+}
+
+.animate-px-hop {
+  animation: px-hop 420ms steps(4, end);
+}
+
+@keyframes px-summit-beam {
+  0%, 100% { opacity: 0.95; transform: scaleX(1); }
+  50% { opacity: 0.65; transform: scaleX(1.15); }
+}
+
+.animate-summit-beam {
+  animation: px-summit-beam 520ms steps(2, end) infinite;
+}
+
+@keyframes px-spin-steps {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.animate-px-spin {
+  animation: px-spin-steps 900ms steps(8, end) infinite;
+}
+
+/* ============================================================
+   DYNAMIC TOWER CLIMBING, SPARKS, WEATHER, TENSION & CELEBRATION
+   (Compositor-only transform/opacity, crisp 16-bit feel)
+   ============================================================ */
+
+@keyframes px-climber-leap {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.12, 0.86);
+  }
+  18% {
+    transform: translate3d(-14px, -16px, 0) scale(0.92, 1.14);
+  }
+  48% {
+    transform: translate3d(-22px, -36px, 0) scale(0.95, 1.1);
+  }
+  78% {
+    transform: translate3d(-8px, -14px, 0) scale(1.04, 0.96);
+  }
+  90% {
+    transform: translate3d(0, 2px, 0) scale(1.16, 0.84);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+.animate-px-climber-leap {
+  animation: px-climber-leap 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes px-climber-urgent {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  25% { transform: translate3d(-2px, -2px, 0); }
+  50% { transform: translate3d(2px, 0, 0); }
+  75% { transform: translate3d(-2px, 1px, 0); }
+}
+
+.animate-px-climber-urgent {
+  animation: px-climber-urgent 280ms steps(4, end) infinite;
+}
+
+@keyframes px-climber-stumble {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  25% { transform: translate3d(-12px, -4px, 0) rotate(-14deg); }
+  55% { transform: translate3d(-16px, 8px, 0) rotate(-22deg); }
+  80% { transform: translate3d(-6px, 4px, 0) rotate(-8deg); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+}
+
+.animate-px-climber-stumble {
+  animation: px-climber-stumble 480ms steps(5, end);
+}
+
+@keyframes px-climber-victory {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1, 1); }
+  25% { transform: translate3d(0, -10px, 0) scale(0.95, 1.08); }
+  50% { transform: translate3d(0, -12px, 0) scale(1.04, 0.96); }
+  75% { transform: translate3d(0, -4px, 0) scale(1, 1); }
+}
+
+.animate-px-climber-victory {
+  animation: px-climber-victory 620ms steps(4, end) infinite;
+}
+
+@keyframes px-spark-burst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.2);
+    opacity: 1;
+  }
+  65% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--sx, 16px), var(--sy, -20px), 0) scale(0.35);
+    opacity: 0;
+  }
+}
+
+.animate-px-spark {
+  animation: px-spark-burst 540ms steps(6, end) forwards;
+}
+
+@keyframes px-spine-surge {
+  0% {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+}
+
+.animate-px-spine-surge {
+  animation: px-spine-surge 520ms steps(8, end) forwards;
+}
+
+@keyframes px-floor-stamp {
+  0% {
+    transform: scale(1.07);
+    filter: brightness(1.45);
+  }
+  45% {
+    transform: scale(0.97);
+    filter: brightness(1.2);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+.animate-px-floor-stamp {
+  animation: px-floor-stamp 420ms steps(4, end);
+}
+
+@keyframes px-tower-tension {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  33% { transform: translate3d(-1.5px, 0, 0); }
+  66% { transform: translate3d(1.5px, 0, 0); }
+}
+
+.animate-px-tower-tension {
+  animation: px-tower-tension 320ms steps(3, end) infinite;
+}
+
+@keyframes px-tower-crash {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15% { transform: translate3d(-7px, 2px, 0); }
+  30% { transform: translate3d(7px, -2px, 0); }
+  45% { transform: translate3d(-5px, 3px, 0); }
+  65% { transform: translate3d(5px, -1px, 0); }
+  85% { transform: translate3d(-2px, 1px, 0); }
+}
+
+.animate-px-tower-crash {
+  animation: px-tower-crash 440ms steps(6, end);
+}
+
+@keyframes px-fail-puff {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.8);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--sx, 14px), var(--sy, -14px), 0) scale(1.4);
+    opacity: 0;
+  }
+}
+
+.animate-px-fail-puff {
+  animation: px-fail-puff 620ms steps(6, end) forwards;
+}
+
+@keyframes px-firework-pop {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(var(--fx, 22px), var(--fy, -22px), 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+.animate-px-firework {
+  animation: px-firework-pop 1100ms steps(6, end) infinite;
+}
+
+@keyframes px-weather-fall {
+  0% {
+    transform: translate3d(0, -12px, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  85% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(var(--wx, 18px), 240px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes px-weather-rise {
+  0% {
+    transform: translate3d(0, 220px, 0);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.9;
+  }
+  82% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(var(--wx, -14px), -18px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes px-weather-rain {
+  0% {
+    transform: translate3d(10px, -18px, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.8;
+  }
+  85% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate3d(-16px, 260px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes px-weather-twinkle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.75);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translate3d(0, -6px, 0) scale(1.25);
+    opacity: 0.95;
+  }
+}
+
+.animate-px-weather-fall {
+  animation: px-weather-fall var(--wd, 3.6s) linear infinite;
+}
+
+.animate-px-weather-rise {
+  animation: px-weather-rise var(--wd, 3.2s) linear infinite;
+}
+
+.animate-px-weather-rain {
+  animation: px-weather-rain var(--wd, 1.5s) linear infinite;
+}
+
+.animate-px-weather-twinkle {
+  animation: px-weather-twinkle var(--wd, 2.1s) steps(3, end) infinite;
+}
+
+@keyframes px-cascade-glow {
+  0%, 100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.32);
+  }
+}
+
+.animate-px-cascade {
+  animation: px-cascade-glow 900ms steps(3, end) infinite;
+}
+
+/* Custom Pixel Scrollbar */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--px-night);
+  border-left: 2px solid var(--px-ink);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--px-slate);
+  border: 2px solid var(--px-ink);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--px-cyan);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-shake,
+  .animate-px-urgent,
+  .animate-px-float,
+  .animate-px-hop,
+  .animate-summit-beam,
+  .animate-px-spin,
+  .animate-px-climber-leap,
+  .animate-px-climber-urgent,
+  .animate-px-climber-stumble,
+  .animate-px-climber-victory,
+  .animate-px-spark,
+  .animate-px-spine-surge,
+  .animate-px-floor-stamp,
+  .animate-px-tower-tension,
+  .animate-px-tower-crash,
+  .animate-px-fail-puff,
+  .animate-px-firework,
+  .animate-px-weather-fall,
+  .animate-px-weather-rise,
+  .animate-px-weather-rain,
+  .animate-px-weather-twinkle,
+  .animate-px-cascade {
+    animation: none !important;
+  }
+}
