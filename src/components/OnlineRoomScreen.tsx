@@ -22,6 +22,7 @@ import {
   type RoomPreviewResult,
   type RoomSessionCredentials,
 } from '../services/roomClient';
+import { TopicIntroCover } from './TopicIntroCover';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 
 interface OnlineRoomScreenProps {
@@ -31,6 +32,7 @@ interface OnlineRoomScreenProps {
   onToggleSound: () => void;
   onOpenSettings: () => void;
   onExit: () => void;
+  onActiveTopicChange?: (topicId: string | null) => void;
 }
 
 const TIMER_SEGMENTS = Array.from(
@@ -94,6 +96,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   onToggleSound,
   onOpenSettings,
   onExit,
+  onActiveTopicChange,
 }) => {
   const normalizedInitialCode = initialRoomCode
     .toUpperCase()
@@ -132,6 +135,21 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   useEffect(() => {
     void probeBackendHealth();
   }, []);
+
+  // Report active online topic for soundtrack transitions (menu theme in hub/lobby/roulette/results)
+  useEffect(() => {
+    const activeTopic =
+      roomState?.phase === 'playing' && roomState.currentTopicId
+        ? roomState.currentTopicId
+        : null;
+    onActiveTopicChange?.(activeTopic);
+  }, [roomState?.phase, roomState?.currentTopicId, onActiveTopicChange]);
+
+  useEffect(() => {
+    return () => {
+      onActiveTopicChange?.(null);
+    };
+  }, [onActiveTopicChange]);
 
   // Initialize WebSocket client once per screen mount
   useEffect(() => {
@@ -298,10 +316,10 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     lastPhaseRef.current = roomState.phase;
 
     // Reset countdown tick tracker & focus input when floor or turn changes
-    if (
-      roomState.phase === 'playing' &&
-      roomState.activeFloorNumber !== lastActiveFloorRef.current
-    ) {
+    if (roomState.phase !== 'playing') {
+      lastActiveFloorRef.current = 0;
+      lastTickSecRef.current = QUESTION_TIME_LIMIT_SECONDS;
+    } else if (roomState.activeFloorNumber !== lastActiveFloorRef.current) {
       lastActiveFloorRef.current = roomState.activeFloorNumber;
       lastTickSecRef.current = QUESTION_TIME_LIMIT_SECONDS;
       if (roomState.activeFloorNumber > 1) {
@@ -341,12 +359,27 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     }
   }, [isMyTurn, roomState?.activeFloorNumber, roomState?.isValidating, roomState?.ascendingLevel]);
 
-  // Compute live server-synchronized countdown seconds
+  // Compute live server-synchronized countdown seconds (frozen cleanly while AI validates)
   const secondsDisplay = useMemo(() => {
     if (!roomState || roomState.phase !== 'playing') {
       return QUESTION_TIME_LIMIT_SECONDS;
     }
+    if (
+      roomState.isValidating &&
+      typeof roomState.pausedRemainingMs === 'number'
+    ) {
+      return Math.min(
+        QUESTION_TIME_LIMIT_SECONDS,
+        Math.max(1, Math.ceil(roomState.pausedRemainingMs / 1000))
+      );
+    }
     if (!roomState.turnEndsAt) {
+      if (typeof roomState.pausedRemainingMs === 'number') {
+        return Math.min(
+          QUESTION_TIME_LIMIT_SECONDS,
+          Math.max(1, Math.ceil(roomState.pausedRemainingMs / 1000))
+        );
+      }
       return QUESTION_TIME_LIMIT_SECONDS;
     }
     const serverNowEstimate = nowMs + clockOffsetMs;
@@ -1289,6 +1322,33 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   }
 
   /* ==========================================================================
+     VIEW 3.5: SYNCHRONIZED 3-SECOND TOPIC INTRO COVER
+     ========================================================================== */
+  if (roomState.phase === 'intro') {
+    const introTopic =
+      getTopicById(
+        roomState.currentTopicId ?? roomState.selectedTopicId ?? ''
+      ) ?? ALL_TOPICS[0];
+    const introModeLabel =
+      roomState.mode === 'versus'
+        ? 'Duelo Versus Online'
+        : `Supervivencia Online · Ronda ${roomState.roundNumber}`;
+
+    return (
+      <TopicIntroCover
+        topic={introTopic}
+        modeLabel={introModeLabel}
+        source={roomState.introSource ?? 'manual'}
+        starterNote={
+          activePlayer ? `Abre el piso 1: ${activePlayer.name}` : undefined
+        }
+        endsAtMs={roomState.introEndsAt}
+        clockOffsetMs={clockOffsetMs}
+      />
+    );
+  }
+
+  /* ==========================================================================
      VIEW 4: LIVE RESULTS & 1-CLICK REMATCH IN THE SAME ROOM
      ========================================================================== */
   if (roomState.phase === 'finished' && roomState.result) {
@@ -1672,16 +1732,20 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                 data-testid="online-countdown-timer"
                 role="timer"
                 aria-live="off"
-                className={`rpg-inset flex items-center gap-2 px-3 py-1 font-pixel-hud text-3xl sm:text-4xl leading-none shrink-0 ${
-                  isUrgent
-                    ? 'animate-px-urgent border-[#D87872]'
-                    : activeTextAccent
+                className={`rpg-inset flex items-center gap-2 px-3 py-1 font-pixel-hud text-3xl sm:text-4xl leading-none shrink-0 tabular-nums ${
+                  roomState.isValidating
+                    ? 'border-[#F0C66A] text-[#F0C66A]'
+                    : isUrgent
+                      ? 'animate-px-urgent border-[#D87872]'
+                      : activeTextAccent
                 }`}
               >
                 <PixelIcon
-                  name="clock"
+                  name={roomState.isValidating ? 'hourglass' : 'clock'}
                   size={20}
-                  className={isUrgent ? 'animate-px-float' : ''}
+                  className={
+                    roomState.isValidating || isUrgent ? 'animate-px-float' : ''
+                  }
                 />
                 <span>{secondsDisplay}s</span>
               </div>
@@ -1697,10 +1761,14 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             >
               {TIMER_SEGMENTS.map((seg) => {
                 const isFilled =
-                  seg <= secondsDisplay && roomState.turnEndsAt !== null;
+                  seg <= secondsDisplay &&
+                  (roomState.turnEndsAt !== null ||
+                    roomState.pausedRemainingMs !== null);
                 let segColor = 'bg-[#151B32]';
                 if (isFilled) {
-                  if (isUrgent) {
+                  if (roomState.isValidating) {
+                    segColor = 'bg-[#F0C66A]';
+                  } else if (isUrgent) {
                     segColor = 'bg-[#D87872]';
                   } else if (seg <= 7) {
                     segColor = 'bg-[#F0C66A]';
@@ -1712,10 +1780,16 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               })}
             </div>
 
-            {isUrgent && (
-              <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.12em] uppercase text-[#F2ACA6] animate-px-urgent">
-                ¡ÚLTIMOS SEGUNDOS!
+            {roomState.isValidating ? (
+              <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.08em] uppercase text-[#F0C66A]">
+                Tiempo en pausa · Validando respuesta
               </p>
+            ) : (
+              isUrgent && (
+                <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.12em] uppercase text-[#F2ACA6] animate-px-urgent">
+                  ¡ÚLTIMOS SEGUNDOS!
+                </p>
+              )
             )}
 
             {/* Question Box */}
@@ -1862,6 +1936,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                 roomState.feedback?.type === 'forfeit') && (
                 <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-bold text-[#F2ACA6]">
                   <PixelIcon name="clock" size={18} />
+                  <span>{roomState.feedback.message}</span>
+                </div>
+              )}
+
+              {roomState.feedback?.type === 'error' && (
+                <div className="rpg-panel-gold flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#FCE6A6]">
+                  <PixelIcon name="alert" size={18} />
                   <span>{roomState.feedback.message}</span>
                 </div>
               )}

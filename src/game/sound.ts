@@ -18,6 +18,7 @@ type SoundEffect =
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private enabled = true;
+  private onPlayHook: ((durationMs: number, depth: number) => void) | null = null;
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -25,6 +26,12 @@ class SoundEngine {
 
   public isEnabled(): boolean {
     return this.enabled;
+  }
+
+  public setOnPlayHook(
+    hook: ((durationMs: number, depth: number) => void) | null
+  ): void {
+    this.onPlayHook = hook;
   }
 
   private getContext(): AudioContext | null {
@@ -81,6 +88,19 @@ class SoundEngine {
 
   public play(effect: SoundEffect): void {
     if (!this.enabled) return;
+
+    if (
+      effect === 'victory' ||
+      effect === 'rouletteWin' ||
+      effect === 'timeout' ||
+      effect === 'eliminated'
+    ) {
+      this.onPlayHook?.(520, 0.56);
+    } else if (effect === 'select' || effect === 'tick' || effect === 'rouletteTick') {
+      this.onPlayHook?.(150, 0.82);
+    } else {
+      this.onPlayHook?.(280, 0.68);
+    }
 
     switch (effect) {
       case 'select':
@@ -150,6 +170,7 @@ class SoundEngine {
    */
   public playCountdownTension(secondsLeft: number): void {
     if (!this.enabled || secondsLeft <= 0) return;
+    this.onPlayHook?.(200, 0.72);
 
     const clamped = Math.max(1, Math.min(7, Math.floor(secondsLeft)));
     const urgency = (8 - clamped) / 7; // 0.14 at 7s -> 1.0 at 1s
@@ -191,6 +212,7 @@ class SoundEngine {
    */
   public playRouletteTick(progress: number): void {
     if (!this.enabled) return;
+    this.onPlayHook?.(130, 0.82);
     const t = Math.max(0, Math.min(1, progress));
 
     if (t < 0.72) {

@@ -51,6 +51,7 @@ import {
   SurvivalRouletteStage,
   type SurvivalCasualtyNotice,
 } from './SurvivalRouletteStage';
+import { TopicIntroCover } from './TopicIntroCover';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 
 interface SurvivalPlayScreenProps {
@@ -63,9 +64,10 @@ interface SurvivalPlayScreenProps {
   onRestartMatch: () => void;
   onExitToSetup: () => void;
   onPauseStateChange: (paused: boolean) => void;
+  onActiveTopicChange?: (topicId: string | null) => void;
 }
 
-type SurvivalPhase = 'roulette' | 'handoff' | 'active';
+type SurvivalPhase = 'roulette' | 'intro' | 'handoff' | 'active';
 
 interface TowerFloorRecord {
   level: number;
@@ -97,6 +99,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   onRestartMatch,
   onExitToSetup,
   onPauseStateChange,
+  onActiveTopicChange,
 }) => {
   const [players, setPlayers] = useState<SurvivalPlayerState[]>(() =>
     createSurvivalPlayers(config)
@@ -155,6 +158,19 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   useEffect(() => {
     onPauseStateChange(isPaused);
   }, [isPaused, onPauseStateChange]);
+
+  // Report active tower topic for soundtrack transitions (menu theme during roulette)
+  useEffect(() => {
+    onActiveTopicChange?.(
+      phase !== 'roulette' && currentTopic ? currentTopic.id : null
+    );
+  }, [phase, currentTopic, onActiveTopicChange]);
+
+  useEffect(() => {
+    return () => {
+      onActiveTopicChange?.(null);
+    };
+  }, [onActiveTopicChange]);
 
   // Cleanup timeouts on unmount
   useEffect(() => {
@@ -258,7 +274,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     setFeedback({ type: 'idle' });
     setLastClearedRecap(null);
     setCasualtyNotice(null);
-    setPhase('handoff');
+    setPhase('intro');
     setHandoffReadyUnlocked(true);
   }, []);
 
@@ -268,6 +284,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
       finishedRef.current ||
       prefetchInFlightRef.current ||
       phase === 'roulette' ||
+      phase === 'intro' ||
       !currentTopic ||
       questions.length === 0
     ) {
@@ -361,7 +378,8 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   ]);
 
   const currentQuestion = questions[currentIndex] ?? null;
-  const waitingForNextFloor = phase !== 'roulette' && !currentQuestion;
+  const waitingForNextFloor =
+    phase !== 'roulette' && phase !== 'intro' && !currentQuestion;
 
   // Focus input on active turn
   useEffect(() => {
@@ -403,7 +421,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   // Keyboard shortcuts: Escape pauses; Enter/Space starts turn from handoff
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (finishedRef.current) return;
+      if (finishedRef.current || phase === 'intro') return;
       if (event.key === 'Escape') {
         event.preventDefault();
         setIsPaused((prev) => !prev);
@@ -869,6 +887,18 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
       : feedback.type === 'accepted'
         ? 'rpg-input-accepted'
         : '';
+
+  if (phase === 'intro' && currentTopic) {
+    return (
+      <TopicIntroCover
+        topic={currentTopic}
+        modeLabel={`Supervivencia · Ronda ${roundNumber}`}
+        source="roulette"
+        starterNote={`Abre el piso 1: ${activePlayer.name}`}
+        onComplete={() => setPhase('handoff')}
+      />
+    );
+  }
 
   return (
     <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">

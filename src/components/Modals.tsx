@@ -329,7 +329,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onClose={onClose}
     >
       <div className="space-y-4">
-        {/* Sound Toggle */}
+        {/* 8-bit Music Toggle + Volume Slider */}
+        <div className="rpg-inset px-4 py-3.5 space-y-3.5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="font-pixel-body text-base font-bold text-[#FFFDF7]">
+                Música 8-bit
+              </p>
+              <p className="mt-0.5 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
+                Melodía original chiptune de ANIME TOWER (The Tower Theme).
+              </p>
+            </div>
+            <PixelToggle
+              checked={settings.musicEnabled && !settings.masterMuted}
+              label="Música 8-bit"
+              onToggle={() => {
+                const currentlyAudible =
+                  settings.musicEnabled && !settings.masterMuted;
+                onUpdateSettings({
+                  ...settings,
+                  musicEnabled: !currentlyAudible,
+                  masterMuted: currentlyAudible ? settings.masterMuted : false,
+                });
+              }}
+            />
+          </div>
+
+          <div className="border-t border-[#394D70]/70 pt-3">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="music-volume-slider"
+                className="font-pixel-body text-sm sm:text-base font-bold text-[#F2E8D5]"
+              >
+                Volumen de música
+              </label>
+              <span className="font-pixel-hud text-2xl leading-none text-[#F0C66A]">
+                {Math.round(settings.musicVolume * 100)}%
+              </span>
+            </div>
+            <input
+              id="music-volume-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(settings.musicVolume * 100)}
+              onChange={(e) => {
+                const nextVol = Number(e.target.value) / 100;
+                onUpdateSettings({
+                  ...settings,
+                  musicVolume: nextVol,
+                  musicEnabled: nextVol > 0 ? true : settings.musicEnabled,
+                  masterMuted: nextVol > 0 ? false : settings.masterMuted,
+                });
+              }}
+              className="mt-2 w-full accent-[#F0C66A]"
+            />
+            {settings.masterMuted && (
+              <p className="mt-1.5 font-pixel-body text-xs text-[#F0C66A]">
+                Silencio rápido activo en la barra superior. Activa música o efectos para restaurar el audio.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Sound Effects Toggle */}
         <div className="rpg-inset flex items-center justify-between gap-4 px-4 py-3.5">
           <div>
             <p className="font-pixel-body text-base font-bold text-[#FFFDF7]">
@@ -340,14 +404,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
           </div>
           <PixelToggle
-            checked={settings.soundEnabled}
+            checked={settings.soundEnabled && !settings.masterMuted}
             label="Efectos de sonido"
-            onToggle={() =>
+            onToggle={() => {
+              const currentlyAudible =
+                settings.soundEnabled && !settings.masterMuted;
               onUpdateSettings({
                 ...settings,
-                soundEnabled: !settings.soundEnabled,
-              })
-            }
+                soundEnabled: !currentlyAudible,
+                masterMuted: currentlyAudible ? settings.masterMuted : false,
+              });
+            }}
           />
         </div>
 

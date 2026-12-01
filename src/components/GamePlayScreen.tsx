@@ -37,6 +37,7 @@ import {
   fetchInfiniteNextQuestions,
   validatePlayerAnswer,
 } from '../services/api';
+import { TopicIntroCover } from './TopicIntroCover';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 
 interface GamePlayScreenProps {
@@ -95,6 +96,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const [ascendingLevel, setAscendingLevel] = useState<number | null>(null);
   const [celebrateSummit, setCelebrateSummit] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [showIntroCover, setShowIntroCover] = useState(true);
   const [shakeTrigger, setShakeTrigger] = useState(0);
 
   const [usedAnswers, setUsedAnswers] = useState<UsedAnswerRecord[]>([]);
@@ -152,6 +154,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     setAscendingLevel(null);
     setCelebrateSummit(false);
     setIsPaused(false);
+    setShowIntroCover(true);
     lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
 
     const recentIds = loadRecentQuestionIds(topic.id);
@@ -288,6 +291,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   // Auto-focus answer input on level start or unpause
   useEffect(() => {
     if (
+      !showIntroCover &&
       !loading &&
       !waitingForNextFloor &&
       !isPaused &&
@@ -297,6 +301,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       inputRef.current?.focus();
     }
   }, [
+    showIntroCover,
     loading,
     waitingForNextFloor,
     isPaused,
@@ -445,6 +450,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   // Real-time countdown timer
   useEffect(() => {
     if (
+      showIntroCover ||
       loading ||
       waitingForNextFloor ||
       isPaused ||
@@ -480,6 +486,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
 
     return () => window.clearInterval(intervalId);
   }, [
+    showIntroCover,
     loading,
     waitingForNextFloor,
     isPaused,
@@ -491,6 +498,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   // Trigger timeout handler once time hits 0
   useEffect(() => {
     if (
+      !showIntroCover &&
       !loading &&
       !waitingForNextFloor &&
       !isTransitioning &&
@@ -501,6 +509,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       handleTimeout();
     }
   }, [
+    showIntroCover,
     timeLeftMs,
     loading,
     waitingForNextFloor,
@@ -512,14 +521,19 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   // Escape key toggles Pause cleanly
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !loading && !finishedRef.current) {
+      if (
+        event.key === 'Escape' &&
+        !showIntroCover &&
+        !loading &&
+        !finishedRef.current
+      ) {
         event.preventDefault();
         setIsPaused((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loading]);
+  }, [loading, showIntroCover]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -763,6 +777,17 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       : feedback.type === 'accepted'
         ? 'rpg-input-accepted'
         : '';
+
+  if (showIntroCover) {
+    return (
+      <TopicIntroCover
+        topic={topic}
+        modeLabel={isInfinite ? 'Modo Infinito' : 'Torre Clásica'}
+        source="manual"
+        onComplete={() => setShowIntroCover(false)}
+      />
+    );
+  }
 
   return (
     <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">

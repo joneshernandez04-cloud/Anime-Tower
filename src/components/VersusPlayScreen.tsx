@@ -37,6 +37,7 @@ import {
   fetchInfiniteNextQuestions,
   validatePlayerAnswer,
 } from '../services/api';
+import { TopicIntroCover } from './TopicIntroCover';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 
 interface VersusPlayScreenProps {
@@ -55,7 +56,7 @@ interface VersusPlayScreenProps {
   onPauseStateChange: (paused: boolean) => void;
 }
 
-type TurnPhase = 'handoff' | 'active';
+type TurnPhase = 'intro' | 'handoff' | 'active';
 
 type FeedbackState =
   | { type: 'idle' }
@@ -90,7 +91,7 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [activeTeam, setActiveTeam] = useState<VersusTeam>(startingTeam);
-  const [phase, setPhase] = useState<TurnPhase>('handoff');
+  const [phase, setPhase] = useState<TurnPhase>('intro');
   const [handoffReadyUnlocked, setHandoffReadyUnlocked] = useState(true);
 
   const [timeLeftMs, setTimeLeftMs] = useState(
@@ -179,7 +180,7 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
 
     setCurrentIndex(0);
     setActiveTeam(startingTeam);
-    setPhase('handoff');
+    setPhase('intro');
     setHandoffReadyUnlocked(true);
     setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
     setInputValue('');
@@ -332,7 +333,7 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
   // Keyboard shortcut: Enter/Space starts turn from handoff (after debounce) and Escape pauses
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (finishedRef.current) return;
+      if (finishedRef.current || phase === 'intro') return;
       if (event.key === 'Escape') {
         event.preventDefault();
         setIsPaused((prev) => !prev);
@@ -830,6 +831,18 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
       : feedback.type === 'accepted'
         ? 'rpg-input-accepted'
         : '';
+
+  if (phase === 'intro') {
+    return (
+      <TopicIntroCover
+        topic={topic}
+        modeLabel="Duelo Versus"
+        source={topicSource}
+        starterNote={`Empieza: ${getTeamName(startingTeam)}`}
+        onComplete={() => setPhase('handoff')}
+      />
+    );
+  }
 
   return (
     <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">

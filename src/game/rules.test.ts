@@ -63,9 +63,34 @@ import {
   getAvailableSurvivalTopics,
   getNextLivingPlayerIndex,
 } from './survivalEngine';
-import type { LevelOutcome, TowerQuestion, UsedAnswerRecord } from './types';
+import type {
+  LevelOutcome,
+  TowerQuestion,
+  UsedAnswerRecord,
+  ValidationResult,
+} from './types';
 import { RoomManager, type RoomSocketLike } from '../server/roomManager';
+import {
+  buildThinkingConfigForModel,
+  extractJsonObjectText,
+  rankDiscoveredGeminiModels,
+} from '../server/geminiService';
 import type { ServerRoomMessage } from './roomTypes';
+import {
+  clampMusicVolume,
+  DEFAULT_AUDIO_SETTINGS,
+  sanitizeAudioSettings,
+} from '../audio/audio-settings';
+import {
+  getMenuThemeTrack,
+  MusicManager,
+} from '../audio/music-manager';
+import {
+  getTrackLoopDurationSeconds,
+  getTrackTotalSteps,
+  noteToFreq,
+} from '../audio/types';
+import { DEFAULT_SETTINGS } from './storage';
 
 test('catalog includes all 19 genres/categories and 17 franchises (including JoJo, excluding removed topics) and cultura-general has no director questions', () => {
   assert.equal(CATEGORY_TOPICS.length, 19);
@@ -1694,7 +1719,7 @@ function createMockSocket(): RoomSocketLike & { messages: ServerRoomMessage[] } 
 }
 
 test('Online RoomManager enforces host/turn auth, Versus gameplay, and Survival capacity', async () => {
-  const manager = new RoomManager({ useAi: false });
+  const manager = new RoomManager({ useAi: false, introDurationMs: 0 });
   try {
     const hostSocket = createMockSocket();
     const guestSocket = createMockSocket();
@@ -2331,3 +2356,297 @@ test('Zero duplicate or conceptually paraphrased questions across all 36 topics 
     'Merged Floor 8 must replace a paraphrased duplicate with a genuinely unique question'
   );
 });
+
+test('Simplified soundtrack keeps THE TOWER THEME unchanged and plays continuously across screens', () => {
+  // 1. Menu track (THE TOWER THEME) must remain completely untouched
+  const menuTrack = getMenuThemeTrack();
+  assert.equal(menuTrack.id, 'menu');
+  assert.equal(menuTrack.title, 'THE TOWER THEME');
+  assert.equal(menuTrack.bpm, 104);
+  assert.equal(menuTrack.keySignature, 'D Dorian');
+  assert.equal(menuTrack.bars, 28);
+  assert.equal(menuTrack.channels.length, 7);
+
+  const menuDuration = getTrackLoopDurationSeconds(menuTrack);
+  assert.ok(
+    menuDuration >= 60 && menuDuration <= 70,
+    `Expected ~64.6s loop, got ${menuDuration.toFixed(2)}s`
+  );
+  const menuTotalSteps = getTrackTotalSteps(menuTrack);
+  for (const ch of menuTrack.channels) {
+    assert.ok(ch.events.length > 0);
+    for (const ev of ch.events) {
+      assert.ok(ev.step >= 0 && ev.step < menuTotalSteps);
+      if (!ch.waveform.startsWith('noise-')) {
+        const freq = noteToFreq(ev.note);
+        assert.ok(Number.isFinite(freq) && freq > 20 && freq < 8000);
+      }
+    }
+  }
+
+  // 2. Settings defaults and sanitization ignore stale legacy openingSelections keys
+  assert.equal(DEFAULT_AUDIO_SETTINGS.musicVolume, 0.25);
+  assert.equal(DEFAULT_SETTINGS.musicVolume, 0.25);
+  assert.equal(clampMusicVolume(1.8), 1);
+  assert.equal(clampMusicVolume(-0.4), 0);
+  assert.equal(clampMusicVolume(Number.NaN), 0.25);
+
+  const sanitized = sanitizeAudioSettings({
+    musicEnabled: true,
+    musicVolume: 0.4,
+    masterMuted: false,
+    openingSelections: { 'dragon-ball': 'legacy-track' },
+  } as unknown as Partial<typeof DEFAULT_AUDIO_SETTINGS>);
+  assert.deepEqual(sanitized, {
+    musicEnabled: true,
+    musicVolume: 0.4,
+    soundEnabled: true,
+    masterMuted: false,
+  });
+
+  // 3. MusicManager safely tracks mute/volume/pause state in headless environments
+  const manager = new MusicManager();
+  manager.applySettings({
+    musicEnabled: true,
+    musicVolume: 0.25,
+    masterMuted: false,
+  });
+  assert.equal(manager.isMusicAudible(), true);
+  manager.setPaused(true);
+  assert.equal(manager.isMusicAudible(), true);
+  manager.setPaused(false);
+  manager.applySettings({
+    musicEnabled: true,
+    musicVolume: 0.25,
+    masterMuted: true,
+  });
+  assert.equal(manager.isMusicAudible(), false);
+  manager.dispose();
+});
+
+test('Online RoomManager runs 3s synchronized intro cover before starting the 30s turn clock', async () => {
+  const manager = new RoomManager({ useAi: false, introDurationMs: 60 });
+  try {
+    const hostSocket = createMockSocket();
+    const guestSocket = createMockSocket();
+
+    const created = manager.createRoom(
+      {
+        mode: 'versus',
+        playerName: 'Goku',
+        topicMode: 'manual',
+        selectedTopicId: 'dragon-ball',
+      },
+      hostSocket
+    );
+    assert.ok(created);
+    const joined = manager.joinRoom(
+      { code: created.code, playerName: 'Vegeta' },
+      guestSocket
+    );
+    assert.ok(joined);
+
+    assert.equal(
+      manager.startMatch(
+        {
+          code: created.code,
+          playerId: created.playerId,
+          playerToken: created.playerToken,
+        },
+        hostSocket
+      ),
+      true
+    );
+
+    const introMsg = [...hostSocket.messages]
+      .reverse()
+      .find((m) => m.type === 'room:state');
+    assert.ok(introMsg && introMsg.type === 'room:state');
+    assert.equal(introMsg.state.phase, 'intro');
+    assert.equal(introMsg.state.currentTopicId, 'dragon-ball');
+    assert.equal(introMsg.state.introSource, 'manual');
+    assert.equal(typeof introMsg.state.introEndsAt, 'number');
+    assert.equal(
+      introMsg.state.turnEndsAt,
+      null,
+      '30s turn timer must not start during the 3-second intro cover'
+    );
+
+    // Wait for intro cover to complete
+    await new Promise((resolve) => setTimeout(resolve, 110));
+
+    const playMsg = [...hostSocket.messages]
+      .reverse()
+      .find((m) => m.type === 'room:state');
+    assert.ok(playMsg && playMsg.type === 'room:state');
+    assert.equal(playMsg.state.phase, 'playing');
+    assert.equal(playMsg.state.introEndsAt, null);
+    assert.equal(
+      typeof playMsg.state.turnEndsAt,
+      'number',
+      '30s turn timer must begin once intro cover transitions into playing'
+    );
+  } finally {
+    manager.dispose();
+  }
+});
+
+test('Online RoomManager freezes turn clock while AI validates and restores exact remaining time on rejection or connection error', async () => {
+  const pendingResolvers: Array<(verdict: ValidationResult) => void> = [];
+
+  const manager = new RoomManager({
+    useAi: true,
+    introDurationMs: 0,
+    validateAnswer: async () =>
+      new Promise<ValidationResult>((resolve) => {
+        pendingResolvers.push(resolve);
+      }),
+  });
+
+  try {
+    const hostSocket = createMockSocket();
+    const guestSocket = createMockSocket();
+
+    const created = manager.createRoom(
+      {
+        mode: 'versus',
+        playerName: 'Luffy',
+        topicMode: 'manual',
+        selectedTopicId: 'one-piece',
+      },
+      hostSocket
+    );
+    assert.ok(created);
+    const joined = manager.joinRoom(
+      { code: created.code, playerName: 'Zoro' },
+      guestSocket
+    );
+    assert.ok(joined);
+
+    manager.startMatch(
+      {
+        code: created.code,
+        playerId: created.playerId,
+        playerToken: created.playerToken,
+      },
+      hostSocket
+    );
+
+    const playMsg = [...hostSocket.messages]
+      .reverse()
+      .find((m) => m.type === 'room:state');
+    assert.ok(playMsg && playMsg.type === 'room:state');
+    assert.equal(playMsg.state.phase, 'playing');
+
+    const activeId = playMsg.state.activePlayerId;
+    const active =
+      activeId === created.playerId
+        ? { id: created.playerId, token: created.playerToken, sock: hostSocket }
+        : { id: joined.playerId, token: joined.playerToken, sock: guestSocket };
+
+    // Wait 120ms so remaining time is slightly below 30s
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    // Start async answer validation (stays in-flight until we resolve it)
+    const submitPromise = manager.submitAnswer(
+      {
+        code: created.code,
+        playerId: active.id,
+        playerToken: active.token,
+        answer: 'Respuesta de prueba desconocida',
+      },
+      active.sock
+    );
+
+    const validatingMsg = [...guestSocket.messages]
+      .reverse()
+      .find((m) => m.type === 'room:state');
+    assert.ok(validatingMsg && validatingMsg.type === 'room:state');
+    assert.equal(validatingMsg.state.isValidating, true);
+    assert.equal(
+      validatingMsg.state.turnEndsAt,
+      null,
+      'turnEndsAt must be null while validating so clients freeze the clock'
+    );
+    assert.ok(
+      typeof validatingMsg.state.pausedRemainingMs === 'number' &&
+        validatingMsg.state.pausedRemainingMs > 25_000 &&
+        validatingMsg.state.pausedRemainingMs <= 30_000,
+      'pausedRemainingMs must capture exact frozen milliseconds while validating'
+    );
+    const frozenMs = validatingMsg.state.pausedRemainingMs;
+
+    // Simulate slow 180ms validator response returning a connectionError
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const resolveValidator = pendingResolvers.shift();
+    assert.ok(resolveValidator, 'Mock validator should be awaiting resolution');
+    resolveValidator({
+      isValid: false,
+      alreadyUsed: false,
+      canonicalId: '',
+      canonicalAnswer: '',
+      confidence: 0,
+      reason: 'Error temporal de conexión con el validador de IA.',
+      source: 'gemini',
+      connectionError: true,
+    });
+
+    await submitPromise;
+
+    const resumedMsg = [...hostSocket.messages]
+      .reverse()
+      .find((m) => m.type === 'room:state');
+    assert.ok(resumedMsg && resumedMsg.type === 'room:state');
+    assert.equal(resumedMsg.state.isValidating, false);
+    assert.equal(resumedMsg.state.pausedRemainingMs, null);
+    assert.equal(resumedMsg.state.feedback?.type, 'error');
+    assert.equal(typeof resumedMsg.state.turnEndsAt, 'number');
+
+    const resumedRemaining = resumedMsg.state.turnEndsAt! - Date.now();
+    assert.ok(
+      Math.abs(resumedRemaining - frozenMs) < 150,
+      `Timer should resume from frozen ${frozenMs}ms without losing the 180ms validation wait (got ${resumedRemaining}ms)`
+    );
+  } finally {
+    manager.dispose();
+  }
+});
+
+test('Gemini validator helpers safely parse fenced JSON, rank non-deprecated fallback models, and gate thinkingConfig', () => {
+  // 1. JSON fence extraction handles fenced and prefixed responses safely
+  assert.equal(
+    extractJsonObjectText('```json\n{"isValid":true,"confidence":0.95}\n```'),
+    '{"isValid":true,"confidence":0.95}'
+  );
+  assert.equal(
+    extractJsonObjectText('Veredicto: {"isValid": false, "reason": "No aplica"} listo.'),
+    '{"isValid": false, "reason": "No aplica"}'
+  );
+
+  // 2. Runtime model ranking excludes deprecated 1.5/2.0, vision/tts/embedding, and prefers flash-lite/flash
+  const ranked = rankDiscoveredGeminiModels([
+    'models/gemini-1.5-flash',
+    'models/gemini-2.0-flash',
+    'models/gemini-2.5-flash-tts',
+    'models/text-embedding-004',
+    'models/gemini-2.5-pro',
+    'models/gemini-2.5-flash',
+    'models/gemini-2.5-flash-lite',
+    'models/gemini-3.1-flash-lite-preview',
+  ]);
+  assert.deepEqual(ranked, [
+    'gemini-3.1-flash-lite-preview',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+  ]);
+
+  // 3. ThinkingLevel config is strictly applied only to Gemini 3/4 models
+  assert.ok(buildThinkingConfigForModel('gemini-3.1-flash-lite', 'minimal'));
+  assert.ok(buildThinkingConfigForModel('gemini-4-hydrogen', 'low'));
+  assert.equal(buildThinkingConfigForModel('gemini-2.5-flash-lite', 'minimal'), undefined);
+  assert.equal(buildThinkingConfigForModel('gemini-2.5-flash', 'low'), undefined);
+});
+
+
+

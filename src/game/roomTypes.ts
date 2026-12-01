@@ -9,7 +9,7 @@ import type {
 } from './types.ts';
 
 export type OnlineRoomMode = 'versus' | 'survival';
-export type OnlineRoomPhase = 'lobby' | 'roulette' | 'playing' | 'finished';
+export type OnlineRoomPhase = 'lobby' | 'roulette' | 'intro' | 'playing' | 'finished';
 export type OnlineTopicSelectionMode = 'roulette' | 'manual';
 
 export interface OnlineRoomPlayer {
@@ -56,7 +56,7 @@ export interface OnlineRoomQuestionView {
 
 export interface OnlineRoomFeedback {
   id: number;
-  type: 'accepted' | 'invalid' | 'duplicate' | 'timeout' | 'forfeit' | 'life-lost' | 'info';
+  type: 'accepted' | 'invalid' | 'duplicate' | 'timeout' | 'forfeit' | 'life-lost' | 'info' | 'error';
   message: string;
   actorName?: string;
   actorSlot?: SurvivalSeatSlot;
@@ -107,6 +107,9 @@ export interface OnlineRoomState {
   currentTopicName: string | null;
   currentQuestion: OnlineRoomQuestionView | null;
   turnEndsAt: number | null;
+  pausedRemainingMs: number | null;
+  introEndsAt: number | null;
+  introSource: 'manual' | 'roulette' | null;
   isValidating: boolean;
   ascendingLevel: number | null;
   floors: OnlineRoomFloor[];

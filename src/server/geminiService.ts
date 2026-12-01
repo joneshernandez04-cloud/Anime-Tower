@@ -36,6 +36,7 @@ import type {
 } from '../game/types.ts';
 
 type FreeTierModel = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+type RuntimeModelId = FreeTierModel | (string & {});
 
 const GENERATION_MODEL_ORDER: FreeTierModel[] = [
   'gemini-4-hydrogen',
@@ -54,7 +55,13 @@ const AUDIT_MODEL_ORDER: FreeTierModel[] = [
 
 const DAILY_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
 const SHORT_RATE_LIMIT_COOLDOWN_MS = 5 * 1000;
-const modelCooldownUntil = new Map<FreeTierModel, number>();
+const DISCOVERED_MODELS_TTL_MS = 30 * 60 * 1000;
+const modelCooldownUntil = new Map<string, number>();
+
+let discoveredFallbackModelsCache: {
+  models: string[];
+  fetchedAt: number;
+} | null = null;
 
 interface CachedValidationEntry {
   isValid: boolean;
@@ -159,13 +166,177 @@ function isApiKeyError(error: unknown): boolean {
   );
 }
 
+function isDeprecatedOrNonTextModel(modelName: string): boolean {
+  const lower = modelName.toLowerCase();
+  if (!lower.startsWith('gemini-')) return true;
+  if (
+    lower.startsWith('gemini-1.0') ||
+    lower.startsWith('gemini-1.5') ||
+    lower.startsWith('gemini-2.0') ||
+    lower === 'gemini-pro' ||
+    lower === 'gemini-pro-vision'
+  ) {
+    return true;
+  }
+  const blockedFragments = [
+    'embedding',
+    'imagen',
+    'image',
+    'veo',
+    'tts',
+    'audio',
+    'live',
+    'transcribe',
+    'translate',
+    'lyria',
+    'omni',
+    'genie',
+    'robotics',
+    'computer-use',
+    'aqa',
+    'vision',
+    'exp-image',
+  ];
+  return blockedFragments.some((frag) => lower.includes(frag));
+}
+
+export function rankDiscoveredGeminiModels(rawModelNames: string[]): string[] {
+  const normalized = Array.from(
+    new Set(
+      rawModelNames
+        .map((name) => name.replace(/^models\//i, '').trim())
+        .filter((name) => name.length > 0 && !isDeprecatedOrNonTextModel(name))
+    )
+  );
+
+  const scoreModel = (name: string): number => {
+    const lower = name.toLowerCase();
+    let score = 0;
+    if (lower.includes('flash-lite')) score += 400;
+    else if (lower.includes('hydrogen')) score += 360;
+    else if (lower.includes('flash')) score += 300;
+    else if (lower.includes('pro')) score += 120;
+
+    if (lower.includes('gemini-4')) score += 80;
+    else if (lower.includes('gemini-3.1')) score += 70;
+    else if (lower.includes('gemini-3')) score += 60;
+    else if (lower.includes('gemini-2.5')) score += 50;
+
+    if (lower.includes('preview')) score -= 10;
+    if (lower.includes('exp')) score -= 25;
+    if (lower.includes('thinking')) score -= 40;
+    return score;
+  };
+
+  return normalized.sort((a, b) => scoreModel(b) - scoreModel(a));
+}
+
+export function extractJsonObjectText(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '{}';
+
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return candidate.slice(firstBrace, lastBrace + 1);
+  }
+  return candidate;
+}
+
+export function buildThinkingConfigForModel(
+  model: string,
+  level: 'minimal' | 'low'
+): { thinkingLevel: ThinkingLevel } | undefined {
+  const lower = model.toLowerCase();
+  if (lower === 'gemini-3.1-flash-lite' || lower.startsWith('gemini-3.1-flash-lite-')) {
+    return {
+      thinkingLevel:
+        level === 'minimal' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+    };
+  }
+  if (
+    lower === 'gemini-4-hydrogen' ||
+    lower.startsWith('gemini-4-') ||
+    lower.startsWith('gemini-3-') ||
+    lower.startsWith('gemini-3.')
+  ) {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  return undefined;
+}
+
+function getOptionalOverrideModel(): string | null {
+  const raw = process.env.GEMINI_MODEL?.trim();
+  if (!raw) return null;
+  const cleaned = raw.replace(/^["']+|["']+$/g, '').replace(/^models\//i, '').trim();
+  if (!cleaned || isDeprecatedOrNonTextModel(cleaned)) return null;
+  return cleaned;
+}
+
+async function discoverRuntimeFallbackModels(
+  ai: GoogleGenAI,
+  alreadyTried: Set<string>
+): Promise<string[]> {
+  const now = Date.now();
+  if (
+    discoveredFallbackModelsCache &&
+    now - discoveredFallbackModelsCache.fetchedAt < DISCOVERED_MODELS_TTL_MS
+  ) {
+    return discoveredFallbackModelsCache.models.filter((m) => !alreadyTried.has(m));
+  }
+
+  try {
+    const pager = await withCallTimeout(ai.models.list(), 5500, 'models.list');
+    const names: string[] = [];
+    for await (const model of pager) {
+      const supported = Array.isArray(model.supportedActions)
+        ? model.supportedActions
+        : [];
+      const canGenerate =
+        supported.length === 0 ||
+        supported.some((act) => act.toLowerCase().includes('generatecontent'));
+      if (canGenerate && typeof model.name === 'string') {
+        names.push(model.name);
+      }
+      if (names.length >= 60) break;
+    }
+    const ranked = rankDiscoveredGeminiModels(names).slice(0, 4);
+    discoveredFallbackModelsCache = { models: ranked, fetchedAt: now };
+    if (ranked.length > 0) {
+      console.info(
+        `[ANIME TOWER] Discovered active Gemini fallback models: ${ranked.join(', ')}`
+      );
+    }
+    return ranked.filter((m) => !alreadyTried.has(m));
+  } catch (listError) {
+    console.warn(
+      '[ANIME TOWER] Could not list runtime fallback models:',
+      getErrorText(listError)
+    );
+    return [];
+  }
+}
+
 function isModelUnavailableError(error: unknown): boolean {
   const text = getErrorText(error);
   return (
     text.includes('404') ||
     text.includes('NOT_FOUND') ||
     text.includes('is not found') ||
-    text.includes('not supported for generateContent')
+    text.includes('not supported for generateContent') ||
+    text.includes('Model not found')
+  );
+}
+
+function isBadRequestModelConfigError(error: unknown): boolean {
+  const text = getErrorText(error);
+  return (
+    text.includes('400') &&
+    (text.includes('INVALID_ARGUMENT') ||
+      text.includes('thinking') ||
+      text.includes('not supported'))
   );
 }
 
@@ -191,75 +362,111 @@ function withCallTimeout<T>(
   });
 }
 
-function getOrderedAvailableModels(preferred: FreeTierModel[]): FreeTierModel[] {
+function getOrderedAvailableModels(preferred: RuntimeModelId[]): RuntimeModelId[] {
   const now = Date.now();
-  const ready = preferred.filter(
+  const override = getOptionalOverrideModel();
+  const baseList: RuntimeModelId[] = override
+    ? [override, ...preferred.filter((m) => m !== override)]
+    : preferred;
+  const ready = baseList.filter(
     (model) => (modelCooldownUntil.get(model) ?? 0) <= now
   );
   // If every model is currently in cooldown, still attempt them in preferred order
   // in case a short per-minute limit just recovered.
-  return ready.length > 0 ? ready : preferred;
+  return ready.length > 0 ? ready : baseList;
 }
 
 async function runAcrossModels<T>(
-  preferredModels: FreeTierModel[],
-  execute: (model: FreeTierModel) => Promise<T>,
-  options: { timeoutMs?: number; maxRetriesPerModel?: number } = {}
+  preferredModels: RuntimeModelId[],
+  execute: (model: RuntimeModelId) => Promise<T>,
+  options: {
+    timeoutMs?: number;
+    maxRetriesPerModel?: number;
+    aiForDiscovery?: GoogleGenAI;
+  } = {}
 ): Promise<T> {
-  const modelsToTry = getOrderedAvailableModels(preferredModels);
+  const initialModels = getOrderedAvailableModels(preferredModels);
   const timeoutMs = options.timeoutMs ?? 15_000;
   const maxRetriesPerModel = options.maxRetriesPerModel ?? 1;
+  const tried = new Set<string>();
   let lastError: unknown;
+  let sawUnavailable = false;
 
-  for (const model of modelsToTry) {
-    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt += 1) {
-      try {
-        return await withCallTimeout(execute(model), timeoutMs, model);
-      } catch (error) {
-        lastError = error;
+  const tryModelList = async (models: RuntimeModelId[]): Promise<{ ok: true; value: T } | { ok: false }> => {
+    for (const model of models) {
+      tried.add(model);
+      for (let attempt = 0; attempt <= maxRetriesPerModel; attempt += 1) {
+        try {
+          const value = await withCallTimeout(execute(model), timeoutMs, model);
+          return { ok: true, value };
+        } catch (error) {
+          lastError = error;
 
-        if (isApiKeyError(error)) {
-          throw error;
-        }
-
-        if (isModelUnavailableError(error)) {
-          modelCooldownUntil.set(model, Date.now() + DAILY_QUOTA_COOLDOWN_MS);
-          console.warn(
-            `[ANIME TOWER] Model ${model} unavailable (404/NOT_FOUND); switching immediately to fallback model.`
-          );
-          break; // Move immediately to next model without retrying
-        }
-
-        if (isQuotaExhaustedError(error)) {
-          const errText = getErrorText(error);
-          const isDailyLimit =
-            errText.includes('PerDay') ||
-            errText.includes('per day') ||
-            errText.includes('daily');
-          if (!isDailyLimit && attempt < maxRetriesPerModel) {
-            await new Promise((resolve) => setTimeout(resolve, 900));
-            continue;
+          if (isApiKeyError(error)) {
+            throw error;
           }
-          const cooldownMs = isDailyLimit
-            ? DAILY_QUOTA_COOLDOWN_MS
-            : SHORT_RATE_LIMIT_COOLDOWN_MS;
-          modelCooldownUntil.set(model, Date.now() + cooldownMs);
-          console.warn(
-            `[ANIME TOWER] Model ${model} quota/rate-limited (429, daily=${isDailyLimit}); switching to fallback model.`
-          );
-          break; // Move to next model
-        }
 
-        if (getErrorText(error).includes('TIMEOUT')) {
-          console.warn(
-            `[ANIME TOWER] Model ${model} timed out after ${timeoutMs}ms; switching to fallback model.`
-          );
-          break; // Don't waste another full timeout on the same slow model
-        }
+          if (isModelUnavailableError(error) || isBadRequestModelConfigError(error)) {
+            sawUnavailable = true;
+            modelCooldownUntil.set(model, Date.now() + DAILY_QUOTA_COOLDOWN_MS);
+            console.warn(
+              `[ANIME TOWER] Model ${model} unavailable/incompatible (${getErrorText(error).slice(0, 160)}); switching to fallback model.`
+            );
+            break;
+          }
 
-        if (attempt < maxRetriesPerModel) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          if (isQuotaExhaustedError(error)) {
+            const errText = getErrorText(error);
+            const isDailyLimit =
+              errText.includes('PerDay') ||
+              errText.includes('per day') ||
+              errText.includes('daily');
+            if (!isDailyLimit && attempt < maxRetriesPerModel) {
+              await new Promise((resolve) => setTimeout(resolve, 900));
+              continue;
+            }
+            const cooldownMs = isDailyLimit
+              ? DAILY_QUOTA_COOLDOWN_MS
+              : SHORT_RATE_LIMIT_COOLDOWN_MS;
+            modelCooldownUntil.set(model, Date.now() + cooldownMs);
+            console.warn(
+              `[ANIME TOWER] Model ${model} quota/rate-limited (429, daily=${isDailyLimit}); switching to fallback model.`
+            );
+            break;
+          }
+
+          if (getErrorText(error).includes('TIMEOUT')) {
+            console.warn(
+              `[ANIME TOWER] Model ${model} timed out after ${timeoutMs}ms; switching to fallback model.`
+            );
+            break;
+          }
+
+          if (attempt < maxRetriesPerModel) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
         }
+      }
+    }
+    return { ok: false };
+  };
+
+  const primaryResult = await tryModelList(initialModels);
+  if (primaryResult.ok) {
+    return primaryResult.value;
+  }
+
+  // If primary configured models returned 404/NOT_FOUND (e.g. external API key tier on Render),
+  // dynamically discover active non-deprecated Gemini models enabled for this key.
+  if (sawUnavailable && options.aiForDiscovery) {
+    const discovered = await discoverRuntimeFallbackModels(
+      options.aiForDiscovery,
+      tried
+    );
+    if (discovered.length > 0) {
+      const fallbackResult = await tryModelList(discovered);
+      if (fallbackResult.ok) {
+        return fallbackResult.value;
       }
     }
   }
@@ -386,18 +593,23 @@ async function auditInfiniteQuestionsFactually(
 
   const requiresDeepThinking = candidates.some((c) => c.targetLevel >= 7);
 
-  const response = await runAcrossModels(AUDIT_MODEL_ORDER, (model) =>
-    ai.models.generateContent({
-      model,
-      contents: auditPayload,
-      config: {
-        systemInstruction: auditSystemInstruction,
-        thinkingConfig: {
-          thinkingLevel: requiresDeepThinking
-            ? ThinkingLevel.MEDIUM
-            : ThinkingLevel.LOW,
-        },
-        responseMimeType: 'application/json',
+  const response = await runAcrossModels(
+    AUDIT_MODEL_ORDER,
+    (model) => {
+      const thinkingConfig = buildThinkingConfigForModel(model, 'low');
+      return ai.models.generateContent({
+        model,
+        contents: auditPayload,
+        config: {
+          systemInstruction: auditSystemInstruction,
+          ...(thinkingConfig
+            ? {
+                thinkingConfig: requiresDeepThinking
+                  ? { thinkingLevel: ThinkingLevel.MEDIUM }
+                  : thinkingConfig,
+              }
+            : {}),
+          responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -444,14 +656,16 @@ async function auditInfiniteQuestionsFactually(
                 ],
               },
             },
+            },
+            required: ['audits'],
           },
-          required: ['audits'],
         },
-      },
-    })
+      });
+    },
+    { aiForDiscovery: ai }
   );
 
-  const rawText = (response.text ?? '{}').trim();
+  const rawText = extractJsonObjectText(response.text ?? '{}');
   const parsed = JSON.parse(rawText) as { audits?: FactAuditQuestionResult[] };
   for (const audit of parsed.audits ?? []) {
     if (audit && typeof audit.level === 'number') {
@@ -687,14 +901,17 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
       instruction: `Analiza el historial y genera exactamente ${specs.length} pregunta(s) de universo canónico CERRADO (PROHIBIDO preguntas generales), no numéricas, 100% verificables y cumpliendo EXACTAMENTE minUnusedEscapes <= respuestas sin usar <= maxUnusedEscapes.`,
     });
 
-    const response = await runAcrossModels(GENERATION_MODEL_ORDER, (model) =>
-      ai.models.generateContent({
-        model,
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
+    const response = await runAcrossModels(
+      GENERATION_MODEL_ORDER,
+      (model) => {
+        const thinkingConfig = buildThinkingConfigForModel(model, 'low');
+        return ai.models.generateContent({
+          model,
+          contents: userPrompt,
+          config: {
+            systemInstruction,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+            responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -747,14 +964,16 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
                   ],
                 },
               },
+              },
+              required: ['questions'],
             },
-            required: ['questions'],
           },
-        },
-      })
+        });
+      },
+      { aiForDiscovery: ai }
     );
 
-    const rawText = (response.text ?? '').trim();
+    const rawText = extractJsonObjectText(response.text ?? '{}');
     const parsed = JSON.parse(rawText) as { questions?: RawInfiniteQuestion[] };
     return Array.isArray(parsed.questions) ? parsed.questions : [];
   };
@@ -1232,23 +1451,17 @@ async function runGeminiJudge(
   const response = await runAcrossModels(
     VALIDATION_MODEL_ORDER,
     (model) => {
-      // gemini-3.1-flash-lite supports ThinkingLevel.MINIMAL (fastest, ~0.5-1.5s),
-      // while gemini-4-hydrogen requires at least ThinkingLevel.LOW.
-      const thinkingLevel =
-        model === 'gemini-3.1-flash-lite'
-          ? strictSecondCheck
-            ? ThinkingLevel.LOW
-            : ThinkingLevel.MINIMAL
-          : ThinkingLevel.LOW;
+      const thinkingConfig = buildThinkingConfigForModel(
+        model,
+        strictSecondCheck ? 'low' : 'minimal'
+      );
 
       return ai.models.generateContent({
         model,
         contents: payload,
         config: {
           systemInstruction,
-          thinkingConfig: {
-            thinkingLevel,
-          },
+          ...(thinkingConfig ? { thinkingConfig } : {}),
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1270,10 +1483,10 @@ async function runGeminiJudge(
         },
       });
     },
-    { timeoutMs: 6500, maxRetriesPerModel: 0 }
+    { timeoutMs: 12_000, maxRetriesPerModel: 0, aiForDiscovery: ai }
   );
 
-  const text = (response.text ?? '{}').trim();
+  const text = extractJsonObjectText(response.text ?? '{}');
   const parsed = JSON.parse(text) as Partial<GeminiValidationPayload>;
 
   return {
@@ -1479,7 +1692,8 @@ export async function validateAnswerWithAI(params: {
       doubleChecked,
     };
   } catch (error) {
-    console.error('[ANIME TOWER] Gemini validation error:', error);
+    const errText = getErrorText(error);
+    console.error('[ANIME TOWER] Gemini validation error:', errText);
 
     let reason =
       'Error temporal de conexión con el validador IA. Puedes reintentar sin penalización.';
@@ -1489,6 +1703,12 @@ export async function validateAnswerWithAI(params: {
     } else if (isApiKeyError(error)) {
       reason =
         'La clave GEMINI_API_KEY configurada en el servidor no es válida o no tiene permisos. Revísala en las variables de entorno sin comillas.';
+    } else if (isModelUnavailableError(error)) {
+      reason =
+        'Los modelos configurados no están disponibles para la clave GEMINI_API_KEY actual. Verifica tu proyecto de Gemini API.';
+    } else if (errText.includes('TIMEOUT')) {
+      reason =
+        'El validador IA tardó demasiado en responder. Tu tiempo quedó protegido; intenta nuevamente.';
     }
 
     return {

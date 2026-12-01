@@ -176,6 +176,9 @@ export type TimeoutMode = 'end-run' | 'continue';
 
 export interface GameSettings {
   soundEnabled: boolean;
+  musicEnabled: boolean;
+  musicVolume: number; // 0.0 to 1.0, default 0.25
+  masterMuted: boolean;
   timeoutMode: TimeoutMode;
   confidenceThreshold: number; // default 0.72
   useAiGeneration: boolean;

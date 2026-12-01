@@ -59,6 +59,7 @@ const ROOM_CODE_LENGTH = 6;
 const MAX_ACTIVE_ROOMS = 200;
 const IDLE_ROOM_TTL_MS = 30 * 60 * 1000;
 const ROULETTE_DURATION_MS = 3600;
+const INTRO_COVER_DURATION_MS = 3000;
 const FLOOR_TRANSITION_MS = 820;
 
 interface InternalPlayer extends OnlineRoomPlayer {
@@ -93,6 +94,8 @@ interface InternalRoom {
   eliminationCount: number;
   turnEndsAt: number | null;
   remainingMsWhileValidating: number | null;
+  introEndsAt: number | null;
+  introSource: 'manual' | 'roulette' | null;
   isValidating: boolean;
   isTransitioning: boolean;
   ascendingLevel: number | null;
@@ -170,9 +173,19 @@ export class RoomManager {
     { code: string; playerId: string }
   >();
   private readonly gcInterval: ReturnType<typeof setInterval>;
-  private readonly options: { useAi?: boolean };
+  private readonly options: {
+    useAi?: boolean;
+    introDurationMs?: number;
+    validateAnswer?: typeof validateAnswerWithAI;
+  };
 
-  constructor(options: { useAi?: boolean } = {}) {
+  constructor(
+    options: {
+      useAi?: boolean;
+      introDurationMs?: number;
+      validateAnswer?: typeof validateAnswerWithAI;
+    } = {}
+  ) {
     this.options = options;
     this.gcInterval = setInterval(() => this.cleanupIdleRooms(), 5 * 60 * 1000);
     if (typeof this.gcInterval.unref === 'function') {
@@ -307,6 +320,8 @@ export class RoomManager {
       eliminationCount: 0,
       turnEndsAt: null,
       remainingMsWhileValidating: null,
+      introEndsAt: null,
+      introSource: null,
       isValidating: false,
       isTransitioning: false,
       ascendingLevel: null,
@@ -647,6 +662,9 @@ export class RoomManager {
     room.currentQuestion = null;
     room.questionQueue = [];
     room.turnEndsAt = null;
+    room.remainingMsWhileValidating = null;
+    room.introEndsAt = null;
+    room.introSource = null;
     room.isValidating = false;
     room.isTransitioning = false;
     room.ascendingLevel = null;
@@ -701,19 +719,23 @@ export class RoomManager {
       return false;
     }
 
-    // Pause turn timer during validation so network latency never penalizes the player
+    // Pause turn timer during validation so network latency never penalizes the player.
+    // Clear turnEndsAt and broadcast pausedRemainingMs so every connected client visually
+    // freezes the countdown clock at the exact remaining second.
     if (room.turnTimer) {
       clearTimeout(room.turnTimer);
       room.turnTimer = null;
     }
     room.remainingMsWhileValidating = remainingMs;
+    room.turnEndsAt = null;
     room.isValidating = true;
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
 
+    const validator = this.options.validateAnswer ?? validateAnswerWithAI;
     let verdict;
     try {
-      verdict = await validateAnswerWithAI({
+      verdict = await validator({
         userAnswer: trimmed,
         question: currentQuestion,
         usedAnswers: room.usedAnswers,
@@ -725,9 +747,10 @@ export class RoomManager {
         canonicalAnswer: '',
         canonicalId: '',
         confidence: 0,
-        reason: 'No se pudo validar en este momento. Intenta con otra respuesta.',
+        reason: 'Error temporal de conexión con el validador IA. Puedes reintentar sin penalización.',
         alreadyUsed: false,
         source: 'local' as const,
+        connectionError: true,
       };
     }
 
@@ -740,7 +763,22 @@ export class RoomManager {
       return false;
     }
 
+    const savedRemainingMs = room.remainingMsWhileValidating ?? remainingMs;
     room.isValidating = false;
+
+    if (verdict.connectionError) {
+      this.pushFeedback(room, {
+        type: 'error',
+        message:
+          verdict.reason ||
+          'Error temporal de conexión con el validador IA. Intenta de nuevo sin penalización.',
+        actorName: player.name,
+        actorSlot: player.slot,
+      });
+      this.resumeTurnTimer(room, savedRemainingMs);
+      this.broadcastState(room);
+      return true;
+    }
 
     if (verdict.alreadyUsed) {
       this.pushFeedback(room, {
@@ -749,7 +787,7 @@ export class RoomManager {
         actorName: player.name,
         actorSlot: player.slot,
       });
-      this.resumeTurnTimer(room, room.remainingMsWhileValidating ?? remainingMs);
+      this.resumeTurnTimer(room, savedRemainingMs);
       this.broadcastState(room);
       return true;
     }
@@ -761,13 +799,14 @@ export class RoomManager {
         actorName: player.name,
         actorSlot: player.slot,
       });
-      this.resumeTurnTimer(room, room.remainingMsWhileValidating ?? remainingMs);
+      this.resumeTurnTimer(room, savedRemainingMs);
       this.broadcastState(room);
       return true;
     }
 
     // ACCEPTED ANSWER!
-    const remainingSec = Math.ceil((room.remainingMsWhileValidating ?? remainingMs) / 1000);
+    room.remainingMsWhileValidating = null;
+    const remainingSec = Math.ceil(savedRemainingMs / 1000);
     const timeUsedSec = Math.max(1, QUESTION_TIME_LIMIT_SECONDS - remainingSec);
     const scoreBreakdown = calculateLevelScore(currentQuestion.level, remainingSec);
     const knownEntry = currentQuestion.knownAnswers.find(
@@ -938,7 +977,7 @@ export class RoomManager {
 
     if (room.mode === 'versus' && room.topicMode === 'manual') {
       const topic = getTopicById(room.selectedTopicId) ?? ALL_TOPICS[0];
-      this.startTowerRound(room, topic);
+      this.startTowerRound(room, topic, 'manual');
       return;
     }
 
@@ -975,6 +1014,9 @@ export class RoomManager {
     };
     room.currentQuestion = null;
     room.turnEndsAt = null;
+    room.remainingMsWhileValidating = null;
+    room.introEndsAt = null;
+    room.introSource = null;
     room.ascendingLevel = null;
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
@@ -982,11 +1024,15 @@ export class RoomManager {
     room.phaseTimer = setTimeout(() => {
       room.phaseTimer = null;
       if (!this.rooms.has(room.code) || room.phase !== 'roulette') return;
-      this.startTowerRound(room, picked);
+      this.startTowerRound(room, picked, 'roulette');
     }, ROULETTE_DURATION_MS);
   }
 
-  private startTowerRound(room: InternalRoom, topic: TopicDefinition): void {
+  private startTowerRound(
+    room: InternalRoom,
+    topic: TopicDefinition,
+    source: 'manual' | 'roulette'
+  ): void {
     this.clearRoomTimers(room);
     room.roundNumber += 1;
     room.playedTopicIds.push(topic.id);
@@ -1000,6 +1046,8 @@ export class RoomManager {
     room.ascendingLevel = null;
     room.isValidating = false;
     room.isTransitioning = false;
+    room.remainingMsWhileValidating = null;
+    room.turnEndsAt = null;
     room.prefetchingFloor = null;
 
     const recentForTopic = room.recentPromptsByTopic.get(topic.id) ?? [];
@@ -1010,14 +1058,42 @@ export class RoomManager {
     );
     room.questionQueue = [...seedQuestions];
     room.currentQuestion = room.questionQueue[0] ?? null;
-    room.phase = 'playing';
 
-    this.pushFeedback(room, {
-      type: 'info',
-      message: `¡Torre de ${topic.name} abierta! 30 segundos por piso.`,
-    });
-    this.startTurnTimer(room);
+    const introDurationMs =
+      this.options.introDurationMs !== undefined
+        ? Math.max(0, this.options.introDurationMs)
+        : INTRO_COVER_DURATION_MS;
+
+    const activatePlayingPhase = () => {
+      if (!this.rooms.has(room.code)) return;
+      room.phase = 'playing';
+      room.introEndsAt = null;
+      this.pushFeedback(room, {
+        type: 'info',
+        message: `¡Torre de ${topic.name} abierta! 30 segundos por piso.`,
+      });
+      this.startTurnTimer(room);
+      this.broadcastState(room);
+    };
+
+    if (introDurationMs === 0) {
+      room.introSource = source;
+      activatePlayingPhase();
+      return;
+    }
+
+    room.phase = 'intro';
+    room.introSource = source;
+    room.introEndsAt = Date.now() + introDurationMs;
+    room.feedback = null;
+    room.lastActivityAt = Date.now();
     this.broadcastState(room);
+
+    room.phaseTimer = setTimeout(() => {
+      room.phaseTimer = null;
+      if (!this.rooms.has(room.code) || room.phase !== 'intro') return;
+      activatePlayingPhase();
+    }, introDurationMs);
   }
 
   private async ensureUpcomingFloorReady(
@@ -1207,6 +1283,8 @@ export class RoomManager {
     room.isValidating = false;
     room.isTransitioning = false;
     room.turnEndsAt = null;
+    room.remainingMsWhileValidating = null;
+    room.introEndsAt = null;
     room.ascendingLevel = null;
 
     const decisiveFloor = room.activeFloorNumber;
@@ -1411,7 +1489,10 @@ export class RoomManager {
 
     if (room.phase === 'lobby') {
       this.rebalanceSlotsAndTeams(room);
-    } else if (room.phase === 'playing' && explicitLeave) {
+    } else if (
+      (room.phase === 'playing' || room.phase === 'intro' || room.phase === 'roulette') &&
+      explicitLeave
+    ) {
       // If active player explicitly leaves mid-match, treat as forfeit so the room doesn't stall
       if (room.mode === 'versus' || room.players.filter((p) => !p.eliminated).length <= 1) {
         const winner = room.players.find((p) => !p.eliminated) ?? room.players[0];
@@ -1419,6 +1500,8 @@ export class RoomManager {
         winner.wins += 1;
         room.seriesMatchesPlayed += 1;
         room.phase = 'finished';
+        room.introEndsAt = null;
+        room.remainingMsWhileValidating = null;
         room.result = {
           winnerPlayerId: winner.id,
           winnerName: winner.name,
@@ -1441,7 +1524,9 @@ export class RoomManager {
       } else if (room.activePlayerId === playerId) {
         const nextLiving = room.players.find((p) => !p.eliminated);
         room.activePlayerId = nextLiving?.id ?? null;
-        this.startTurnTimer(room);
+        if (room.phase === 'playing') {
+          this.startTurnTimer(room);
+        }
       }
     }
 
@@ -1629,6 +1714,9 @@ export class RoomManager {
       currentTopicName: room.currentTopicName,
       currentQuestion,
       turnEndsAt: room.turnEndsAt,
+      pausedRemainingMs: room.isValidating ? room.remainingMsWhileValidating : null,
+      introEndsAt: room.introEndsAt,
+      introSource: room.introSource,
       isValidating: room.isValidating,
       ascendingLevel: room.ascendingLevel,
       floors: this.buildVisibleFloors(room),

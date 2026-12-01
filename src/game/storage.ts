@@ -1,3 +1,9 @@
+import {
+  clampMusicVolume,
+  DEFAULT_AUDIO_SETTINGS,
+  loadAudioSettings,
+  saveAudioSettings,
+} from '../audio/audio-settings';
 import type {
   GameSettings,
   GameSummary,
@@ -16,6 +22,9 @@ const SURVIVAL_KEY = 'anime_tower_survival_v1';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   soundEnabled: true,
+  musicEnabled: DEFAULT_AUDIO_SETTINGS.musicEnabled,
+  musicVolume: DEFAULT_AUDIO_SETTINGS.musicVolume,
+  masterMuted: DEFAULT_AUDIO_SETTINGS.masterMuted,
   timeoutMode: 'end-run',
   confidenceThreshold: 0.72,
   useAiGeneration: true,
@@ -196,25 +205,71 @@ export function clearPlayerStats(): PlayerStats {
 
 export function loadSettings(): GameSettings {
   const storage = getSafeStorage();
-  if (!storage) return DEFAULT_SETTINGS;
+  if (!storage) {
+    return { ...DEFAULT_SETTINGS };
+  }
   try {
     const raw = storage.getItem(SETTINGS_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
+    if (!raw) {
+      const audio = loadAudioSettings();
+      return {
+        ...DEFAULT_SETTINGS,
+        soundEnabled: audio.soundEnabled,
+        musicEnabled: audio.musicEnabled,
+        musicVolume: audio.musicVolume,
+        masterMuted: audio.masterMuted,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
+      soundEnabled:
+        typeof parsed.soundEnabled === 'boolean'
+          ? parsed.soundEnabled
+          : DEFAULT_SETTINGS.soundEnabled,
+      musicEnabled:
+        typeof parsed.musicEnabled === 'boolean'
+          ? parsed.musicEnabled
+          : DEFAULT_SETTINGS.musicEnabled,
+      musicVolume:
+        parsed.musicVolume !== undefined
+          ? clampMusicVolume(parsed.musicVolume)
+          : DEFAULT_SETTINGS.musicVolume,
+      masterMuted:
+        typeof parsed.masterMuted === 'boolean'
+          ? parsed.masterMuted
+          : DEFAULT_SETTINGS.masterMuted,
+      timeoutMode:
+        parsed.timeoutMode === 'continue' ? 'continue' : 'end-run',
+      confidenceThreshold:
+        typeof parsed.confidenceThreshold === 'number' &&
+        Number.isFinite(parsed.confidenceThreshold)
+          ? Math.max(0.6, Math.min(0.9, parsed.confidenceThreshold))
+          : DEFAULT_SETTINGS.confidenceThreshold,
+      useAiGeneration:
+        typeof parsed.useAiGeneration === 'boolean'
+          ? parsed.useAiGeneration
+          : DEFAULT_SETTINGS.useAiGeneration,
     };
   } catch {
-    return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS };
   }
 }
 
 export function saveSettings(settings: GameSettings): void {
+  const sanitized: GameSettings = {
+    ...settings,
+    musicVolume: clampMusicVolume(settings.musicVolume),
+  };
+  saveAudioSettings({
+    soundEnabled: sanitized.soundEnabled,
+    musicEnabled: sanitized.musicEnabled,
+    musicVolume: sanitized.musicVolume,
+    masterMuted: sanitized.masterMuted,
+  });
   const storage = getSafeStorage();
   if (!storage) return;
   try {
-    storage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    storage.setItem(SETTINGS_KEY, JSON.stringify(sanitized));
   } catch {
     // Ignore
   }

@@ -17,6 +17,7 @@ import { TopicSelector } from './components/TopicSelector';
 import { VersusPlayScreen } from './components/VersusPlayScreen';
 import { VersusResultsScreen } from './components/VersusResultsScreen';
 import { VersusSetupScreen } from './components/VersusSetupScreen';
+import { musicManager } from './audio/music-manager';
 import { getTopicById } from './game/catalog';
 import type { OnlineRoomMode } from './game/roomTypes';
 import { soundEngine } from './game/sound';
@@ -130,11 +131,28 @@ export default function App() {
     useState<SurvivalMatchSummary | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
 
-  // Keep sound engine in sync with settings
+  // Initialize autoplay unlock listeners and SFX -> music ducking hook once
   useEffect(() => {
-    soundEngine.setEnabled(settings.soundEnabled);
+    musicManager.initAutoplayUnlock();
+    soundEngine.setOnPlayHook((durationMs, depth) => {
+      musicManager.duckForSfx(durationMs, depth);
+    });
+    return () => {
+      soundEngine.setOnPlayHook(null);
+    };
+  }, []);
+
+  // Keep sound effects and THE TOWER THEME in sync with persisted settings
+  useEffect(() => {
+    soundEngine.setEnabled(settings.soundEnabled && !settings.masterMuted);
+    musicManager.applySettings(settings);
     saveSettings(settings);
   }, [settings]);
+
+  // Gently attenuate music volume while the active match is paused
+  useEffect(() => {
+    musicManager.setPaused(isPaused);
+  }, [isPaused]);
 
   // Mirror game state to document.body.dataset.state
   useEffect(() => {
@@ -157,11 +175,28 @@ export default function App() {
     document.body.dataset.state = bodyState;
   }, [screen, isPaused]);
 
+  const headerAudioActive =
+    !settings.masterMuted && (settings.soundEnabled || settings.musicEnabled);
+
   const handleToggleSound = useCallback(() => {
-    setSettings((prev) => ({
-      ...prev,
-      soundEnabled: !prev.soundEnabled,
-    }));
+    setSettings((prev) => {
+      const anyActive =
+        !prev.masterMuted && (prev.soundEnabled || prev.musicEnabled);
+      if (anyActive) {
+        return {
+          ...prev,
+          masterMuted: true,
+        };
+      }
+      // Restore both channels if both had been turned off individually in Settings
+      const bothOff = !prev.soundEnabled && !prev.musicEnabled;
+      return {
+        ...prev,
+        masterMuted: false,
+        soundEnabled: bothOff ? true : prev.soundEnabled,
+        musicEnabled: bothOff ? true : prev.musicEnabled,
+      };
+    });
   }, []);
 
   const handleUpdateVersusSession = useCallback((next: VersusSessionState) => {
@@ -348,7 +383,7 @@ export default function App() {
             soundEngine.play('select');
             setActiveModal('settings');
           }}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
           hasModalOpen={activeModal !== 'none'}
         />
@@ -369,7 +404,7 @@ export default function App() {
             soundEngine.play('select');
             setActiveModal('settings');
           }}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
         />
       )}
@@ -399,7 +434,7 @@ export default function App() {
             soundEngine.play('select');
             setActiveModal('settings');
           }}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
         />
       )}
@@ -422,7 +457,7 @@ export default function App() {
             soundEngine.play('select');
             setActiveModal('settings');
           }}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
         />
       )}
@@ -444,7 +479,7 @@ export default function App() {
             soundEngine.play('select');
             setActiveModal('settings');
           }}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
         />
       )}
@@ -472,7 +507,7 @@ export default function App() {
             soundEngine.play('select');
             setActiveModal('settings');
           }}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
         />
       )}
@@ -484,7 +519,7 @@ export default function App() {
           settings={settings}
           infiniteBestFloor={stats.infiniteBestFloor}
           runKey={runKey}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
           onFinish={handleGameFinish}
           onExitToMenu={() => {
@@ -505,7 +540,7 @@ export default function App() {
           startingTeam={versusStartingTeam}
           settings={settings}
           runKey={runKey}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
           onFinish={handleVersusFinish}
           onRestartDuel={handleVersusRestart}
@@ -572,7 +607,7 @@ export default function App() {
             soundEngine.play('select');
             setActiveModal('settings');
           }}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
         />
       )}
@@ -582,7 +617,7 @@ export default function App() {
           config={survivalConfig}
           settings={settings}
           runKey={runKey}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
           onFinish={handleSurvivalFinish}
           onRestartMatch={handleStartSurvivalMatch}
@@ -613,7 +648,7 @@ export default function App() {
         <OnlineRoomScreen
           initialMode={onlineRoomMode}
           initialRoomCode={onlineRoomCode}
-          soundEnabled={settings.soundEnabled}
+          soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
           onOpenSettings={() => {
             soundEngine.play('select');
