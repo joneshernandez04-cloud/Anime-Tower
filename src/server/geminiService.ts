@@ -53,15 +53,101 @@ const AUDIT_MODEL_ORDER: FreeTierModel[] = [
   'gemini-3.1-flash-lite',
 ];
 
+const QUARANTINE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const DAILY_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
-const SHORT_RATE_LIMIT_COOLDOWN_MS = 5 * 1000;
+const SHORT_RATE_LIMIT_COOLDOWN_MS = 35 * 1000;
 const DISCOVERED_MODELS_TTL_MS = 30 * 60 * 1000;
-const modelCooldownUntil = new Map<string, number>();
+const DISCOVERY_FAILURE_RETRY_MS = 60 * 1000;
+const HEALTH_PROBE_MIN_INTERVAL_MS = 30 * 1000;
+
+export type GeminiErrorCode =
+  | '403_AUTH'
+  | '429_LIMIT_ZERO'
+  | '429_RATE_LIMIT'
+  | '404_NOT_FOUND'
+  | '400_BAD_REQUEST'
+  | '503_OVERLOADED'
+  | 'TIMEOUT'
+  | 'JSON_PARSE'
+  | 'NETWORK';
+
+export interface ClassifiedGeminiError {
+  code: GeminiErrorCode;
+  isZeroFreeQuota: boolean;
+  isDailyLimit: boolean;
+  safeSummary: string;
+}
+
+export interface GeminiHealthDiagnostics {
+  pinnedModel: string | null;
+  overrideModel: string | null;
+  discoveredModels: string[];
+  quarantinedModels: string[];
+  cooldownModels: string[];
+  lastSuccessModel: string | null;
+  lastSuccessAt: string | null;
+  lastLatencyMs: number | null;
+  lastError: {
+    code: GeminiErrorCode;
+    model: string | null;
+    summary: string;
+    at: string;
+  } | null;
+}
+
+export interface GeminiProbeResult {
+  ok: boolean;
+  model: string | null;
+  latencyMs: number;
+  errorCode?: GeminiErrorCode;
+  summary: string;
+  cached?: boolean;
+}
+
+let pinnedWorkingModel: string | null = null;
+const quarantinedModelUntil = new Map<string, number>();
+const rateLimitedModelUntil = new Map<string, number>();
 
 let discoveredFallbackModelsCache: {
   models: string[];
   fetchedAt: number;
+  ttlMs: number;
 } | null = null;
+
+const aiDiagnosticState: {
+  lastSuccessModel: string | null;
+  lastSuccessAt: string | null;
+  lastLatencyMs: number | null;
+  lastError: {
+    code: GeminiErrorCode;
+    model: string | null;
+    summary: string;
+    at: string;
+  } | null;
+  lastProbeAtMs: number;
+  lastProbeResult: GeminiProbeResult | null;
+} = {
+  lastSuccessModel: null,
+  lastSuccessAt: null,
+  lastLatencyMs: null,
+  lastError: null,
+  lastProbeAtMs: 0,
+  lastProbeResult: null,
+};
+
+export function resetGeminiRuntimeStateForTests(): void {
+  pinnedWorkingModel = null;
+  quarantinedModelUntil.clear();
+  rateLimitedModelUntil.clear();
+  discoveredFallbackModelsCache = null;
+  validationVerdictCache.clear();
+  aiDiagnosticState.lastSuccessModel = null;
+  aiDiagnosticState.lastSuccessAt = null;
+  aiDiagnosticState.lastLatencyMs = null;
+  aiDiagnosticState.lastError = null;
+  aiDiagnosticState.lastProbeAtMs = 0;
+  aiDiagnosticState.lastProbeResult = null;
+}
 
 interface CachedValidationEntry {
   isValid: boolean;
@@ -146,24 +232,132 @@ function getErrorText(error: unknown): string {
   return String(error ?? '');
 }
 
-function isQuotaExhaustedError(error: unknown): boolean {
-  const text = getErrorText(error);
-  return (
-    text.includes('429') ||
-    text.includes('RESOURCE_EXHAUSTED') ||
-    text.includes('Quota exceeded') ||
-    text.includes('rate-limit')
-  );
+export function sanitizeErrorSummary(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
 }
 
-function isApiKeyError(error: unknown): boolean {
+export function classifyGeminiError(error: unknown): ClassifiedGeminiError {
   const text = getErrorText(error);
-  return (
+  const safeSummary = sanitizeErrorSummary(text || 'Unknown Gemini error');
+
+  if (
     text.includes('API_KEY_INVALID') ||
     text.includes('API key not valid') ||
     text.includes('PERMISSION_DENIED') ||
-    text.includes('403')
-  );
+    /\b403\b/.test(text) ||
+    /\b401\b/.test(text)
+  ) {
+    return {
+      code: '403_AUTH',
+      isZeroFreeQuota: false,
+      isDailyLimit: false,
+      safeSummary,
+    };
+  }
+
+  if (
+    text.includes('429') ||
+    text.includes('RESOURCE_EXHAUSTED') ||
+    text.includes('Quota exceeded') ||
+    text.includes('rate-limit') ||
+    text.includes('Too Many Requests')
+  ) {
+    const isZeroFreeQuota =
+      /\blimit\s*[:=]\s*0\b/i.test(text) ||
+      /quota_value\s*[:=]\s*0\b/i.test(text) ||
+      /free_tier.*limit[:\s]+0\b/i.test(text);
+    const isDailyLimit =
+      /PerDay|per day|\bdaily\b|GenerateRequestsPerDay/i.test(text);
+
+    return {
+      code: isZeroFreeQuota ? '429_LIMIT_ZERO' : '429_RATE_LIMIT',
+      isZeroFreeQuota,
+      isDailyLimit,
+      safeSummary,
+    };
+  }
+
+  if (
+    /\b404\b/.test(text) ||
+    text.includes('NOT_FOUND') ||
+    text.includes('is not found') ||
+    text.includes('not supported for generateContent') ||
+    text.includes('Model not found')
+  ) {
+    return {
+      code: '404_NOT_FOUND',
+      isZeroFreeQuota: false,
+      isDailyLimit: false,
+      safeSummary,
+    };
+  }
+
+  if (
+    text.includes('JSON_PARSE') ||
+    text.includes('SyntaxError') ||
+    text.includes('Unexpected token') ||
+    text.includes('Empty model response')
+  ) {
+    return {
+      code: 'JSON_PARSE',
+      isZeroFreeQuota: false,
+      isDailyLimit: false,
+      safeSummary,
+    };
+  }
+
+  if (text.includes('TIMEOUT')) {
+    return {
+      code: 'TIMEOUT',
+      isZeroFreeQuota: false,
+      isDailyLimit: false,
+      safeSummary,
+    };
+  }
+
+  if (
+    /\b400\b/.test(text) ||
+    text.includes('INVALID_ARGUMENT') ||
+    text.includes('FAILED_PRECONDITION')
+  ) {
+    return {
+      code: '400_BAD_REQUEST',
+      isZeroFreeQuota: false,
+      isDailyLimit: false,
+      safeSummary,
+    };
+  }
+
+  if (
+    /\b503\b/.test(text) ||
+    /\b500\b/.test(text) ||
+    /\b502\b/.test(text) ||
+    /\b504\b/.test(text) ||
+    text.includes('UNAVAILABLE') ||
+    text.includes('overloaded') ||
+    text.includes('high demand') ||
+    text.includes('INTERNAL')
+  ) {
+    return {
+      code: '503_OVERLOADED',
+      isZeroFreeQuota: false,
+      isDailyLimit: false,
+      safeSummary,
+    };
+  }
+
+  return {
+    code: 'NETWORK',
+    isZeroFreeQuota: false,
+    isDailyLimit: false,
+    safeSummary,
+  };
 }
 
 function isDeprecatedOrNonTextModel(modelName: string): boolean {
@@ -196,8 +390,16 @@ function isDeprecatedOrNonTextModel(modelName: string): boolean {
     'aqa',
     'vision',
     'exp-image',
+    'deep-research',
+    'gemma',
   ];
   return blockedFragments.some((frag) => lower.includes(frag));
+}
+
+function stripDatedSnapshotSuffix(modelName: string): string {
+  return modelName
+    .replace(/-preview-(?:\d{2}-\d{2,4}|\d{4}-\d{2}-\d{2})$/i, '')
+    .replace(/-\d{3}$/i, '');
 }
 
 export function rankDiscoveredGeminiModels(rawModelNames: string[]): string[] {
@@ -209,26 +411,44 @@ export function rankDiscoveredGeminiModels(rawModelNames: string[]): string[] {
     )
   );
 
+  // Drop redundant dated snapshots (e.g. gemini-2.5-flash-lite-preview-06-17 or -001)
+  // when their clean GA base alias (gemini-2.5-flash-lite) is already present.
+  const normalizedSet = new Set(normalized.map((n) => n.toLowerCase()));
+  const deduped = normalized.filter((name) => {
+    const base = stripDatedSnapshotSuffix(name).toLowerCase();
+    if (base !== name.toLowerCase() && normalizedSet.has(base)) {
+      return false;
+    }
+    return true;
+  });
+
   const scoreModel = (name: string): number => {
     const lower = name.toLowerCase();
     let score = 0;
+
     if (lower.includes('flash-lite')) score += 400;
     else if (lower.includes('hydrogen')) score += 360;
-    else if (lower.includes('flash')) score += 300;
-    else if (lower.includes('pro')) score += 120;
+    else if (lower.includes('flash')) score += 320;
+    else if (lower.includes('pro')) score += 100;
 
-    if (lower.includes('gemini-4')) score += 80;
-    else if (lower.includes('gemini-3.1')) score += 70;
-    else if (lower.includes('gemini-3')) score += 60;
-    else if (lower.includes('gemini-2.5')) score += 50;
+    const isExp = lower.includes('-exp') || lower.includes('thinking');
+    const isPreview = lower.includes('preview');
+    const isLatestAlias = lower.endsWith('-latest');
 
-    if (lower.includes('preview')) score -= 10;
-    if (lower.includes('exp')) score -= 25;
-    if (lower.includes('thinking')) score -= 40;
+    if (isExp) score -= 40;
+    else if (isPreview) score += 10;
+    else if (isLatestAlias) score += 70;
+    else score += 120; // Prefer stable GA free-tier models first
+
+    if (lower.includes('gemini-4')) score += 40;
+    else if (lower.includes('gemini-3.1')) score += 35;
+    else if (lower.includes('gemini-3')) score += 30;
+    else if (lower.includes('gemini-2.5')) score += 25;
+
     return score;
   };
 
-  return normalized.sort((a, b) => scoreModel(b) - scoreModel(a));
+  return deduped.sort((a, b) => scoreModel(b) - scoreModel(a));
 }
 
 export function extractJsonObjectText(rawText: string): string {
@@ -275,69 +495,113 @@ function getOptionalOverrideModel(): string | null {
   return cleaned;
 }
 
+function isModelQuarantined(model: string, now: number): boolean {
+  return (quarantinedModelUntil.get(model) ?? 0) > now;
+}
+
+function isModelRateLimited(model: string, now: number): boolean {
+  return (rateLimitedModelUntil.get(model) ?? 0) > now;
+}
+
 async function discoverRuntimeFallbackModels(
   ai: GoogleGenAI,
-  alreadyTried: Set<string>
+  alreadyTried: Set<string>,
+  customDiscover?: () => Promise<string[]>
 ): Promise<string[]> {
   const now = Date.now();
   if (
     discoveredFallbackModelsCache &&
-    now - discoveredFallbackModelsCache.fetchedAt < DISCOVERED_MODELS_TTL_MS
+    now - discoveredFallbackModelsCache.fetchedAt <
+      discoveredFallbackModelsCache.ttlMs
   ) {
-    return discoveredFallbackModelsCache.models.filter((m) => !alreadyTried.has(m));
+    return discoveredFallbackModelsCache.models.filter(
+      (m) =>
+        !alreadyTried.has(m) &&
+        !isModelQuarantined(m, now) &&
+        !isModelRateLimited(m, now)
+    );
   }
 
   try {
-    const pager = await withCallTimeout(ai.models.list(), 5500, 'models.list');
-    const names: string[] = [];
-    for await (const model of pager) {
-      const supported = Array.isArray(model.supportedActions)
-        ? model.supportedActions
-        : [];
-      const canGenerate =
-        supported.length === 0 ||
-        supported.some((act) => act.toLowerCase().includes('generatecontent'));
-      if (canGenerate && typeof model.name === 'string') {
-        names.push(model.name);
-      }
-      if (names.length >= 60) break;
-    }
-    const ranked = rankDiscoveredGeminiModels(names).slice(0, 4);
-    discoveredFallbackModelsCache = { models: ranked, fetchedAt: now };
+    const rawNames = customDiscover
+      ? await withCallTimeout(customDiscover(), 5500, 'models.list')
+      : await withCallTimeout(
+          (async () => {
+            const pager = await ai.models.list({ config: { pageSize: 100 } });
+            const names: string[] = [];
+            const firstPage = (
+              pager as {
+                page?: Array<{ name?: string; supportedActions?: string[] }>;
+              }
+            ).page;
+
+            const collectModel = (model: {
+              name?: string;
+              supportedActions?: string[];
+            }) => {
+              const supported = Array.isArray(model.supportedActions)
+                ? model.supportedActions
+                : [];
+              const canGenerate =
+                supported.length === 0 ||
+                supported.some((act) =>
+                  act.toLowerCase().includes('generatecontent')
+                );
+              if (canGenerate && typeof model.name === 'string') {
+                names.push(model.name);
+              }
+            };
+
+            if (Array.isArray(firstPage) && firstPage.length > 0) {
+              for (const model of firstPage) {
+                collectModel(model);
+              }
+            } else {
+              for await (const model of pager) {
+                collectModel(model);
+                if (names.length >= 80) break;
+              }
+            }
+            return names;
+          })(),
+          6000,
+          'models.list'
+        );
+
+    const ranked = rankDiscoveredGeminiModels(rawNames).slice(0, 6);
+    discoveredFallbackModelsCache = {
+      models: ranked,
+      fetchedAt: now,
+      ttlMs:
+        ranked.length > 0
+          ? DISCOVERED_MODELS_TTL_MS
+          : DISCOVERY_FAILURE_RETRY_MS,
+    };
+
     if (ranked.length > 0) {
       console.info(
         `[ANIME TOWER] Discovered active Gemini fallback models: ${ranked.join(', ')}`
       );
     }
-    return ranked.filter((m) => !alreadyTried.has(m));
+
+    return ranked.filter(
+      (m) =>
+        !alreadyTried.has(m) &&
+        !isModelQuarantined(m, now) &&
+        !isModelRateLimited(m, now)
+    );
   } catch (listError) {
+    discoveredFallbackModelsCache = {
+      models: [],
+      fetchedAt: now,
+      ttlMs: DISCOVERY_FAILURE_RETRY_MS,
+    };
     console.warn(
       '[ANIME TOWER] Could not list runtime fallback models:',
-      getErrorText(listError)
+      sanitizeErrorSummary(getErrorText(listError))
     );
     return [];
   }
-}
-
-function isModelUnavailableError(error: unknown): boolean {
-  const text = getErrorText(error);
-  return (
-    text.includes('404') ||
-    text.includes('NOT_FOUND') ||
-    text.includes('is not found') ||
-    text.includes('not supported for generateContent') ||
-    text.includes('Model not found')
-  );
-}
-
-function isBadRequestModelConfigError(error: unknown): boolean {
-  const text = getErrorText(error);
-  return (
-    text.includes('400') &&
-    (text.includes('INVALID_ARGUMENT') ||
-      text.includes('thinking') ||
-      text.includes('not supported'))
-  );
 }
 
 function withCallTimeout<T>(
@@ -362,106 +626,216 @@ function withCallTimeout<T>(
   });
 }
 
-function getOrderedAvailableModels(preferred: RuntimeModelId[]): RuntimeModelId[] {
+function buildInitialCandidateOrder(
+  preferred: RuntimeModelId[],
+  preferPinnedFirst: boolean
+): RuntimeModelId[] {
   const now = Date.now();
   const override = getOptionalOverrideModel();
-  const baseList: RuntimeModelId[] = override
-    ? [override, ...preferred.filter((m) => m !== override)]
-    : preferred;
-  const ready = baseList.filter(
-    (model) => (modelCooldownUntil.get(model) ?? 0) <= now
-  );
-  // If every model is currently in cooldown, still attempt them in preferred order
-  // in case a short per-minute limit just recovered.
-  return ready.length > 0 ? ready : baseList;
+  const discovered = discoveredFallbackModelsCache?.models ?? [];
+
+  const ordered: RuntimeModelId[] = [];
+  const pushUnique = (model: RuntimeModelId | null | undefined) => {
+    if (!model || ordered.includes(model)) return;
+    ordered.push(model);
+  };
+
+  if (override && !isModelQuarantined(override, now)) {
+    pushUnique(override);
+  }
+
+  if (
+    preferPinnedFirst &&
+    pinnedWorkingModel &&
+    !isModelQuarantined(pinnedWorkingModel, now)
+  ) {
+    pushUnique(pinnedWorkingModel);
+  }
+
+  for (const m of preferred) {
+    if (!isModelQuarantined(m, now)) {
+      pushUnique(m);
+    }
+  }
+
+  if (
+    !preferPinnedFirst &&
+    pinnedWorkingModel &&
+    !isModelQuarantined(pinnedWorkingModel, now)
+  ) {
+    pushUnique(pinnedWorkingModel);
+  }
+
+  for (const m of discovered) {
+    if (!isModelQuarantined(m, now)) {
+      pushUnique(m);
+    }
+  }
+
+  const ready = ordered.filter((m) => !isModelRateLimited(m, now));
+  return ready.length > 0 ? ready : ordered;
 }
 
-async function runAcrossModels<T>(
+export interface RunModelExecuteContext {
+  disableThinking: boolean;
+}
+
+export async function runAcrossModels<T>(
   preferredModels: RuntimeModelId[],
-  execute: (model: RuntimeModelId) => Promise<T>,
+  execute: (
+    model: RuntimeModelId,
+    ctx: RunModelExecuteContext
+  ) => Promise<T>,
   options: {
     timeoutMs?: number;
-    maxRetriesPerModel?: number;
     aiForDiscovery?: GoogleGenAI;
+    discoverModels?: () => Promise<string[]>;
+    preferPinnedFirst?: boolean;
+    maxDistinctModels?: number;
   } = {}
 ): Promise<T> {
-  const initialModels = getOrderedAvailableModels(preferredModels);
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  const maxRetriesPerModel = options.maxRetriesPerModel ?? 1;
+  const timeoutMs = options.timeoutMs ?? 12_000;
+  const preferPinnedFirst = options.preferPinnedFirst ?? true;
+  const maxDistinctModels = options.maxDistinctModels ?? 6;
+  const initialModels = buildInitialCandidateOrder(
+    preferredModels,
+    preferPinnedFirst
+  );
   const tried = new Set<string>();
   let lastError: unknown;
-  let sawUnavailable = false;
+  let needsDiscovery = initialModels.length === 0;
 
-  const tryModelList = async (models: RuntimeModelId[]): Promise<{ ok: true; value: T } | { ok: false }> => {
+  const tryModelList = async (
+    models: RuntimeModelId[]
+  ): Promise<{ ok: true; value: T } | { ok: false }> => {
     for (const model of models) {
+      if (tried.has(model)) continue;
+      if (tried.size >= maxDistinctModels) break;
       tried.add(model);
-      for (let attempt = 0; attempt <= maxRetriesPerModel; attempt += 1) {
+
+      let disableThinking = false;
+      for (let configAttempt = 0; configAttempt < 2; configAttempt += 1) {
+        const startedAt = Date.now();
         try {
-          const value = await withCallTimeout(execute(model), timeoutMs, model);
+          const value = await withCallTimeout(
+            execute(model, { disableThinking }),
+            timeoutMs,
+            model
+          );
+          const latencyMs = Date.now() - startedAt;
+          pinnedWorkingModel = model;
+          aiDiagnosticState.lastSuccessModel = model;
+          aiDiagnosticState.lastSuccessAt = new Date().toISOString();
+          aiDiagnosticState.lastLatencyMs = latencyMs;
+          aiDiagnosticState.lastError = null;
           return { ok: true, value };
         } catch (error) {
           lastError = error;
+          const classified = classifyGeminiError(error);
 
-          if (isApiKeyError(error)) {
+          aiDiagnosticState.lastError = {
+            code: classified.code,
+            model,
+            summary: classified.safeSummary,
+            at: new Date().toISOString(),
+          };
+
+          if (classified.code === '403_AUTH') {
             throw error;
           }
 
-          if (isModelUnavailableError(error) || isBadRequestModelConfigError(error)) {
-            sawUnavailable = true;
-            modelCooldownUntil.set(model, Date.now() + DAILY_QUOTA_COOLDOWN_MS);
+          // If a 400 Bad Request occurred while thinkingConfig was enabled,
+          // retry the exact same model ONCE without thinkingConfig.
+          if (
+            classified.code === '400_BAD_REQUEST' &&
+            !disableThinking &&
+            configAttempt === 0
+          ) {
+            disableThinking = true;
             console.warn(
-              `[ANIME TOWER] Model ${model} unavailable/incompatible (${getErrorText(error).slice(0, 160)}); switching to fallback model.`
+              `[ANIME TOWER] Model ${model} rejected config (400); retrying once without thinkingConfig.`
+            );
+            continue;
+          }
+
+          if (
+            classified.code === '404_NOT_FOUND' ||
+            classified.code === '429_LIMIT_ZERO'
+          ) {
+            needsDiscovery = true;
+            quarantinedModelUntil.set(
+              model,
+              Date.now() + QUARANTINE_COOLDOWN_MS
+            );
+            if (pinnedWorkingModel === model) {
+              pinnedWorkingModel = null;
+            }
+            console.warn(
+              `[ANIME TOWER] Model ${model} quarantined for 6h (${classified.code}): ${classified.safeSummary}`
             );
             break;
           }
 
-          if (isQuotaExhaustedError(error)) {
-            const errText = getErrorText(error);
-            const isDailyLimit =
-              errText.includes('PerDay') ||
-              errText.includes('per day') ||
-              errText.includes('daily');
-            if (!isDailyLimit && attempt < maxRetriesPerModel) {
-              await new Promise((resolve) => setTimeout(resolve, 900));
-              continue;
-            }
-            const cooldownMs = isDailyLimit
+          if (classified.code === '429_RATE_LIMIT') {
+            needsDiscovery = true;
+            const cooldownMs = classified.isDailyLimit
               ? DAILY_QUOTA_COOLDOWN_MS
               : SHORT_RATE_LIMIT_COOLDOWN_MS;
-            modelCooldownUntil.set(model, Date.now() + cooldownMs);
+            rateLimitedModelUntil.set(model, Date.now() + cooldownMs);
             console.warn(
-              `[ANIME TOWER] Model ${model} quota/rate-limited (429, daily=${isDailyLimit}); switching to fallback model.`
+              `[ANIME TOWER] Model ${model} rate-limited (429, daily=${classified.isDailyLimit}); rotating to next healthy model.`
             );
             break;
           }
 
-          if (getErrorText(error).includes('TIMEOUT')) {
+          if (
+            classified.code === '400_BAD_REQUEST' ||
+            classified.code === '503_OVERLOADED' ||
+            classified.code === 'TIMEOUT' ||
+            classified.code === 'JSON_PARSE'
+          ) {
+            needsDiscovery = true;
+            if (classified.code === '400_BAD_REQUEST') {
+              quarantinedModelUntil.set(
+                model,
+                Date.now() + QUARANTINE_COOLDOWN_MS
+              );
+              if (pinnedWorkingModel === model) {
+                pinnedWorkingModel = null;
+              }
+            } else {
+              rateLimitedModelUntil.set(
+                model,
+                Date.now() + SHORT_RATE_LIMIT_COOLDOWN_MS
+              );
+            }
             console.warn(
-              `[ANIME TOWER] Model ${model} timed out after ${timeoutMs}ms; switching to fallback model.`
+              `[ANIME TOWER] Model ${model} failed (${classified.code}): ${classified.safeSummary}; switching to fallback model.`
             );
             break;
           }
 
-          if (attempt < maxRetriesPerModel) {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-          }
+          // Generic network error -> try next model without hammering retries
+          needsDiscovery = true;
+          break;
         }
       }
     }
     return { ok: false };
   };
 
-  const primaryResult = await tryModelList(initialModels);
-  if (primaryResult.ok) {
-    return primaryResult.value;
+  if (initialModels.length > 0) {
+    const primaryResult = await tryModelList(initialModels);
+    if (primaryResult.ok) {
+      return primaryResult.value;
+    }
   }
 
-  // If primary configured models returned 404/NOT_FOUND (e.g. external API key tier on Render),
-  // dynamically discover active non-deprecated Gemini models enabled for this key.
-  if (sawUnavailable && options.aiForDiscovery) {
+  if (needsDiscovery && (options.aiForDiscovery || options.discoverModels)) {
     const discovered = await discoverRuntimeFallbackModels(
-      options.aiForDiscovery,
-      tried
+      options.aiForDiscovery as GoogleGenAI,
+      tried,
+      options.discoverModels
     );
     if (discovered.length > 0) {
       const fallbackResult = await tryModelList(discovered);
@@ -471,7 +845,121 @@ async function runAcrossModels<T>(
     }
   }
 
-  throw lastError;
+  if (lastError) {
+    throw lastError;
+  }
+
+  throw new Error(
+    'NOT_FOUND: No available Gemini models could complete the request.'
+  );
+}
+
+export function getGeminiHealthDiagnostics(): GeminiHealthDiagnostics {
+  const now = Date.now();
+  const quarantinedModels = Array.from(quarantinedModelUntil.entries())
+    .filter(([, until]) => until > now)
+    .map(([model]) => model);
+  const cooldownModels = Array.from(rateLimitedModelUntil.entries())
+    .filter(([, until]) => until > now)
+    .map(([model]) => model);
+
+  return {
+    pinnedModel: pinnedWorkingModel,
+    overrideModel: getOptionalOverrideModel(),
+    discoveredModels: discoveredFallbackModelsCache?.models ?? [],
+    quarantinedModels,
+    cooldownModels,
+    lastSuccessModel: aiDiagnosticState.lastSuccessModel,
+    lastSuccessAt: aiDiagnosticState.lastSuccessAt,
+    lastLatencyMs: aiDiagnosticState.lastLatencyMs,
+    lastError: aiDiagnosticState.lastError
+      ? { ...aiDiagnosticState.lastError }
+      : null,
+  };
+}
+
+export async function probeGeminiValidatorLive(): Promise<GeminiProbeResult> {
+  const now = Date.now();
+  if (
+    aiDiagnosticState.lastProbeResult &&
+    now - aiDiagnosticState.lastProbeAtMs < HEALTH_PROBE_MIN_INTERVAL_MS
+  ) {
+    return { ...aiDiagnosticState.lastProbeResult, cached: true };
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    const result: GeminiProbeResult = {
+      ok: false,
+      model: null,
+      latencyMs: 0,
+      errorCode: '403_AUTH',
+      summary: 'GEMINI_API_KEY no está configurada en el servidor.',
+    };
+    aiDiagnosticState.lastProbeAtMs = now;
+    aiDiagnosticState.lastProbeResult = result;
+    return result;
+  }
+
+  const startedAt = Date.now();
+  try {
+    const probeResponse = await runAcrossModels(
+      VALIDATION_MODEL_ORDER,
+      async (model, { disableThinking }) => {
+        const thinkingConfig = disableThinking
+          ? undefined
+          : buildThinkingConfigForModel(model, 'minimal');
+        const res = await ai.models.generateContent({
+          model,
+          contents:
+            'Responde únicamente con este objeto JSON exacto: {"ok":true}',
+          config: {
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: { ok: { type: Type.BOOLEAN } },
+              required: ['ok'],
+            },
+          },
+        });
+        const rawText = res.text ?? '';
+        if (!rawText.trim()) {
+          throw new Error('JSON_PARSE: Empty model response');
+        }
+        const parsed = JSON.parse(extractJsonObjectText(rawText)) as {
+          ok?: unknown;
+        };
+        if (typeof parsed.ok !== 'boolean') {
+          throw new Error('JSON_PARSE: Probe response missing boolean ok');
+        }
+        return { model, ok: parsed.ok };
+      },
+      { timeoutMs: 12_000, aiForDiscovery: ai, preferPinnedFirst: true }
+    );
+
+    const result: GeminiProbeResult = {
+      ok: probeResponse.ok,
+      model: probeResponse.model,
+      latencyMs: Date.now() - startedAt,
+      summary: `Validador Gemini activo usando ${probeResponse.model}.`,
+    };
+    aiDiagnosticState.lastProbeAtMs = Date.now();
+    aiDiagnosticState.lastProbeResult = result;
+    return result;
+  } catch (error) {
+    const classified = classifyGeminiError(error);
+    const result: GeminiProbeResult = {
+      ok: false,
+      model: pinnedWorkingModel,
+      latencyMs: Date.now() - startedAt,
+      errorCode: classified.code,
+      summary: classified.safeSummary,
+    };
+    aiDiagnosticState.lastProbeAtMs = Date.now();
+    aiDiagnosticState.lastProbeResult = result;
+    return result;
+  }
 }
 
 export interface GenerateTowerResponse {
@@ -593,11 +1081,13 @@ async function auditInfiniteQuestionsFactually(
 
   const requiresDeepThinking = candidates.some((c) => c.targetLevel >= 7);
 
-  const response = await runAcrossModels(
+  const parsed = await runAcrossModels(
     AUDIT_MODEL_ORDER,
-    (model) => {
-      const thinkingConfig = buildThinkingConfigForModel(model, 'low');
-      return ai.models.generateContent({
+    async (model, { disableThinking }) => {
+      const thinkingConfig = disableThinking
+        ? undefined
+        : buildThinkingConfigForModel(model, 'low');
+      const res = await ai.models.generateContent({
         model,
         contents: auditPayload,
         config: {
@@ -610,63 +1100,68 @@ async function auditInfiniteQuestionsFactually(
               }
             : {}),
           responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            audits: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  level: { type: Type.INTEGER },
-                  isSolvable: { type: Type.BOOLEAN },
-                  isSingleCharacterSignatureTrap: { type: Type.BOOLEAN },
-                  isAmbiguous: { type: Type.BOOLEAN },
-                  isBroadOrGeneral: { type: Type.BOOLEAN },
-                  totalCanonicalMatchesInCanon: { type: Type.INTEGER },
-                  auditSummary: { type: Type.STRING },
-                  candidateVerdicts: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        canonicalName: { type: Type.STRING },
-                        satisfiesLiterally: { type: Type.BOOLEAN },
-                        confidence: { type: Type.NUMBER },
-                        canonReason: { type: Type.STRING },
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              audits: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    level: { type: Type.INTEGER },
+                    isSolvable: { type: Type.BOOLEAN },
+                    isSingleCharacterSignatureTrap: { type: Type.BOOLEAN },
+                    isAmbiguous: { type: Type.BOOLEAN },
+                    isBroadOrGeneral: { type: Type.BOOLEAN },
+                    totalCanonicalMatchesInCanon: { type: Type.INTEGER },
+                    auditSummary: { type: Type.STRING },
+                    candidateVerdicts: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          canonicalName: { type: Type.STRING },
+                          satisfiesLiterally: { type: Type.BOOLEAN },
+                          confidence: { type: Type.NUMBER },
+                          canonReason: { type: Type.STRING },
+                        },
+                        required: [
+                          'canonicalName',
+                          'satisfiesLiterally',
+                          'confidence',
+                          'canonReason',
+                        ],
                       },
-                      required: [
-                        'canonicalName',
-                        'satisfiesLiterally',
-                        'confidence',
-                        'canonReason',
-                      ],
                     },
                   },
+                  required: [
+                    'level',
+                    'isSolvable',
+                    'isSingleCharacterSignatureTrap',
+                    'isAmbiguous',
+                    'isBroadOrGeneral',
+                    'totalCanonicalMatchesInCanon',
+                    'auditSummary',
+                    'candidateVerdicts',
+                  ],
                 },
-                required: [
-                  'level',
-                  'isSolvable',
-                  'isSingleCharacterSignatureTrap',
-                  'isAmbiguous',
-                  'isBroadOrGeneral',
-                  'totalCanonicalMatchesInCanon',
-                  'auditSummary',
-                  'candidateVerdicts',
-                ],
               },
-            },
             },
             required: ['audits'],
           },
         },
       });
+      const rawText = res.text ?? '';
+      if (!rawText.trim()) {
+        throw new Error('JSON_PARSE: Empty model response on audit');
+      }
+      return JSON.parse(extractJsonObjectText(rawText)) as {
+        audits?: FactAuditQuestionResult[];
+      };
     },
-    { aiForDiscovery: ai }
+    { timeoutMs: 16_000, aiForDiscovery: ai, preferPinnedFirst: false }
   );
 
-  const rawText = extractJsonObjectText(response.text ?? '{}');
-  const parsed = JSON.parse(rawText) as { audits?: FactAuditQuestionResult[] };
   for (const audit of parsed.audits ?? []) {
     if (audit && typeof audit.level === 'number') {
       results.set(audit.level, audit);
@@ -901,80 +1396,87 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
       instruction: `Analiza el historial y genera exactamente ${specs.length} pregunta(s) de universo canónico CERRADO (PROHIBIDO preguntas generales), no numéricas, 100% verificables y cumpliendo EXACTAMENTE minUnusedEscapes <= respuestas sin usar <= maxUnusedEscapes.`,
     });
 
-    const response = await runAcrossModels(
+    const parsed = await runAcrossModels(
       GENERATION_MODEL_ORDER,
-      (model) => {
-        const thinkingConfig = buildThinkingConfigForModel(model, 'low');
-        return ai.models.generateContent({
+      async (model, { disableThinking }) => {
+        const thinkingConfig = disableThinking
+          ? undefined
+          : buildThinkingConfigForModel(model, 'low');
+        const res = await ai.models.generateContent({
           model,
           contents: userPrompt,
           config: {
             systemInstruction,
             ...(thinkingConfig ? { thinkingConfig } : {}),
             responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    level: { type: Type.INTEGER },
-                    targetedHistoryAnswer: { type: Type.STRING },
-                    trapStrategy: { type: Type.STRING },
-                    difficultyTag: { type: Type.STRING },
-                    thematicTags: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    prompt: { type: Type.STRING },
-                    mostObviousAnswer: { type: Type.STRING },
-                    trapSourceLevel: { type: Type.INTEGER },
-                    estimatedTotalCanonicalCount: { type: Type.INTEGER },
-                    knownAnswers: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          canonicalName: { type: Type.STRING },
-                          aliases: {
-                            type: Type.ARRAY,
-                            items: { type: Type.STRING },
-                          },
-                          canonEvidence: { type: Type.STRING },
-                        },
-                        required: ['canonicalName', 'aliases', 'canonEvidence'],
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      level: { type: Type.INTEGER },
+                      targetedHistoryAnswer: { type: Type.STRING },
+                      trapStrategy: { type: Type.STRING },
+                      difficultyTag: { type: Type.STRING },
+                      thematicTags: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
                       },
+                      prompt: { type: Type.STRING },
+                      mostObviousAnswer: { type: Type.STRING },
+                      trapSourceLevel: { type: Type.INTEGER },
+                      estimatedTotalCanonicalCount: { type: Type.INTEGER },
+                      knownAnswers: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            canonicalName: { type: Type.STRING },
+                            aliases: {
+                              type: Type.ARRAY,
+                              items: { type: Type.STRING },
+                            },
+                            canonEvidence: { type: Type.STRING },
+                          },
+                          required: ['canonicalName', 'aliases', 'canonEvidence'],
+                        },
+                      },
+                      referenceNotes: { type: Type.STRING },
                     },
-                    referenceNotes: { type: Type.STRING },
+                    required: [
+                      'level',
+                      'targetedHistoryAnswer',
+                      'trapStrategy',
+                      'difficultyTag',
+                      'thematicTags',
+                      'prompt',
+                      'mostObviousAnswer',
+                      'trapSourceLevel',
+                      'estimatedTotalCanonicalCount',
+                      'knownAnswers',
+                      'referenceNotes',
+                    ],
                   },
-                  required: [
-                    'level',
-                    'targetedHistoryAnswer',
-                    'trapStrategy',
-                    'difficultyTag',
-                    'thematicTags',
-                    'prompt',
-                    'mostObviousAnswer',
-                    'trapSourceLevel',
-                    'estimatedTotalCanonicalCount',
-                    'knownAnswers',
-                    'referenceNotes',
-                  ],
                 },
-              },
               },
               required: ['questions'],
             },
           },
         });
+        const rawText = res.text ?? '';
+        if (!rawText.trim()) {
+          throw new Error('JSON_PARSE: Empty model response on infinite generation');
+        }
+        return JSON.parse(extractJsonObjectText(rawText)) as {
+          questions?: RawInfiniteQuestion[];
+        };
       },
-      { aiForDiscovery: ai }
+      { timeoutMs: 18_000, aiForDiscovery: ai, preferPinnedFirst: false }
     );
 
-    const rawText = extractJsonObjectText(response.text ?? '{}');
-    const parsed = JSON.parse(rawText) as { questions?: RawInfiniteQuestion[] };
     return Array.isArray(parsed.questions) ? parsed.questions : [];
   };
 
@@ -1448,15 +1950,17 @@ async function runGeminiJudge(
     playerAnswer: userAnswer,
   });
 
-  const response = await runAcrossModels(
+  return runAcrossModels(
     VALIDATION_MODEL_ORDER,
-    (model) => {
-      const thinkingConfig = buildThinkingConfigForModel(
-        model,
-        strictSecondCheck ? 'low' : 'minimal'
-      );
+    async (model, { disableThinking }) => {
+      const thinkingConfig = disableThinking
+        ? undefined
+        : buildThinkingConfigForModel(
+            model,
+            strictSecondCheck ? 'low' : 'minimal'
+          );
 
-      return ai.models.generateContent({
+      const response = await ai.models.generateContent({
         model,
         contents: payload,
         config: {
@@ -1482,20 +1986,28 @@ async function runGeminiJudge(
           },
         },
       });
+
+      const rawText = response.text ?? '';
+      if (!rawText.trim()) {
+        throw new Error('JSON_PARSE: Empty model response on validation');
+      }
+
+      const text = extractJsonObjectText(rawText);
+      const parsed = JSON.parse(text) as Partial<GeminiValidationPayload>;
+      if (typeof parsed.isValid !== 'boolean') {
+        throw new Error('JSON_PARSE: Validation payload missing boolean isValid');
+      }
+
+      return {
+        isValid: parsed.isValid,
+        canonicalAnswer: String(parsed.canonicalAnswer ?? '').trim(),
+        confidence: Math.max(0, Math.min(1, Number(parsed.confidence ?? 0))),
+        reason: String(parsed.reason ?? '').trim() || 'Evaluación completada.',
+        alreadyUsed: Boolean(parsed.alreadyUsed),
+      };
     },
-    { timeoutMs: 12_000, maxRetriesPerModel: 0, aiForDiscovery: ai }
+    { timeoutMs: 12_000, aiForDiscovery: ai, preferPinnedFirst: true }
   );
-
-  const text = extractJsonObjectText(response.text ?? '{}');
-  const parsed = JSON.parse(text) as Partial<GeminiValidationPayload>;
-
-  return {
-    isValid: Boolean(parsed.isValid),
-    canonicalAnswer: String(parsed.canonicalAnswer ?? '').trim(),
-    confidence: Math.max(0, Math.min(1, Number(parsed.confidence ?? 0))),
-    reason: String(parsed.reason ?? '').trim() || 'Evaluación completada.',
-    alreadyUsed: Boolean(parsed.alreadyUsed),
-  };
 }
 
 export async function validateAnswerWithAI(params: {
@@ -1554,7 +2066,7 @@ export async function validateAnswerWithAI(params: {
           source: 'gemini',
         };
       }
-    } else if (cached.confidence >= 0.8) {
+    } else if (cached.confidence >= 0.65) {
       return {
         isValid: false,
         canonicalAnswer: '',
@@ -1567,7 +2079,7 @@ export async function validateAnswerWithAI(params: {
     }
   }
 
-  // 3. Ask Gemini for broader semantic/alias/universe validation
+  // 3. Ask Gemini in a single decisive call for broader semantic/alias/universe validation
   const ai = getGeminiClient();
   if (!ai) {
     return {
@@ -1583,39 +2095,12 @@ export async function validateAnswerWithAI(params: {
   }
 
   try {
-    const startedAt = Date.now();
-    let verdict = await runGeminiJudge(ai, {
+    const verdict = await runGeminiJudge(ai, {
       question,
       userAnswer,
       usedAnswers,
       strictSecondCheck: false,
     });
-
-    let doubleChecked = false;
-
-    // Second check only when Gemini is uncertain AND we still have comfortable latency budget
-    if (
-      verdict.isValid &&
-      !verdict.alreadyUsed &&
-      verdict.confidence < threshold &&
-      verdict.confidence >= 0.45 &&
-      Date.now() - startedAt < 4500
-    ) {
-      doubleChecked = true;
-      try {
-        verdict = await runGeminiJudge(ai, {
-          question,
-          userAnswer,
-          usedAnswers,
-          strictSecondCheck: true,
-        });
-      } catch (secondError) {
-        console.warn(
-          '[ANIME TOWER] Gemini second-check skipped after error:',
-          getErrorText(secondError)
-        );
-      }
-    }
 
     const canonicalName = verdict.canonicalAnswer || userAnswer.trim();
     const canonicalId = slugifyCanonicalId(canonicalName);
@@ -1639,7 +2124,7 @@ export async function validateAnswerWithAI(params: {
           : verdict.reason || 'Esa respuesta ya fue utilizada en esta partida.',
         alreadyUsed: true,
         source: 'gemini',
-        doubleChecked,
+        doubleChecked: false,
       };
     }
 
@@ -1661,7 +2146,7 @@ export async function validateAnswerWithAI(params: {
         reason: finalReason,
         alreadyUsed: false,
         source: 'gemini',
-        doubleChecked,
+        doubleChecked: false,
       };
     }
 
@@ -1670,7 +2155,7 @@ export async function validateAnswerWithAI(params: {
         ? 'No hay suficiente certeza para validar esa respuesta. Intenta ser más específico.'
         : verdict.reason || 'La respuesta no cumple con la pregunta actual.';
 
-    if (!verdict.isValid && verdict.confidence >= 0.8) {
+    if (!verdict.isValid && verdict.confidence >= 0.65) {
       setCachedValidation(cacheKey, {
         isValid: false,
         canonicalAnswer: '',
@@ -1689,26 +2174,47 @@ export async function validateAnswerWithAI(params: {
       reason: rejectReason,
       alreadyUsed: false,
       source: 'gemini',
-      doubleChecked,
+      doubleChecked: false,
     };
   } catch (error) {
-    const errText = getErrorText(error);
-    console.error('[ANIME TOWER] Gemini validation error:', errText);
+    const classified = classifyGeminiError(error);
+    console.error(
+      `[ANIME TOWER] Gemini validation error (${classified.code}):`,
+      classified.safeSummary
+    );
 
     let reason =
       'Error temporal de conexión con el validador IA. Puedes reintentar sin penalización.';
-    if (isQuotaExhaustedError(error)) {
-      reason =
-        'Se alcanzó temporalmente el límite gratuito del validador IA. Intenta de nuevo en unos segundos o prueba otra respuesta conocida.';
-    } else if (isApiKeyError(error)) {
-      reason =
-        'La clave GEMINI_API_KEY configurada en el servidor no es válida o no tiene permisos. Revísala en las variables de entorno sin comillas.';
-    } else if (isModelUnavailableError(error)) {
-      reason =
-        'Los modelos configurados no están disponibles para la clave GEMINI_API_KEY actual. Verifica tu proyecto de Gemini API.';
-    } else if (errText.includes('TIMEOUT')) {
-      reason =
-        'El validador IA tardó demasiado en responder. Tu tiempo quedó protegido; intenta nuevamente.';
+    switch (classified.code) {
+      case '429_RATE_LIMIT':
+        reason = classified.isDailyLimit
+          ? 'Se alcanzó el límite diario gratuito de tu clave de Gemini. Prueba otra respuesta conocida o vuelve más tarde.'
+          : 'El validador IA alcanzó su límite por minuto gratuito. Espera unos segundos o intenta otra respuesta conocida.';
+        break;
+      case '429_LIMIT_ZERO':
+      case '404_NOT_FOUND':
+        reason =
+          'Ningún modelo gratuito de Gemini respondió para tu clave actual. Revisa /api/health?probe=1 o tu cuota en Google AI Studio.';
+        break;
+      case '403_AUTH':
+        reason =
+          'La clave GEMINI_API_KEY configurada en el servidor no es válida o no tiene permisos. Revísala en Render sin comillas.';
+        break;
+      case '503_OVERLOADED':
+        reason =
+          'Los servidores de Gemini están saturados en este momento. Reintenta en unos segundos sin penalización.';
+        break;
+      case 'TIMEOUT':
+        reason =
+          'El validador IA tardó demasiado en responder. Tu tiempo quedó protegido; intenta nuevamente.';
+        break;
+      case '400_BAD_REQUEST':
+      case 'JSON_PARSE':
+        reason =
+          'El validador IA devolvió una respuesta incompleta. Reintenta sin penalización.';
+        break;
+      default:
+        break;
     }
 
     return {

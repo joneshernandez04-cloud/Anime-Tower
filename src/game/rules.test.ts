@@ -72,8 +72,13 @@ import type {
 import { RoomManager, type RoomSocketLike } from '../server/roomManager';
 import {
   buildThinkingConfigForModel,
+  classifyGeminiError,
   extractJsonObjectText,
+  getGeminiHealthDiagnostics,
   rankDiscoveredGeminiModels,
+  resetGeminiRuntimeStateForTests,
+  runAcrossModels,
+  sanitizeErrorSummary,
 } from '../server/geminiService';
 import type { ServerRoomMessage } from './roomTypes';
 import {
@@ -2623,7 +2628,8 @@ test('Gemini validator helpers safely parse fenced JSON, rank non-deprecated fal
     '{"isValid": false, "reason": "No aplica"}'
   );
 
-  // 2. Runtime model ranking excludes deprecated 1.5/2.0, vision/tts/embedding, and prefers flash-lite/flash
+  // 2. Runtime model ranking excludes deprecated 1.5/2.0, vision/tts/embedding, deduplicates dated snapshots,
+  // and prioritizes stable GA free-tier flash-lite/flash before preview variants
   const ranked = rankDiscoveredGeminiModels([
     'models/gemini-1.5-flash',
     'models/gemini-2.0-flash',
@@ -2632,12 +2638,14 @@ test('Gemini validator helpers safely parse fenced JSON, rank non-deprecated fal
     'models/gemini-2.5-pro',
     'models/gemini-2.5-flash',
     'models/gemini-2.5-flash-lite',
+    'models/gemini-2.5-flash-lite-preview-06-17',
+    'models/gemini-2.5-flash-001',
     'models/gemini-3.1-flash-lite-preview',
   ]);
   assert.deepEqual(ranked, [
-    'gemini-3.1-flash-lite-preview',
     'gemini-2.5-flash-lite',
     'gemini-2.5-flash',
+    'gemini-3.1-flash-lite-preview',
     'gemini-2.5-pro',
   ]);
 
@@ -2647,6 +2655,169 @@ test('Gemini validator helpers safely parse fenced JSON, rank non-deprecated fal
   assert.equal(buildThinkingConfigForModel('gemini-2.5-flash-lite', 'minimal'), undefined);
   assert.equal(buildThinkingConfigForModel('gemini-2.5-flash', 'low'), undefined);
 });
+
+test('Gemini error classifier distinguishes limit: 0 from rate limits, classifies all failure modes, and redacts secrets', () => {
+  const secretMsg =
+    'Request failed for https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyDummySecretKey1234567890 with Bearer eyJhbGciOiJIUzI1NiJ9.token';
+  const redacted = sanitizeErrorSummary(secretMsg);
+  assert.ok(!redacted.includes('AIzaSyDummySecretKey1234567890'));
+  assert.ok(!redacted.includes('eyJhbGciOiJIUzI1NiJ9'));
+  assert.ok(redacted.includes('[REDACTED]'));
+
+  const limitZero = classifyGeminiError(
+    new Error(
+      '429 RESOURCE_EXHAUSTED: Quota exceeded for metric generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0'
+    )
+  );
+  assert.equal(limitZero.code, '429_LIMIT_ZERO');
+  assert.equal(limitZero.isZeroFreeQuota, true);
+
+  const rpmLimit = classifyGeminiError(
+    new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for requests per minute')
+  );
+  assert.equal(rpmLimit.code, '429_RATE_LIMIT');
+  assert.equal(rpmLimit.isZeroFreeQuota, false);
+  assert.equal(rpmLimit.isDailyLimit, false);
+
+  const dailyLimit = classifyGeminiError(
+    new Error('429 RESOURCE_EXHAUSTED: GenerateRequestsPerDayPerProjectPerModel exceeded')
+  );
+  assert.equal(dailyLimit.code, '429_RATE_LIMIT');
+  assert.equal(dailyLimit.isDailyLimit, true);
+
+  assert.equal(
+    classifyGeminiError(new Error('404 NOT_FOUND: models/gemini-4-hydrogen is not found')).code,
+    '404_NOT_FOUND'
+  );
+  assert.equal(
+    classifyGeminiError(new Error('403 PERMISSION_DENIED: API_KEY_INVALID')).code,
+    '403_AUTH'
+  );
+  assert.equal(
+    classifyGeminiError(new Error('503 UNAVAILABLE: model is overloaded')).code,
+    '503_OVERLOADED'
+  );
+  assert.equal(
+    classifyGeminiError(new Error('TIMEOUT (9500ms) on gemini-2.5-flash-lite')).code,
+    'TIMEOUT'
+  );
+  assert.equal(
+    classifyGeminiError(new Error('JSON_PARSE: Unexpected token < in JSON')).code,
+    'JSON_PARSE'
+  );
+  assert.equal(
+    classifyGeminiError(new Error('400 INVALID_ARGUMENT: thinkingConfig is not supported')).code,
+    '400_BAD_REQUEST'
+  );
+});
+
+test('runAcrossModels pins the first working discovered model, quarantines 404/limit:0 models, and makes only 1 call on subsequent validations', async () => {
+  resetGeminiRuntimeStateForTests();
+  try {
+    const firstCallModels: string[] = [];
+    const firstResult = await runAcrossModels(
+      ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
+      async (model) => {
+        firstCallModels.push(model);
+        if (model === 'gemini-3.1-flash-lite') {
+          throw new Error('404 NOT_FOUND: models/gemini-3.1-flash-lite is not found');
+        }
+        if (model === 'gemini-4-hydrogen') {
+          throw new Error('429 RESOURCE_EXHAUSTED: free_tier_requests, limit: 0');
+        }
+        if (model === 'gemini-2.5-flash-lite') {
+          return { isValid: true, usedModel: model };
+        }
+        throw new Error(`Unexpected model ${model}`);
+      },
+      {
+        discoverModels: async () => [
+          'models/gemini-2.5-flash-lite',
+          'models/gemini-2.5-flash',
+          'models/gemini-2.0-flash',
+        ],
+      }
+    );
+
+    assert.equal(firstResult.usedModel, 'gemini-2.5-flash-lite');
+    assert.deepEqual(firstCallModels, [
+      'gemini-3.1-flash-lite',
+      'gemini-4-hydrogen',
+      'gemini-2.5-flash-lite',
+    ]);
+
+    const diag = getGeminiHealthDiagnostics();
+    assert.equal(diag.pinnedModel, 'gemini-2.5-flash-lite');
+    assert.equal(diag.lastSuccessModel, 'gemini-2.5-flash-lite');
+    assert.equal(diag.lastError, null);
+    assert.ok(diag.quarantinedModels.includes('gemini-3.1-flash-lite'));
+    assert.ok(diag.quarantinedModels.includes('gemini-4-hydrogen'));
+
+    // Second request MUST call only the pinned working model in strictly 1 API call
+    const secondCallModels: string[] = [];
+    const secondResult = await runAcrossModels(
+      ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
+      async (model) => {
+        secondCallModels.push(model);
+        return { isValid: false, usedModel: model };
+      },
+      {
+        discoverModels: async () => {
+          throw new Error('Discovery must not be called again when pinned model succeeds');
+        },
+      }
+    );
+
+    assert.equal(secondResult.usedModel, 'gemini-2.5-flash-lite');
+    assert.deepEqual(secondCallModels, ['gemini-2.5-flash-lite']);
+  } finally {
+    resetGeminiRuntimeStateForTests();
+  }
+});
+
+test('runAcrossModels retries 400_BAD_REQUEST once without thinkingConfig and falls back on JSON_PARSE errors', async () => {
+  resetGeminiRuntimeStateForTests();
+  try {
+    const attempts: Array<{ model: string; disableThinking: boolean }> = [];
+    const recoveredFrom400 = await runAcrossModels(
+      ['gemini-3.1-flash-lite'],
+      async (model, ctx) => {
+        attempts.push({ model, disableThinking: ctx.disableThinking });
+        if (!ctx.disableThinking) {
+          throw new Error('400 INVALID_ARGUMENT: thinkingConfig not supported');
+        }
+        return 'ok-without-thinking';
+      }
+    );
+
+    assert.equal(recoveredFrom400, 'ok-without-thinking');
+    assert.deepEqual(attempts, [
+      { model: 'gemini-3.1-flash-lite', disableThinking: false },
+      { model: 'gemini-3.1-flash-lite', disableThinking: true },
+    ]);
+
+    resetGeminiRuntimeStateForTests();
+
+    const jsonAttempts: string[] = [];
+    const recoveredFromJson = await runAcrossModels(
+      ['gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'],
+      async (model) => {
+        jsonAttempts.push(model);
+        if (model === 'gemini-3.1-flash-lite') {
+          throw new Error('JSON_PARSE: Unexpected token N in JSON');
+        }
+        return { parsed: true, model };
+      }
+    );
+
+    assert.deepEqual(recoveredFromJson, { parsed: true, model: 'gemini-2.5-flash-lite' });
+    assert.deepEqual(jsonAttempts, ['gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']);
+    assert.equal(getGeminiHealthDiagnostics().pinnedModel, 'gemini-2.5-flash-lite');
+  } finally {
+    resetGeminiRuntimeStateForTests();
+  }
+});
+
 
 
 

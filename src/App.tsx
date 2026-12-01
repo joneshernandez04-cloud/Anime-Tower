@@ -50,6 +50,7 @@ import type {
   VersusTeam,
   VersusTopicSource,
 } from './game/types';
+import { APP_VERSION } from './game/version';
 
 type ActiveModal = 'none' | 'stats' | 'how-to-play' | 'settings';
 
@@ -678,6 +679,13 @@ export default function App() {
           onClose={() => setActiveModal('none')}
         />
       )}
+
+      <div
+        aria-label={`Versión del juego ${APP_VERSION}`}
+        className="pointer-events-none fixed bottom-2 right-2.5 z-40 select-none font-pixel-arcade text-[9px] tracking-[0.12em] text-[#A6B4CC]/70 drop-shadow-[0_1px_2px_rgba(8,11,22,0.9)]"
+      >
+        v{APP_VERSION}
+      </div>
     </div>
   );
 }

@@ -8,9 +8,12 @@ import { WebSocketServer } from 'ws';
 import { getTopicById } from './src/game/catalog.ts';
 import type { ClientRoomMessage } from './src/game/roomTypes.ts';
 import type { TowerQuestion, UsedAnswerRecord } from './src/game/types.ts';
+import { APP_VERSION } from './src/game/version.ts';
 import {
   generateInfiniteNextQuestionsWithAI,
   generateTowerQuestionsWithAI,
+  getGeminiHealthDiagnostics,
+  probeGeminiValidatorLive,
   validateAnswerWithAI,
 } from './src/server/geminiService.ts';
 import {
@@ -68,7 +71,7 @@ async function startServer() {
 
   const roomManager = new RoomManager();
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (req, res) => {
     const cleanKey = (process.env.GEMINI_API_KEY ?? '')
       .trim()
       .replace(/^["']+|["']+$/g, '')
@@ -76,7 +79,28 @@ async function startServer() {
     const geminiConfigured = Boolean(
       cleanKey !== '' && cleanKey !== 'MY_GEMINI_API_KEY'
     );
-    res.json({ status: 'ok', geminiConfigured });
+
+    const wantsProbe =
+      req.query.probe === '1' || req.query.probe === 'true';
+
+    if (wantsProbe) {
+      const probe = await probeGeminiValidatorLive();
+      res.json({
+        status: 'ok',
+        version: APP_VERSION,
+        geminiConfigured,
+        probe,
+        ai: getGeminiHealthDiagnostics(),
+      });
+      return;
+    }
+
+    res.json({
+      status: 'ok',
+      version: APP_VERSION,
+      geminiConfigured,
+      ai: getGeminiHealthDiagnostics(),
+    });
   });
 
   app.get('/api/rooms/:code', (req, res) => {
