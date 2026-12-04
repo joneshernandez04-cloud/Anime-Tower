@@ -155,20 +155,76 @@ function getSafeStorage(): Storage | null {
   return null;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function safeNonNegativeInt(value: unknown, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return fallback;
+  }
+  return Math.floor(value);
+}
+
 export function loadPlayerStats(): PlayerStats {
   const storage = getSafeStorage();
   if (!storage) return createEmptyStats();
   try {
     const raw = storage.getItem(STATS_KEY);
     if (!raw) return createEmptyStats();
-    const parsed = JSON.parse(raw) as Partial<PlayerStats>;
+    const parsedRaw: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsedRaw)) return createEmptyStats();
+    const parsed = parsedRaw as Partial<PlayerStats>;
+    const defaults = createEmptyStats();
+    const topicStats = isPlainObject(parsed.topicStats)
+      ? (parsed.topicStats as PlayerStats['topicStats'])
+      : {};
+    const recentMatches = Array.isArray(parsed.recentMatches)
+      ? parsed.recentMatches.filter((item) => isPlainObject(item)) as PlayerStats['recentMatches']
+      : [];
+
     return {
-      ...createEmptyStats(),
-      ...parsed,
-      topicStats: parsed.topicStats ?? {},
-      recentMatches: Array.isArray(parsed.recentMatches)
-        ? parsed.recentMatches
-        : [],
+      ...defaults,
+      gamesPlayed: safeNonNegativeInt(parsed.gamesPlayed, defaults.gamesPlayed),
+      gamesCompleted: safeNonNegativeInt(parsed.gamesCompleted, defaults.gamesCompleted),
+      bestScore: safeNonNegativeInt(parsed.bestScore, defaults.bestScore),
+      totalScoreAccumulated: safeNonNegativeInt(
+        parsed.totalScoreAccumulated,
+        defaults.totalScoreAccumulated
+      ),
+      averageScore: safeNonNegativeInt(parsed.averageScore, defaults.averageScore),
+      totalQuestionsAnswered: safeNonNegativeInt(
+        parsed.totalQuestionsAnswered,
+        defaults.totalQuestionsAnswered
+      ),
+      totalQuestionsCorrect: safeNonNegativeInt(
+        parsed.totalQuestionsCorrect,
+        defaults.totalQuestionsCorrect
+      ),
+      successRate: Math.min(
+        100,
+        safeNonNegativeInt(parsed.successRate, defaults.successRate)
+      ),
+      bestStreak: safeNonNegativeInt(parsed.bestStreak, defaults.bestStreak),
+      maxLevelRecord: safeNonNegativeInt(parsed.maxLevelRecord, defaults.maxLevelRecord),
+      infiniteGamesPlayed: safeNonNegativeInt(
+        parsed.infiniteGamesPlayed,
+        defaults.infiniteGamesPlayed
+      ),
+      infiniteBestFloor: safeNonNegativeInt(
+        parsed.infiniteBestFloor,
+        defaults.infiniteBestFloor
+      ),
+      infiniteBestScore: safeNonNegativeInt(
+        parsed.infiniteBestScore,
+        defaults.infiniteBestScore
+      ),
+      infiniteTotalFloorsCleared: safeNonNegativeInt(
+        parsed.infiniteTotalFloorsCleared,
+        defaults.infiniteTotalFloorsCleared
+      ),
+      topicStats,
+      recentMatches,
     };
   } catch {
     return createEmptyStats();
@@ -220,7 +276,11 @@ export function loadSettings(): GameSettings {
         masterMuted: audio.masterMuted,
       };
     }
-    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    const parsedRaw: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsedRaw)) {
+      return { ...DEFAULT_SETTINGS };
+    }
+    const parsed = parsedRaw as Partial<GameSettings>;
     return {
       soundEnabled:
         typeof parsed.soundEnabled === 'boolean'
@@ -281,8 +341,12 @@ export function loadRecentQuestionIds(topicId: string): string[] {
   try {
     const raw = storage.getItem(HISTORY_KEY);
     if (!raw) return [];
-    const map = JSON.parse(raw) as Record<string, string[]>;
-    return Array.isArray(map[topicId]) ? map[topicId] : [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return [];
+    const entry = parsed[topicId];
+    return Array.isArray(entry)
+      ? entry.filter((item): item is string => typeof item === 'string')
+      : [];
   } catch {
     return [];
   }
@@ -296,8 +360,13 @@ export function recordRecentQuestions(
   if (!storage) return;
   try {
     const raw = storage.getItem(HISTORY_KEY);
-    const map: Record<string, string[]> = raw ? JSON.parse(raw) : {};
-    const existing = Array.isArray(map[topicId]) ? map[topicId] : [];
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    const map: Record<string, string[]> = isPlainObject(parsed)
+      ? (parsed as Record<string, string[]>)
+      : {};
+    const existing = Array.isArray(map[topicId])
+      ? map[topicId].filter((item): item is string => typeof item === 'string')
+      : [];
     const merged = [...questionPromptsOrIds, ...existing].slice(0, 28);
     map[topicId] = merged;
     storage.setItem(HISTORY_KEY, JSON.stringify(map));
@@ -340,7 +409,9 @@ export function loadVersusSession(): VersusSessionState {
   try {
     const raw = storage.getItem(VERSUS_KEY);
     if (!raw) return { ...DEFAULT_VERSUS_SESSION };
-    const parsed = JSON.parse(raw) as Partial<VersusSessionState>;
+    const parsedRaw: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsedRaw)) return { ...DEFAULT_VERSUS_SESSION };
+    const parsed = parsedRaw as Partial<VersusSessionState>;
     const pref =
       parsed.startingPreference === 'red' ||
       parsed.startingPreference === 'blue' ||
@@ -442,7 +513,9 @@ export function loadSurvivalConfig(): SurvivalConfig {
   try {
     const raw = storage.getItem(SURVIVAL_KEY);
     if (!raw) return { ...DEFAULT_SURVIVAL_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<SurvivalConfig>;
+    const parsedRaw: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsedRaw)) return { ...DEFAULT_SURVIVAL_CONFIG };
+    const parsed = parsedRaw as Partial<SurvivalConfig>;
     const count =
       parsed.playerCount === 2 ||
       parsed.playerCount === 3 ||
@@ -523,3 +596,394 @@ export function saveSurvivalConfig(config: SurvivalConfig): SurvivalConfig {
   }
   return sanitized;
 }
+
+/* ============================================================================
+   SAFE LOCALSTORAGE MIGRATION INSPECTION & IDEMPOTENT MARKER (ETAPA 3)
+   Never deletes audio/UI settings, question history, or local pass-and-play
+   configurations. Rejects corrupt payloads cleanly without throwing.
+   ============================================================================ */
+
+const MIGRATION_MARKER_KEY = 'anime_tower_migration_v1';
+
+export interface LocalMigrationMarker {
+  version: 1;
+  playerId: string;
+  fingerprintSeed: string;
+  serverFingerprint: string;
+  migratedAt: string;
+  importedGames: number;
+}
+
+export interface LocalMigrationPayload {
+  sourceVersion: 'v1' | 'legacy_v0';
+  fingerprintSeed: string;
+  stats: {
+    gamesPlayed: number;
+    gamesCompleted: number;
+    bestScore: number;
+    totalScoreAccumulated: number;
+    totalQuestionsAnswered: number;
+    totalQuestionsCorrect: number;
+    bestStreak: number;
+    maxLevelRecord: number;
+    infiniteGamesPlayed: number;
+    infiniteBestFloor: number;
+    infiniteBestScore: number;
+    infiniteTotalFloorsCleared: number;
+    topicStats: Record<
+      string,
+      {
+        topicId: string;
+        topicName: string;
+        plays: number;
+        completions: number;
+        bestScore: number;
+      }
+    >;
+    recentMatches: Array<{
+      gameMode: 'classic' | 'infinite';
+      topicId?: string;
+      topicName: string;
+      score: number;
+      correctCount: number;
+      maxLevelReached: number;
+      rank: string;
+      completedTower: boolean;
+      playedAt: string;
+    }>;
+  };
+}
+
+export interface LocalMigrationInspection {
+  status: 'empty' | 'ready' | 'already_migrated' | 'corrupt';
+  hasMigratableData: boolean;
+  reason?: string;
+  marker?: LocalMigrationMarker | null;
+  payload?: LocalMigrationPayload;
+}
+
+function computeStableSeed(input: string): string {
+  // Deterministic non-cryptographic 64-bit hex fingerprint seed for browser/Node portability
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 =
+    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 =
+    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `loc_${hex1}${hex2}`;
+}
+
+function strictNonNegInt(value: unknown, max: number): number | null {
+  if (value === undefined) return 0;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > max) {
+    return null;
+  }
+  return Math.floor(value);
+}
+
+export function getLocalMigrationMarker(
+  storageOverride?: Storage | null
+): LocalMigrationMarker | null {
+  const storage = storageOverride !== undefined ? storageOverride : getSafeStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(MIGRATION_MARKER_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+    if (
+      parsed.version !== 1 ||
+      typeof parsed.playerId !== 'string' ||
+      typeof parsed.fingerprintSeed !== 'string' ||
+      typeof parsed.serverFingerprint !== 'string' ||
+      typeof parsed.migratedAt !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      version: 1,
+      playerId: parsed.playerId,
+      fingerprintSeed: parsed.fingerprintSeed,
+      serverFingerprint: parsed.serverFingerprint,
+      migratedAt: parsed.migratedAt,
+      importedGames: safeNonNegativeInt(parsed.importedGames, 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalMigrationMarker(
+  marker: LocalMigrationMarker,
+  storageOverride?: Storage | null
+): void {
+  const storage = storageOverride !== undefined ? storageOverride : getSafeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(MIGRATION_MARKER_KEY, JSON.stringify(marker));
+  } catch {
+    // Ignore quota errors gracefully
+  }
+}
+
+export function clearLocalMigrationMarker(storageOverride?: Storage | null): void {
+  const storage = storageOverride !== undefined ? storageOverride : getSafeStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(MIGRATION_MARKER_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function inspectLocalStatsForMigration(
+  playerId?: string | null,
+  storageOverride?: Storage | null
+): LocalMigrationInspection {
+  const storage = storageOverride !== undefined ? storageOverride : getSafeStorage();
+  if (!storage) {
+    return {
+      status: 'empty',
+      hasMigratableData: false,
+      reason: 'Almacenamiento local no disponible en este entorno.',
+    };
+  }
+
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(STATS_KEY);
+  } catch {
+    return {
+      status: 'empty',
+      hasMigratableData: false,
+      reason: 'No se pudo leer el almacenamiento local.',
+    };
+  }
+
+  if (!raw || !raw.trim()) {
+    return {
+      status: 'empty',
+      hasMigratableData: false,
+      reason: 'No hay estadísticas locales guardadas para migrar.',
+    };
+  }
+
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(raw);
+  } catch {
+    return {
+      status: 'corrupt',
+      hasMigratableData: false,
+      reason: 'El archivo local de estadísticas contiene JSON corrupto y no se importará.',
+    };
+  }
+
+  if (!isPlainObject(parsedRaw)) {
+    return {
+      status: 'corrupt',
+      hasMigratableData: false,
+      reason: 'Formato de estadísticas locales corrupto.',
+    };
+  }
+
+  const isLegacy =
+    parsedRaw.infiniteGamesPlayed === undefined || parsedRaw.topicStats === undefined;
+  const sourceVersion: 'v1' | 'legacy_v0' = isLegacy ? 'legacy_v0' : 'v1';
+
+  const gamesPlayed = strictNonNegInt(parsedRaw.gamesPlayed, 100_000);
+  const gamesCompleted = strictNonNegInt(parsedRaw.gamesCompleted, 100_000);
+  const bestScore = strictNonNegInt(parsedRaw.bestScore, 5_000_000);
+  const totalScoreAccumulated = strictNonNegInt(
+    parsedRaw.totalScoreAccumulated,
+    500_000_000
+  );
+  const totalQuestionsAnswered = strictNonNegInt(
+    parsedRaw.totalQuestionsAnswered,
+    2_000_000
+  );
+  const totalQuestionsCorrect = strictNonNegInt(
+    parsedRaw.totalQuestionsCorrect,
+    2_000_000
+  );
+  const bestStreak = strictNonNegInt(parsedRaw.bestStreak, 500);
+  const maxLevelRecord = strictNonNegInt(parsedRaw.maxLevelRecord, 7);
+  const infiniteGamesPlayed = strictNonNegInt(parsedRaw.infiniteGamesPlayed, 100_000);
+  const infiniteBestFloor = strictNonNegInt(parsedRaw.infiniteBestFloor, 500);
+  const infiniteBestScore = strictNonNegInt(parsedRaw.infiniteBestScore, 5_000_000);
+  const infiniteTotalFloorsCleared = strictNonNegInt(
+    parsedRaw.infiniteTotalFloorsCleared,
+    2_000_000
+  );
+
+  if (
+    gamesPlayed === null ||
+    gamesCompleted === null ||
+    bestScore === null ||
+    totalScoreAccumulated === null ||
+    totalQuestionsAnswered === null ||
+    totalQuestionsCorrect === null ||
+    bestStreak === null ||
+    maxLevelRecord === null ||
+    infiniteGamesPlayed === null ||
+    infiniteBestFloor === null ||
+    infiniteBestScore === null ||
+    infiniteTotalFloorsCleared === null ||
+    gamesCompleted > gamesPlayed
+  ) {
+    return {
+      status: 'corrupt',
+      hasMigratableData: false,
+      reason: 'Las estadísticas locales contienen valores numéricos corruptos o incoherentes.',
+    };
+  }
+
+  if (gamesPlayed === 0 && bestScore === 0 && infiniteGamesPlayed === 0) {
+    return {
+      status: 'empty',
+      hasMigratableData: false,
+      reason: 'Aún no hay partidas locales registradas para migrar.',
+    };
+  }
+
+  const sanitizedTopics: LocalMigrationPayload['stats']['topicStats'] = {};
+  if (isPlainObject(parsedRaw.topicStats)) {
+    for (const [topicId, rawTopic] of Object.entries(parsedRaw.topicStats)) {
+      if (!isPlainObject(rawTopic)) continue;
+      const plays = strictNonNegInt(rawTopic.plays, 100_000);
+      const completions = strictNonNegInt(rawTopic.completions, 100_000);
+      const tBest = strictNonNegInt(rawTopic.bestScore, 5_000_000);
+      if (plays === null || completions === null || tBest === null) {
+        return {
+          status: 'corrupt',
+          hasMigratableData: false,
+          reason: 'Las estadísticas por temática locales están dañadas.',
+        };
+      }
+      sanitizedTopics[topicId] = {
+        topicId,
+        topicName:
+          typeof rawTopic.topicName === 'string' && rawTopic.topicName.trim()
+            ? rawTopic.topicName.trim().slice(0, 80)
+            : topicId,
+        plays,
+        completions: Math.min(completions, plays),
+        bestScore: tBest,
+      };
+    }
+  }
+
+  const sanitizedMatches: LocalMigrationPayload['stats']['recentMatches'] = [];
+  if (Array.isArray(parsedRaw.recentMatches)) {
+    for (const entry of parsedRaw.recentMatches.slice(0, 20)) {
+      if (!isPlainObject(entry)) {
+        return {
+          status: 'corrupt',
+          hasMigratableData: false,
+          reason: 'El historial reciente local contiene entradas corruptas.',
+        };
+      }
+      const score = strictNonNegInt(entry.score, 5_000_000);
+      const correctCount = strictNonNegInt(entry.correctCount, 500);
+      const maxLvl = strictNonNegInt(
+        entry.maxLevelReached ?? entry.correctCount,
+        500
+      );
+      if (score === null || correctCount === null || maxLvl === null) {
+        return {
+          status: 'corrupt',
+          hasMigratableData: false,
+          reason: 'El historial reciente local contiene valores fuera de rango.',
+        };
+      }
+      sanitizedMatches.push({
+        gameMode: entry.gameMode === 'infinite' ? 'infinite' : 'classic',
+        ...(typeof entry.topicId === 'string' && entry.topicId.trim()
+          ? { topicId: entry.topicId.trim().slice(0, 64) }
+          : {}),
+        topicName:
+          typeof entry.topicName === 'string' && entry.topicName.trim()
+            ? entry.topicName.trim().slice(0, 80)
+            : 'Anime',
+        score,
+        correctCount,
+        maxLevelReached: maxLvl,
+        rank:
+          typeof entry.rank === 'string' ? entry.rank.trim().slice(0, 40) : '',
+        completedTower: Boolean(entry.completedTower),
+        playedAt:
+          typeof entry.playedAt === 'string' &&
+          Number.isFinite(Date.parse(entry.playedAt))
+            ? new Date(Date.parse(entry.playedAt)).toISOString()
+            : new Date().toISOString(),
+      });
+    }
+  }
+
+  const fingerprintSeed = computeStableSeed(
+    JSON.stringify({
+      sourceVersion,
+      gamesPlayed,
+      gamesCompleted,
+      bestScore,
+      totalScoreAccumulated,
+      totalQuestionsAnswered,
+      totalQuestionsCorrect,
+      infiniteGamesPlayed,
+      infiniteBestFloor,
+    })
+  );
+
+  const payload: LocalMigrationPayload = {
+    sourceVersion,
+    fingerprintSeed,
+    stats: {
+      gamesPlayed,
+      gamesCompleted,
+      bestScore,
+      totalScoreAccumulated,
+      totalQuestionsAnswered,
+      totalQuestionsCorrect,
+      bestStreak,
+      maxLevelRecord,
+      infiniteGamesPlayed,
+      infiniteBestFloor,
+      infiniteBestScore,
+      infiniteTotalFloorsCleared,
+      topicStats: sanitizedTopics,
+      recentMatches: sanitizedMatches,
+    },
+  };
+
+  const marker = getLocalMigrationMarker(storage);
+  if (
+    marker &&
+    marker.fingerprintSeed === fingerprintSeed &&
+    (!playerId || marker.playerId === playerId)
+  ) {
+    return {
+      status: 'already_migrated',
+      hasMigratableData: false,
+      marker,
+      payload,
+      reason: 'Este progreso local ya fue sincronizado anteriormente con tu cuenta.',
+    };
+  }
+
+  return {
+    status: 'ready',
+    hasMigratableData: true,
+    marker,
+    payload,
+  };
+}
+

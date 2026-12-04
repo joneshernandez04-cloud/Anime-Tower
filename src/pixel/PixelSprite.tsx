@@ -1,4 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import {
+  isDocumentHidden,
+  subscribePageVisibility,
+} from '../hooks/pageVisibility';
 import { SPRITE_COLOR_MAP } from './palette';
 
 export type PixelMatrix = readonly string[];
@@ -65,7 +69,7 @@ function isMultiFrame(
   return frames.length > 0 && Array.isArray(frames[0]);
 }
 
-export const PixelSprite: React.FC<PixelSpriteProps> = ({
+const PixelSpriteInner: React.FC<PixelSpriteProps> = ({
   frames,
   size = 16,
   height,
@@ -95,11 +99,35 @@ export const PixelSprite: React.FC<PixelSpriteProps> = ({
     }
 
     const intervalMs = Math.max(80, Math.round(1000 / fps));
-    const id = window.setInterval(() => {
-      setFrameIndex((prev) => (prev + 1) % frameList.length);
-    }, intervalMs);
+    let intervalId: number | null = null;
 
-    return () => window.clearInterval(id);
+    const startLoop = () => {
+      if (intervalId !== null || isDocumentHidden()) return;
+      intervalId = window.setInterval(() => {
+        setFrameIndex((prev) => (prev + 1) % frameList.length);
+      }, intervalMs);
+    };
+
+    const stopLoop = () => {
+      if (intervalId === null) return;
+      window.clearInterval(intervalId);
+      intervalId = null;
+    };
+
+    startLoop();
+
+    const unsubscribeVisibility = subscribePageVisibility((hidden) => {
+      if (hidden) {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    });
+
+    return () => {
+      unsubscribeVisibility();
+      stopLoop();
+    };
   }, [frameList, fps]);
 
   const compiled = useMemo(
@@ -131,3 +159,6 @@ export const PixelSprite: React.FC<PixelSpriteProps> = ({
     </svg>
   );
 };
+
+export const PixelSprite = React.memo(PixelSpriteInner);
+PixelSprite.displayName = 'PixelSprite';

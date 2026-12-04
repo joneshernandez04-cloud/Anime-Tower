@@ -6,15 +6,19 @@ import type {
   SurvivalConfig,
   VersusSessionState,
 } from '../game/types';
+import { getAvatarById } from '../game/avatarCatalog';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { AvatarPortrait } from './AvatarSprite';
 
 interface ModeSelectorProps {
   stats: PlayerStats;
   versusSession: VersusSessionState;
   survivalConfig?: SurvivalConfig;
+  activeAvatarId?: string;
   onSelectMode: (mode: GameMode) => void;
+  onOpenAvatars?: () => void;
   onOpenOnlineRoom: (mode?: OnlineRoomMode) => void;
   onBack: () => void;
   onOpenSettings: () => void;
@@ -26,25 +30,28 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
   stats,
   versusSession,
   survivalConfig,
+  activeAvatarId,
   onSelectMode,
+  onOpenAvatars,
   onOpenOnlineRoom,
   onBack,
   onOpenSettings,
   soundEnabled,
   onToggleSound,
 }) => {
+  const activeAvatar = getAvatarById(activeAvatarId);
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
       {/* Retro Game Shell Top HUD Strip */}
-      <div className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={onBack}
-              className="rpg-btn rpg-btn-slate h-11 px-3.5 font-pixel-body text-sm sm:text-base font-bold"
+              className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
               <PixelIcon name="arrowLeft" size={18} />
               Menú
@@ -55,6 +62,21 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5">
+            {onOpenAvatars && (
+              <button
+                type="button"
+                data-testid="mode-avatars-btn"
+                onClick={onOpenAvatars}
+                className="rpg-btn rpg-btn-cyan min-h-[44px] px-3 py-1.5 font-pixel-body text-xs sm:text-sm font-bold whitespace-nowrap"
+              >
+                <AvatarPortrait
+                  avatarId={activeAvatar.id}
+                  size={22}
+                  alt=""
+                />
+                <span>Avatares</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleSound}
@@ -73,10 +95,10 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Mode Selection Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-8 sm:px-8 sm:py-12">
+      <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-8 sm:px-8 sm:py-12">
         <div className="max-w-2xl">
           <p className="font-pixel-hud text-xl tracking-[0.16em] text-[#77D8D5] px-text-shadow uppercase">
             SELECCIÓN DE MODALIDAD
@@ -353,7 +375,7 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
                 type="button"
                 data-testid="mode-online-versus-btn"
                 onClick={() => onOpenOnlineRoom('versus')}
-                className="rpg-btn rpg-btn-red h-12 px-4 font-pixel-title text-xs tracking-wider"
+                className="rpg-btn rpg-btn-red min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
                 <PixelIcon name="swords" size={16} />
                 SALA VERSUS
@@ -363,7 +385,7 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
                 type="button"
                 data-testid="mode-online-survival-btn"
                 onClick={() => onOpenOnlineRoom('survival')}
-                className="rpg-btn rpg-btn-emerald h-12 px-4 font-pixel-title text-xs tracking-wider"
+                className="rpg-btn rpg-btn-emerald min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
                 <PixelIcon name="heart" size={16} />
                 SALA SUPERVIVENCIA

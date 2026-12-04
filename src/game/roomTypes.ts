@@ -128,6 +128,9 @@ export interface OnlineRoomPreview {
   maxPlayers?: number;
   hostName?: string;
   canJoin?: boolean;
+  interrupted?: boolean;
+  status?: 'lobby' | 'active' | 'finished' | 'expired' | 'interrupted_by_restart';
+  notice?: string;
 }
 
 export type ClientRoomMessage =

@@ -52,10 +52,15 @@ export class ChiptuneAudioEngine {
   private targetVolume = 0.25;
   private isMuted = false;
   private isPaused = false;
+  private backgroundSuspended = false;
   private duckRestoreTimer: ReturnType<typeof setTimeout> | null = null;
 
   public isContextRunning(): boolean {
     return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
+  public isBackgroundSuspended(): boolean {
+    return this.backgroundSuspended;
   }
 
   public ensureContext(): AudioContext | null {
@@ -108,6 +113,7 @@ export class ChiptuneAudioEngine {
   }
 
   public async resumeIfSuspended(): Promise<boolean> {
+    this.backgroundSuspended = false;
     const ctx = this.ensureContext();
     if (!ctx) return false;
     if (ctx.state === 'running') return true;
@@ -117,6 +123,10 @@ export class ChiptuneAudioEngine {
     } catch {
       return false;
     }
+  }
+
+  public clearBackgroundSuspension(): void {
+    this.backgroundSuspended = false;
   }
 
   public setVolume(volume: number, muted: boolean): void {
@@ -229,11 +239,63 @@ export class ChiptuneAudioEngine {
     };
 
     this.activeSession = session;
-    this.pumpScheduler(session);
-    session.schedulerTimer = setInterval(() => {
+    if (!this.backgroundSuspended) {
       this.pumpScheduler(session);
-    }, SCHEDULER_INTERVAL_MS);
+      session.schedulerTimer = setInterval(() => {
+        this.pumpScheduler(session);
+      }, SCHEDULER_INTERVAL_MS);
+    }
 
+    return true;
+  }
+
+  /**
+   * Suspends AudioContext and stops the 35ms lookahead timer when the tab is
+   * hidden, preserving the active track position without restarting it later.
+   */
+  public async suspendForBackground(): Promise<void> {
+    this.backgroundSuspended = true;
+    if (this.activeSession?.schedulerTimer) {
+      clearInterval(this.activeSession.schedulerTimer);
+      this.activeSession.schedulerTimer = null;
+    }
+    if (this.ctx && this.ctx.state === 'running') {
+      try {
+        await this.ctx.suspend();
+      } catch {
+        // Ignore browser suspend errors on closing/uninitialized contexts
+      }
+    }
+  }
+
+  /**
+   * Resumes a background-suspended session cleanly from its preserved step
+   * without restarting the song or overriding an explicit user mute.
+   */
+  public async resumeFromBackground(): Promise<boolean> {
+    this.backgroundSuspended = false;
+    const session = this.activeSession;
+    if (!this.ctx || !session || session.stopped || this.isMuted) {
+      return false;
+    }
+    if (this.ctx.state === 'suspended') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        return false;
+      }
+    }
+    if ((this.ctx.state as AudioContextState) !== 'running' || session.stopped) {
+      return false;
+    }
+
+    session.nextStepTime = this.ctx.currentTime + 0.04;
+    if (!session.schedulerTimer) {
+      this.pumpScheduler(session);
+      session.schedulerTimer = setInterval(() => {
+        this.pumpScheduler(session);
+      }, SCHEDULER_INTERVAL_MS);
+    }
     return true;
   }
 
@@ -246,6 +308,7 @@ export class ChiptuneAudioEngine {
   }
 
   public dispose(): void {
+    this.backgroundSuspended = false;
     if (this.duckRestoreTimer) {
       clearTimeout(this.duckRestoreTimer);
       this.duckRestoreTimer = null;

@@ -1,6 +1,7 @@
 import React from 'react';
 import { sanitizeTeamName } from '../game/storage';
 import type { VersusSessionState, VersusStartPreference } from '../game/types';
+import { useTwoStepConfirm } from '../hooks/useTwoStepConfirm';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
@@ -42,6 +43,11 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
 }) => {
   const redDisplay = sanitizeTeamName(session.redName, 'Equipo Rojo');
   const blueDisplay = sanitizeTeamName(session.blueName, 'Equipo Azul');
+  const {
+    isConfirming: isConfirmingReset,
+    handlePress: handleResetPress,
+    cancel: cancelResetConfirm,
+  } = useTwoStepConfirm(3500);
 
   const handleNameChange = (team: 'red' | 'blue', value: string) => {
     const trimmedMax = value.slice(0, 18);
@@ -74,17 +80,17 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
   };
 
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
       {/* Top Retro HUD Strip */}
-      <div className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={onBack}
-              className="rpg-btn rpg-btn-slate h-11 px-3.5 font-pixel-body text-sm sm:text-base font-bold"
+              className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
               <PixelIcon name="arrowLeft" size={18} />
               Modos
@@ -113,10 +119,10 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Main Versus Setup Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-4 py-7 sm:px-8 sm:py-10">
+      <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-4 py-7 sm:px-8 sm:py-10">
         <div>
           <p className="inline-flex items-center gap-2 font-pixel-hud text-xl tracking-[0.16em] text-[#F2ACA6] px-text-shadow uppercase">
             <PixelIcon name="swords" size={18} />
@@ -175,16 +181,31 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
               </span>
             </div>
 
-            <button
-              type="button"
-              data-testid="versus-reset-scoreboard-btn"
-              disabled={session.matchesPlayed === 0}
-              onClick={onResetScoreboard}
-              className="rpg-btn rpg-btn-slate h-10 px-3.5 font-pixel-body text-sm font-bold disabled:opacity-45 disabled:cursor-not-allowed self-start sm:self-auto"
-            >
-              <PixelIcon name="trash" size={14} />
-              Reiniciar marcador
-            </button>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              {isConfirmingReset && (
+                <button
+                  type="button"
+                  data-testid="versus-reset-scoreboard-cancel-btn"
+                  onClick={cancelResetConfirm}
+                  className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold"
+                >
+                  Cancelar
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="versus-reset-scoreboard-btn"
+                aria-live="polite"
+                disabled={session.matchesPlayed === 0}
+                onClick={() => handleResetPress(onResetScoreboard)}
+                className={`rpg-btn min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold disabled:opacity-45 disabled:cursor-not-allowed ${
+                  isConfirmingReset ? 'rpg-btn-red' : 'rpg-btn-slate'
+                }`}
+              >
+                <PixelIcon name="trash" size={14} />
+                {isConfirmingReset ? '¿Confirmar reinicio?' : 'Reiniciar marcador'}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -306,7 +327,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                       aria-checked={selected}
                       data-testid={`versus-start-${opt.value}`}
                       onClick={() => handleStartPref(opt.value)}
-                      className={`rpg-btn h-10 px-3.5 font-pixel-body text-sm font-bold ${
+                      className={`rpg-btn min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold ${
                         selected ? opt.activeClass : 'rpg-btn-slate text-[#C4D0E5]'
                       }`}
                     >
@@ -323,7 +344,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 type="button"
                 data-testid="versus-open-roulette-btn"
                 onClick={onOpenRoulette}
-                className="rpg-btn rpg-btn-gold h-13 px-5 font-pixel-title text-xs sm:text-sm tracking-wider"
+                className="rpg-btn rpg-btn-gold min-h-[52px] px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-wider"
               >
                 <PixelIcon name="roulette" size={20} tone="dark" />
                 GIRAR RULETA
@@ -333,7 +354,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 type="button"
                 data-testid="versus-open-topics-btn"
                 onClick={onOpenManualTopics}
-                className="rpg-btn rpg-btn-primary h-13 px-5 font-pixel-title text-xs sm:text-sm tracking-wider"
+                className="rpg-btn rpg-btn-primary min-h-[52px] px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-wider"
               >
                 <PixelIcon name="grid" size={18} />
                 ELEGIR TEMÁTICA
@@ -350,7 +371,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 type="button"
                 data-testid="versus-create-online-room-btn"
                 onClick={onOpenOnlineVersus}
-                className="rpg-btn rpg-btn-red h-11 shrink-0 px-4 font-pixel-title text-xs tracking-wider"
+                className="rpg-btn rpg-btn-red min-h-[44px] shrink-0 px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
                 <PixelIcon name="swords" size={16} />
                 CREAR SALA ONLINE

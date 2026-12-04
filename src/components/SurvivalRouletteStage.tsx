@@ -350,6 +350,32 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
     let deltaToTarget = desiredMod - currentMod;
     if (deltaToTarget < 0) deltaToTarget += Math.PI * 2;
 
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (reducedMotion) {
+      const finalRot = startRotation + deltaToTarget;
+      rotationRef.current = finalRot;
+      const canvas = canvasRef.current;
+      if (canvas) {
+        drawSurvivalWheel(
+          canvas,
+          spinWedges,
+          finalRot,
+          winSlot,
+          roundNumber,
+          false
+        );
+      }
+      setPointerTopic(winner);
+      setInTensionPhase(false);
+      setSelectedTopic(winner);
+      setIsSpinning(false);
+      soundEngine.play('rouletteWin');
+      return;
+    }
+
     // Exact 4.0-second visible spin with 5+ rotations and 2.15-power deceleration
     // so the wheel visibly glides through ~4-5 wedges during the final 1.2s tension zone.
     const extraTurns = 5;
@@ -417,6 +443,12 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
       data-testid="survival-roulette-stage"
       className="flex flex-col gap-5"
     >
+      <p role="status" aria-live="polite" className="sr-only">
+        {selectedTopic && !isSpinning
+          ? `Torre sorteada para la ronda ${roundNumber}: ${selectedTopic.name}.`
+          : ''}
+      </p>
+
       {/* Post-Life-Loss Casualty & Escape Reveal Banner */}
       {casualtyNotice && fallenSeat && (
         <section
@@ -505,7 +537,7 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
         >
           <div
             aria-hidden="true"
-            className={`relative z-10 -mb-3 flex flex-col items-center origin-top transition-transform duration-75 ${
+            className={`relative z-10 -mb-3 flex flex-col items-center origin-top transition-transform duration-75 motion-reduce:transition-none ${
               pointerKick
                 ? inTensionPhase
                   ? '-rotate-[22deg] scale-110'
@@ -534,6 +566,7 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
 
           <canvas
             ref={canvasRef}
+            aria-hidden="true"
             width={CANVAS_SIZE * 2}
             height={CANVAS_SIZE * 2}
             className="h-[272px] w-[272px] sm:h-[328px] sm:w-[328px]"
@@ -593,12 +626,12 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
                       ? 'ANIME ESPECÍFICO'
                       : 'CATEGORÍA'}
                   </p>
-                  <h2
+                  <h1
                     data-testid="survival-selected-topic-name"
                     className="mt-1 font-pixel-title text-lg sm:text-xl leading-snug text-[#FFFDF7] px-text-shadow"
                   >
                     {selectedTopic.name.toUpperCase()}
-                  </h2>
+                  </h1>
                   <p className="mt-1 font-pixel-body text-sm sm:text-base text-[#D8CCB6]">
                     {selectedTopic.subtitle}
                   </p>
@@ -622,7 +655,7 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
                   type="button"
                   data-testid="survival-enter-tower-btn"
                   onClick={() => onTopicConfirmed(selectedTopic)}
-                  className="rpg-btn rpg-btn-gold h-14 w-full sm:w-auto px-6 font-pixel-title text-xs sm:text-sm tracking-wider"
+                  className="rpg-btn rpg-btn-gold min-h-[56px] w-full sm:w-auto px-6 py-2 font-pixel-title text-xs sm:text-sm tracking-wider"
                 >
                   <PixelIcon name="play" size={18} tone="dark" />
                   ENTRAR A LA TORRE (PISO 1)
@@ -640,7 +673,7 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
                 </span>
               </div>
 
-              <h2 className="mt-2.5 font-pixel-title text-base sm:text-lg leading-relaxed text-[#F2E8D5] px-text-shadow">
+              <h1 className="mt-2.5 font-pixel-title text-base sm:text-lg leading-relaxed text-[#F2E8D5] px-text-shadow">
                 {inTensionPhase
                   ? '¡MOMENTO DECISIVO... CASI SE DETIENE!'
                   : isSpinning
@@ -648,7 +681,7 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
                     : roundNumber === 1
                       ? 'GIRA LA RULETA PARA COMENZAR LA SUPERVIVENCIA'
                       : 'GIRA LA RULETA PARA LA NUEVA TORRE'}
-              </h2>
+              </h1>
 
               <p className="mt-3 font-pixel-body text-sm sm:text-base leading-relaxed text-[#D8CCB6]">
                 {roundNumber === 1
@@ -668,7 +701,7 @@ export const SurvivalRouletteStage: React.FC<SurvivalRouletteStageProps> = ({
                   data-testid="survival-spin-btn"
                   disabled={isSpinning}
                   onClick={handleSpin}
-                  className="rpg-btn rpg-btn-gold h-14 px-6 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-60"
+                  className="rpg-btn rpg-btn-gold min-h-[56px] px-6 py-2 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-60"
                 >
                   <PixelIcon
                     name={isSpinning ? 'hourglass' : 'roulette'}

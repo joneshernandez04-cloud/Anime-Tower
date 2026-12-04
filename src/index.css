@@ -48,6 +48,11 @@
   --px-green-dark: #335049;
   --px-green: #557A70;
   --px-green-lit: #7FB5A4;
+
+  /* Dynamic visualViewport & mobile keyboard CSS custom properties */
+  --vv-height: 100dvh;
+  --vv-offset-top: 0px;
+  --vv-keyboard-inset: 0px;
 }
 
 * {
@@ -65,7 +70,181 @@ body {
   letter-spacing: 0.025em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Full-screen shell resilient to mobile browser dynamic address bars (100vh -> 100svh -> 100dvh) */
+.app-screen-shell {
+  min-height: 100vh;
+  min-height: 100svh;
+  min-height: 100dvh;
+}
+
+.safe-top-bar {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+@media (width >= 40rem) {
+  .safe-top-bar {
+    padding-top: max(0.625rem, env(safe-area-inset-top));
+    padding-left: max(2rem, env(safe-area-inset-left));
+    padding-right: max(2rem, env(safe-area-inset-right));
+  }
+}
+
+.safe-bottom-bar {
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+.keyboard-safe-main {
+  padding-bottom: calc(1.25rem + env(safe-area-inset-bottom) + var(--vv-keyboard-inset, 0px));
+}
+
+.keyboard-scroll-target {
+  scroll-margin-top: 5.5rem;
+  scroll-margin-bottom: calc(1.25rem + var(--vv-keyboard-inset, 0px));
+}
+
+/* Modal overlay that stays scrollable inside visible viewport even when virtual keyboard opens */
+.modal-viewport-overlay {
+  top: var(--vv-offset-top, 0px);
+  height: var(--vv-height, 100dvh);
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom) + var(--vv-keyboard-inset, 0px));
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Version badge respects safe-area insets and steps aside when virtual keyboard is open */
+.app-version-badge {
+  bottom: max(0.5rem, env(safe-area-inset-bottom));
+  right: max(0.625rem, env(safe-area-inset-right));
+}
+
+html[data-keyboard-open="true"] .app-version-badge {
+  display: none;
+}
+
+/* Touch ergonomics & keyboard focus accessibility across all interactive controls */
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--px-gold);
+  outline-offset: 2px;
+}
+
+.rpg-range {
+  min-height: 28px;
+  cursor: pointer;
+}
+
+/* Compact spacing in short mobile landscape viewports (e.g., 667x375, 844x390) */
+@media (max-height: 460px) and (max-width: 1023px) {
+  .landscape-compact-main {
+    padding-top: 0.5rem !important;
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom) + var(--vv-keyboard-inset, 0px)) !important;
+    justify-content: flex-start !important;
+  }
+
+  .landscape-compact-question {
+    margin-top: 0.625rem !important;
+    margin-bottom: 0.625rem !important;
+    min-height: 60px !important;
+    padding-top: 0.625rem !important;
+    padding-bottom: 0.625rem !important;
+  }
+
+  .landscape-compact-intro {
+    padding-top: max(0.5rem, env(safe-area-inset-top)) !important;
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom)) !important;
+  }
+
+  .landscape-compact-intro-finial {
+    display: none !important;
+  }
+
+  .landscape-compact-intro-card {
+    padding: 0.875rem 1.25rem !important;
+  }
+
+  .landscape-compact-intro-grid {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.9fr) !important;
+    align-items: center !important;
+    gap: 1rem !important;
+    text-align: left !important;
+  }
+
+  .landscape-compact-intro-meta {
+    justify-content: flex-start !important;
+  }
+
+  .landscape-compact-intro-medallion {
+    margin-top: 0.5rem !important;
+    justify-content: flex-start !important;
+  }
+
+  .landscape-compact-intro-medallion-box,
+  .landscape-compact-intro-avatar-box {
+    width: 3.5rem !important;
+    height: 3.5rem !important;
+  }
+
+  .landscape-compact-intro-avatar-box > [data-avatar-id] {
+    transform: scale(0.72);
+  }
+
+  .landscape-compact-intro-kicker {
+    margin-top: 0.5rem !important;
+  }
+
+  .landscape-compact-intro-title {
+    font-size: 1.45rem !important;
+    line-height: 1.15 !important;
+  }
+
+  .landscape-compact-intro-subtitle {
+    margin-left: 0 !important;
+    margin-top: 0.35rem !important;
+    font-size: 0.8125rem !important;
+  }
+
+  .landscape-compact-intro-countdown {
+    margin-top: 0 !important;
+  }
+
+  .landscape-compact-intro-clock {
+    width: 4.5rem !important;
+    height: 4.5rem !important;
+    margin-top: 0.35rem !important;
+  }
+
+  .landscape-compact-intro-digit {
+    font-size: 3rem !important;
+  }
+
+  .landscape-compact-intro-bar {
+    margin-top: 0.625rem !important;
+  }
 }
 
 /* Crisp nearest-neighbor pixel rendering for images, sprites & canvases */
@@ -276,8 +455,12 @@ body {
   border: 2px solid var(--px-ink);
   cursor: pointer;
   user-select: none;
-  white-space: nowrap;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
   position: relative;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: none;
 }
 
@@ -300,12 +483,15 @@ body {
     0 4px 0px var(--px-ink);
 }
 
-.rpg-btn-gold:hover:not(:disabled) {
-  background-color: var(--px-gold-lit);
+@media (hover: hover) and (pointer: fine) {
+  .rpg-btn-gold:hover:not(:disabled) {
+    background-color: var(--px-gold-lit);
+  }
 }
 
 .rpg-btn-gold:active:not(:disabled) {
   transform: translateY(3px);
+  background-color: var(--px-gold-lit);
   box-shadow:
     inset 2px 2px 0px var(--px-gold-dark),
     inset -2px -2px 0px var(--px-gold-lit),
@@ -322,16 +508,19 @@ body {
     0 4px 0px var(--px-ink);
 }
 
-.rpg-btn-primary:hover:not(:disabled) {
-  background-color: #6A4B9E;
-  box-shadow:
-    inset 2px 2px 0px var(--px-lavender-lit),
-    inset -2px -2px 0px var(--px-violet-dark),
-    0 4px 0px var(--px-ink);
+@media (hover: hover) and (pointer: fine) {
+  .rpg-btn-primary:hover:not(:disabled) {
+    background-color: #6A4B9E;
+    box-shadow:
+      inset 2px 2px 0px var(--px-lavender-lit),
+      inset -2px -2px 0px var(--px-violet-dark),
+      0 4px 0px var(--px-ink);
+  }
 }
 
 .rpg-btn-primary:active:not(:disabled) {
   transform: translateY(3px);
+  background-color: #6A4B9E;
   box-shadow:
     inset 2px 2px 0px var(--px-violet-dark),
     inset -2px -2px 0px var(--px-lavender),
@@ -347,12 +536,15 @@ body {
     0 4px 0px var(--px-ink);
 }
 
-.rpg-btn-cyan:hover:not(:disabled) {
-  background-color: var(--px-turquoise);
+@media (hover: hover) and (pointer: fine) {
+  .rpg-btn-cyan:hover:not(:disabled) {
+    background-color: var(--px-turquoise);
+  }
 }
 
 .rpg-btn-cyan:active:not(:disabled) {
   transform: translateY(3px);
+  background-color: var(--px-turquoise);
   box-shadow:
     inset 2px 2px 0px var(--px-cyan-dark),
     inset -2px -2px 0px var(--px-turquoise),
@@ -369,17 +561,21 @@ body {
     0 4px 0px var(--px-ink);
 }
 
-.rpg-btn-slate:hover:not(:disabled) {
-  background-color: var(--px-deep-lit);
-  color: var(--px-turquoise);
-  box-shadow:
-    inset 2px 2px 0px var(--px-cyan),
-    inset -2px -2px 0px var(--px-abyss),
-    0 4px 0px var(--px-ink);
+@media (hover: hover) and (pointer: fine) {
+  .rpg-btn-slate:hover:not(:disabled) {
+    background-color: var(--px-deep-lit);
+    color: var(--px-turquoise);
+    box-shadow:
+      inset 2px 2px 0px var(--px-cyan),
+      inset -2px -2px 0px var(--px-abyss),
+      0 4px 0px var(--px-ink);
+  }
 }
 
 .rpg-btn-slate:active:not(:disabled) {
   transform: translateY(3px);
+  background-color: var(--px-deep-lit);
+  color: var(--px-turquoise);
   box-shadow:
     inset 2px 2px 0px var(--px-abyss),
     inset -2px -2px 0px var(--px-slate),
@@ -395,12 +591,15 @@ body {
     0 4px 0px var(--px-ink);
 }
 
-.rpg-btn-danger:hover:not(:disabled) {
-  background-color: var(--px-coral-lit);
+@media (hover: hover) and (pointer: fine) {
+  .rpg-btn-danger:hover:not(:disabled) {
+    background-color: var(--px-coral-lit);
+  }
 }
 
 .rpg-btn-danger:active:not(:disabled) {
   transform: translateY(3px);
+  background-color: var(--px-coral-lit);
   box-shadow:
     inset 2px 2px 0px var(--px-coral-dark),
     inset -2px -2px 0px var(--px-coral-lit),
@@ -417,16 +616,19 @@ body {
     0 4px 0px var(--px-ink);
 }
 
-.rpg-btn-red:hover:not(:disabled) {
-  background-color: #B44946;
-  box-shadow:
-    inset 2px 2px 0px var(--px-coral-lit),
-    inset -2px -2px 0px #5E2223,
-    0 4px 0px var(--px-ink);
+@media (hover: hover) and (pointer: fine) {
+  .rpg-btn-red:hover:not(:disabled) {
+    background-color: #B44946;
+    box-shadow:
+      inset 2px 2px 0px var(--px-coral-lit),
+      inset -2px -2px 0px #5E2223,
+      0 4px 0px var(--px-ink);
+  }
 }
 
 .rpg-btn-red:active:not(:disabled) {
   transform: translateY(3px);
+  background-color: #B44946;
   box-shadow:
     inset 2px 2px 0px #5E2223,
     inset -2px -2px 0px var(--px-coral),
@@ -443,16 +645,19 @@ body {
     0 4px 0px var(--px-ink);
 }
 
-.rpg-btn-emerald:hover:not(:disabled) {
-  background-color: #397E70;
-  box-shadow:
-    inset 2px 2px 0px #9AD1BF,
-    inset -2px -2px 0px #1C3E38,
-    0 4px 0px var(--px-ink);
+@media (hover: hover) and (pointer: fine) {
+  .rpg-btn-emerald:hover:not(:disabled) {
+    background-color: #397E70;
+    box-shadow:
+      inset 2px 2px 0px #9AD1BF,
+      inset -2px -2px 0px #1C3E38,
+      0 4px 0px var(--px-ink);
+  }
 }
 
 .rpg-btn-emerald:active:not(:disabled) {
   transform: translateY(3px);
+  background-color: #397E70;
   box-shadow:
     inset 2px 2px 0px #1C3E38,
     inset -2px -2px 0px var(--px-green-lit),
@@ -482,12 +687,20 @@ body {
 }
 
 .rpg-input:focus {
-  outline: none;
   border-color: var(--px-cyan);
   box-shadow:
     inset 3px 3px 0px var(--px-ink),
     inset -2px -2px 0px var(--px-cyan-dark),
     0 0 0 2px var(--px-ink);
+}
+
+.rpg-input:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.rpg-input:focus-visible {
+  outline: 2px solid var(--px-gold);
+  outline-offset: 2px;
 }
 
 .rpg-input-error {
@@ -636,11 +849,14 @@ body {
 
 @keyframes px-spark-burst {
   0% {
-    transform: translate3d(0, 0, 0) scale(1.2);
-    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(0.9);
+    opacity: 0;
   }
-  65% {
+  15% {
     opacity: 0.95;
+  }
+  70% {
+    opacity: 0.85;
   }
   100% {
     transform: translate3d(var(--sx, 16px), var(--sy, -20px), 0) scale(0.35);
@@ -649,7 +865,45 @@ body {
 }
 
 .animate-px-spark {
-  animation: px-spark-burst 540ms steps(6, end) forwards;
+  opacity: 0;
+  animation: px-spark-burst 480ms steps(6, end) both;
+}
+
+@keyframes px-feet-vfx-burst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.9;
+  }
+  72% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate3d(var(--vx, 12px), var(--vy, -10px), 0) scale(0.4);
+    opacity: 0;
+  }
+}
+
+.animate-px-feet-vfx {
+  opacity: 0;
+  animation: px-feet-vfx-burst 420ms steps(5, end) both;
+}
+
+@keyframes px-torch-flicker {
+  0%, 100% {
+    opacity: 1;
+    transform: translateY(0px);
+  }
+  50% {
+    opacity: 0.82;
+    transform: translateY(-1px);
+  }
+}
+
+.animate-px-torch {
+  animation: px-torch-flicker 520ms steps(2, end) infinite;
 }
 
 @keyframes px-spine-surge {
@@ -860,6 +1114,8 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-spin,
   .animate-shake,
   .animate-px-urgent,
   .animate-px-float,
@@ -871,6 +1127,8 @@ body {
   .animate-px-climber-stumble,
   .animate-px-climber-victory,
   .animate-px-spark,
+  .animate-px-feet-vfx,
+  .animate-px-torch,
   .animate-px-spine-surge,
   .animate-px-floor-stamp,
   .animate-px-tower-tension,

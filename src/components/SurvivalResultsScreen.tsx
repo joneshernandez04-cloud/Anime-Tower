@@ -4,9 +4,13 @@ import type { SurvivalMatchSummary } from '../game/types';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
+import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 
 interface SurvivalResultsScreenProps {
   summary: SurvivalMatchSummary;
+  soundEnabled?: boolean;
+  onToggleSound?: () => void;
+  onOpenSettings?: () => void;
   onPlayAgain: () => void;
   onEditSetup: () => void;
   onBackToMenu: () => void;
@@ -16,6 +20,9 @@ const RANK_LABELS = ['1.º LUGAR', '2.º LUGAR', '3.º LUGAR', '4.º LUGAR'];
 
 export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
   summary,
+  soundEnabled = true,
+  onToggleSound,
+  onOpenSettings,
   onPlayAgain,
   onEditSetup,
   onBackToMenu,
@@ -23,10 +30,39 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
   const winnerSeat = SURVIVAL_SEAT_META[summary.winner.slot];
 
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
-      <PixelSceneBackdrop variant="title" dimLevel="medium" />
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+      <PixelSceneBackdrop variant="arena" dimLevel="medium" />
 
-      <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-8 sm:px-8 sm:py-10">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
+          <AnimeTowerEmblem compact />
+
+          <div className="flex items-center gap-2.5">
+            {onToggleSound && (
+              <button
+                type="button"
+                onClick={onToggleSound}
+                aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
+                className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+              >
+                <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
+              </button>
+            )}
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label="Abrir configuración"
+                className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+              >
+                <PixelIcon name="gear" size={18} />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-6 sm:px-8 sm:py-8">
         {/* Winner Hero Banner */}
         <section
           data-testid="survival-winner-hero"
@@ -49,7 +85,10 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
                   {summary.winner.name.toUpperCase()}
                 </h1>
                 <div className="mt-2.5 flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-1">
+                  <div
+                    className="flex items-center gap-1"
+                    aria-label={`${summary.winner.lives} de ${summary.winner.maxLives} vidas restantes`}
+                  >
                     {Array.from({ length: summary.winner.maxLives }, (_, h) => (
                       <PixelIcon
                         key={h}
@@ -78,6 +117,38 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
                 {summary.winner.score} PTS
               </p>
             </div>
+          </div>
+
+          {/* Primary Action Buttons positioned above the fold inside Hero */}
+          <div className="mt-6 flex flex-wrap items-center gap-3 border-t-2 border-[#394D70]/60 pt-5">
+            <button
+              type="button"
+              data-testid="survival-play-again-btn"
+              onClick={onPlayAgain}
+              className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-wider"
+            >
+              <PixelIcon name="restart" size={18} tone="dark" />
+              JUGAR DE NUEVO
+            </button>
+
+            <button
+              type="button"
+              data-testid="survival-edit-setup-btn"
+              onClick={onEditSetup}
+              className="rpg-btn rpg-btn-emerald min-h-[48px] px-4 py-2 font-pixel-body text-base font-bold"
+            >
+              <PixelIcon name="heart" size={16} />
+              Cambiar jugadores y vidas
+            </button>
+
+            <button
+              type="button"
+              onClick={onBackToMenu}
+              className="rpg-btn rpg-btn-slate min-h-[48px] px-4 py-2 font-pixel-body text-base font-bold"
+            >
+              <PixelIcon name="home" size={16} />
+              Menú principal
+            </button>
           </div>
         </section>
 
@@ -141,7 +212,14 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
 
                   <div className="flex flex-wrap items-center gap-4 sm:justify-end">
                     {/* Remaining Lives or Eliminated */}
-                    <div className="flex items-center gap-1">
+                    <div
+                      className="flex items-center gap-1"
+                      aria-label={
+                        player.eliminated
+                          ? 'Eliminado'
+                          : `${player.lives} de ${player.maxLives} vidas restantes`
+                      }
+                    >
                       {player.eliminated ? (
                         <span className="rpg-inset px-2.5 py-1 font-pixel-hud text-base leading-none text-[#F2ACA6]">
                           ELIMINADO
@@ -165,7 +243,9 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
                       <span className="text-[#F0C66A]">{player.score} PTS</span>
                       {player.fastestSeconds !== null && (
                         <span className="text-[#7FB5A4]">
-                          ⚡{player.fastestSeconds}s
+                          <span aria-hidden="true">⚡</span>
+                          <span className="sr-only">Respuesta más rápida: </span>
+                          {player.fastestSeconds}s
                         </span>
                       )}
                     </div>
@@ -257,38 +337,6 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
             })}
           </div>
         </section>
-
-        {/* Action Buttons */}
-        <div className="mt-7 flex flex-wrap items-center justify-center gap-3.5">
-          <button
-            type="button"
-            data-testid="survival-play-again-btn"
-            onClick={onPlayAgain}
-            className="rpg-btn rpg-btn-gold h-13 px-6 font-pixel-title text-xs sm:text-sm tracking-wider"
-          >
-            <PixelIcon name="restart" size={18} tone="dark" />
-            JUGAR DE NUEVO
-          </button>
-
-          <button
-            type="button"
-            data-testid="survival-edit-setup-btn"
-            onClick={onEditSetup}
-            className="rpg-btn rpg-btn-emerald h-13 px-5 font-pixel-body text-base font-bold"
-          >
-            <PixelIcon name="heart" size={16} />
-            Cambiar jugadores y vidas
-          </button>
-
-          <button
-            type="button"
-            onClick={onBackToMenu}
-            className="rpg-btn rpg-btn-slate h-13 px-5 font-pixel-body text-base font-bold"
-          >
-            <PixelIcon name="arrowLeft" size={16} />
-            Menú principal
-          </button>
-        </div>
       </main>
     </div>
   );

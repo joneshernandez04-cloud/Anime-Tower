@@ -82,17 +82,17 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
   };
 
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
       {/* Top Retro HUD Strip */}
-      <div className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={onBack}
-              className="rpg-btn rpg-btn-slate h-11 px-3.5 font-pixel-body text-sm sm:text-base font-bold"
+              className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
               <PixelIcon name="arrowLeft" size={18} />
               Modos
@@ -121,10 +121,10 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Main Setup Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-7 sm:px-8 sm:py-10">
+      <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-7 sm:px-8 sm:py-10">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="inline-flex items-center gap-2 font-pixel-hud text-xl tracking-[0.14em] text-[#7FB5A4] px-text-shadow uppercase">
@@ -166,7 +166,7 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
                         aria-checked={active}
                         data-testid={`survival-count-${count}`}
                         onClick={() => handlePlayerCountChange(count)}
-                        className={`rpg-btn h-11 font-pixel-hud text-2xl leading-none ${
+                        className={`rpg-btn min-h-[44px] py-2 font-pixel-hud text-2xl leading-none ${
                           active
                             ? 'rpg-btn-emerald'
                             : 'rpg-btn-slate text-[#C4D0E5]'
@@ -210,7 +210,7 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
                         aria-checked={active}
                         data-testid={`survival-lives-${lives}`}
                         onClick={() => handleLivesChange(lives)}
-                        className={`rpg-btn h-11 font-pixel-hud text-2xl leading-none ${
+                        className={`rpg-btn min-h-[44px] py-2 font-pixel-hud text-2xl leading-none ${
                           active
                             ? 'rpg-btn-gold'
                             : 'rpg-btn-slate text-[#C4D0E5]'
@@ -260,7 +260,7 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
                         aria-checked={active}
                         data-testid={`survival-filter-${opt.id}`}
                         onClick={() => handleFilterChange(opt.id)}
-                        className={`rpg-btn h-10 px-2 font-pixel-body text-xs sm:text-sm font-bold ${
+                        className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold ${
                           active
                             ? 'rpg-btn-primary'
                             : 'rpg-btn-slate text-[#C4D0E5]'
@@ -285,7 +285,10 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
                 >
                   {(
                     [
-                      { id: 'ordered', label: 'Secuencial (J1 → J4)' },
+                      {
+                        id: 'ordered',
+                        label: `Secuencial (J1 → J${config.playerCount})`,
+                      },
                       { id: 'random', label: 'Orden aleatorio' },
                     ] as const
                   ).map((opt) => {
@@ -298,7 +301,7 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
                         aria-checked={active}
                         data-testid={`survival-order-${opt.id}`}
                         onClick={() => handleOrderChange(opt.id)}
-                        className={`rpg-btn h-10 px-3 font-pixel-body text-sm font-bold ${
+                        className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold ${
                           active
                             ? 'rpg-btn-primary'
                             : 'rpg-btn-slate text-[#C4D0E5]'
@@ -391,7 +394,7 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
                 type="button"
                 data-testid="survival-create-online-room-btn"
                 onClick={onOpenOnlineSurvival}
-                className="rpg-btn rpg-btn-primary h-14 w-full px-5 font-pixel-title text-xs sm:w-auto tracking-wider"
+                className="rpg-btn rpg-btn-primary min-h-[56px] w-full px-5 py-2 font-pixel-title text-xs sm:w-auto tracking-wider"
               >
                 <PixelIcon name="spark" size={18} />
                 CREAR SALA ONLINE
@@ -402,7 +405,7 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
               type="button"
               data-testid="survival-start-btn"
               onClick={onStartMatch}
-              className="rpg-btn rpg-btn-gold h-14 w-full px-6 font-pixel-title text-xs sm:w-auto sm:text-sm tracking-wider"
+              className="rpg-btn rpg-btn-gold min-h-[56px] w-full px-6 py-2 font-pixel-title text-xs sm:w-auto sm:text-sm tracking-wider"
             >
               <PixelIcon name="roulette" size={20} tone="dark" />
               INICIAR Y GIRAR RULETA

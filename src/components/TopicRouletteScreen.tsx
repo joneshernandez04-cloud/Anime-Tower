@@ -229,6 +229,11 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
   const isInfinite = mode === 'infinite';
   const centerBadge = isVersus ? 'VS' : isInfinite ? '∞' : '7F';
   const [poolFilter, setPoolFilter] = useState<RoulettePoolFilter>('all');
+  const filterTabRefs = useRef<Record<RoulettePoolFilter, HTMLButtonElement | null>>({
+    all: null,
+    franchise: null,
+    category: null,
+  });
   const pool = useMemo(() => getPoolByFilter(poolFilter), [poolFilter]);
 
   const [wedges, setWedges] = useState<TopicDefinition[]>(() =>
@@ -362,6 +367,32 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
     let deltaToTarget = desiredMod - currentMod;
     if (deltaToTarget < 0) deltaToTarget += Math.PI * 2;
 
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (reducedMotion) {
+      const finalRot = startRotation + deltaToTarget;
+      rotationRef.current = finalRot;
+      const canvas = canvasRef.current;
+      if (canvas) {
+        drawWheelCanvas(
+          canvas,
+          spinWedges,
+          finalRot,
+          winSlot,
+          false,
+          centerBadge
+        );
+      }
+      setPointerTopic(winner);
+      setInTensionPhase(false);
+      setSelectedTopic(winner);
+      setIsSpinning(false);
+      soundEngine.play('rouletteWin');
+      return;
+    }
+
     // Exact 4.0-second visible spin with 5+ rotations and a smooth 2.15-power
     // deceleration curve so the wheel keeps visibly crossing wedges all the way
     // through the final 1.2s tension crawl (~4-5 wedges left at 2.8s).
@@ -442,19 +473,45 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
     };
   }, [autoSpinOnMount, handleSpin]);
 
+  const filterOptions: readonly RoulettePoolFilter[] = [
+    'all',
+    'franchise',
+    'category',
+  ];
+
+  const handleFilterKeyDown = (
+    e: React.KeyboardEvent,
+    current: RoulettePoolFilter
+  ) => {
+    if (isSpinning) return;
+    const idx = filterOptions.indexOf(current);
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % filterOptions.length;
+    else if (e.key === 'ArrowLeft')
+      nextIdx = (idx - 1 + filterOptions.length) % filterOptions.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = filterOptions.length - 1;
+    else return;
+
+    e.preventDefault();
+    const nextFilter = filterOptions[nextIdx];
+    setPoolFilter(nextFilter);
+    filterTabRefs.current[nextFilter]?.focus();
+  };
+
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
       {/* Top Retro HUD Strip */}
-      <div className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button
               type="button"
               disabled={isSpinning}
               onClick={onBack}
-              className="rpg-btn rpg-btn-slate h-11 px-3.5 font-pixel-body text-sm sm:text-base font-bold disabled:opacity-50"
+              className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold disabled:opacity-50"
             >
               <PixelIcon name="arrowLeft" size={18} />
               {isVersus ? 'Equipos' : 'Temáticas'}
@@ -469,7 +526,7 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
               type="button"
               disabled={isSpinning}
               onClick={onOpenManualTopics}
-              className="rpg-btn rpg-btn-slate h-11 px-3.5 font-pixel-body text-sm font-bold hidden sm:inline-flex disabled:opacity-50"
+              className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold hidden sm:inline-flex disabled:opacity-50"
             >
               <PixelIcon name="grid" size={16} />
               Elegir manual
@@ -492,10 +549,16 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Main Roulette Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-7 sm:px-8 sm:py-9">
+      <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-7 sm:px-8 sm:py-9">
+        <p role="status" aria-live="polite" className="sr-only">
+          {selectedTopic && !isSpinning
+            ? `Temática sorteada: ${selectedTopic.name}.`
+            : ''}
+        </p>
+
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p
@@ -532,13 +595,20 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    filterTabRefs.current[tab.id] = el;
+                  }}
                   type="button"
                   role="tab"
+                  id={`roulette-filter-tab-${tab.id}`}
                   aria-selected={active}
+                  aria-controls="roulette-stage-panel"
+                  tabIndex={active ? 0 : -1}
                   disabled={isSpinning}
                   data-testid={`roulette-filter-${tab.id}`}
                   onClick={() => setPoolFilter(tab.id)}
-                  className={`rpg-btn h-10 px-3.5 font-pixel-body text-sm font-bold disabled:opacity-50 ${
+                  onKeyDown={(e) => handleFilterKeyDown(e, tab.id)}
+                  className={`rpg-btn min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold disabled:opacity-50 ${
                     active ? 'rpg-btn-primary' : 'rpg-btn-slate text-[#AEBAD0]'
                   }`}
                 >
@@ -550,7 +620,12 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
         </div>
 
         {/* Wheel + Result Reveal Split */}
-        <div className="mt-7 grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,420px)_1fr]">
+        <div
+          id="roulette-stage-panel"
+          role="tabpanel"
+          aria-labelledby={`roulette-filter-tab-${poolFilter}`}
+          className="mt-7 grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,420px)_1fr]"
+        >
           {/* Pixelated Canvas Roulette Wheel */}
           <section
             aria-label="Ruleta de temáticas"
@@ -559,7 +634,7 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
             {/* Fixed 12 o'clock Gold Pixel Pointer with mechanical clapper kick */}
             <div
               aria-hidden="true"
-              className={`relative z-10 -mb-3 flex flex-col items-center origin-top transition-transform duration-75 ${
+              className={`relative z-10 -mb-3 flex flex-col items-center origin-top transition-transform duration-75 motion-reduce:transition-none ${
                 pointerKick
                   ? inTensionPhase
                     ? '-rotate-[22deg] scale-110'
@@ -588,6 +663,7 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
 
             <canvas
               ref={canvasRef}
+              aria-hidden="true"
               width={CANVAS_SIZE * 2}
               height={CANVAS_SIZE * 2}
               className="h-[290px] w-[290px] sm:h-[340px] sm:w-[340px]"
@@ -669,7 +745,7 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
                     type="button"
                     data-testid="roulette-start-duel-btn"
                     onClick={() => onStartDuel(selectedTopic)}
-                    className="rpg-btn rpg-btn-gold h-13 px-6 font-pixel-title text-xs sm:text-sm tracking-wider"
+                    className="rpg-btn rpg-btn-gold min-h-[52px] px-6 py-2 font-pixel-title text-xs sm:text-sm tracking-wider"
                   >
                     <PixelIcon
                       name={isVersus ? 'swords' : isInfinite ? 'infinity' : 'play'}
@@ -687,7 +763,7 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
                     type="button"
                     data-testid="roulette-respin-btn"
                     onClick={handleSpin}
-                    className="rpg-btn rpg-btn-slate h-13 px-5 font-pixel-body text-base font-bold"
+                    className="rpg-btn rpg-btn-slate min-h-[52px] px-5 py-2 font-pixel-body text-base font-bold"
                   >
                     <PixelIcon name="restart" size={16} />
                     Volver a girar
@@ -728,7 +804,7 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
                     data-testid="roulette-spin-btn"
                     disabled={isSpinning}
                     onClick={handleSpin}
-                    className="rpg-btn rpg-btn-gold h-13 px-6 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-60"
+                    className="rpg-btn rpg-btn-gold min-h-[52px] px-6 py-2 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-60"
                   >
                     <PixelIcon
                       name={isSpinning ? 'hourglass' : 'roulette'}
@@ -747,7 +823,7 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
                     type="button"
                     disabled={isSpinning}
                     onClick={onOpenManualTopics}
-                    className="rpg-btn rpg-btn-slate h-13 px-5 font-pixel-body text-base font-bold disabled:opacity-50"
+                    className="rpg-btn rpg-btn-slate min-h-[52px] px-5 py-2 font-pixel-body text-base font-bold disabled:opacity-50"
                   >
                     <PixelIcon name="grid" size={16} />
                     Elegir manualmente

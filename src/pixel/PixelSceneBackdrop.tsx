@@ -1,12 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  isDocumentHidden,
+  subscribePageVisibility,
+} from '../hooks/pageVisibility';
 import { PIXEL_PALETTE } from './palette';
 
 export type PixelSceneVariant = 'title' | 'select' | 'arena';
 
-const SCENE_BACKDROPS: Record<PixelSceneVariant, string> = {
-  title: '/src/assets/images/pixel_bg_title_1795609658394.jpg',
-  select: '/src/assets/images/pixel_bg_select_1795609660718.jpg',
-  arena: '/src/assets/images/pixel_bg_arena_1795609659778.jpg',
+export interface SceneBackdropAsset {
+  webp: string;
+  fallback: string;
+  width: number;
+  height: number;
+}
+
+export const SCENE_BACKDROPS: Record<PixelSceneVariant, SceneBackdropAsset> = {
+  title: {
+    webp: '/src/assets/images/pixel_bg_title_1795609658394.webp',
+    fallback: '/src/assets/images/pixel_bg_title_1795609658394.jpg',
+    width: 1376,
+    height: 768,
+  },
+  select: {
+    webp: '/src/assets/images/pixel_bg_select_1795609660718.webp',
+    fallback: '/src/assets/images/pixel_bg_select_1795609660718.jpg',
+    width: 1376,
+    height: 768,
+  },
+  arena: {
+    webp: '/src/assets/images/pixel_bg_arena_1795609659778.webp',
+    fallback: '/src/assets/images/pixel_bg_arena_1795609659778.jpg',
+    width: 1376,
+    height: 768,
+  },
 };
 
 interface PixelSceneBackdropProps {
@@ -101,7 +127,7 @@ function createSceneParticles(variant: PixelSceneVariant) {
   return { stars, clouds, fireflies };
 }
 
-export const PixelSceneBackdrop: React.FC<PixelSceneBackdropProps> = ({
+const PixelSceneBackdropInner: React.FC<PixelSceneBackdropProps> = ({
   variant,
   dimLevel = variant === 'arena' ? 'deep' : variant === 'select' ? 'medium' : 'light',
 }) => {
@@ -174,13 +200,38 @@ export const PixelSceneBackdrop: React.FC<PixelSceneBackdropProps> = ({
       return;
     }
 
-    // Discrete retro 4 FPS animation tick (low CPU, authentic 16-bit feel)
-    const id = window.setInterval(() => {
-      tick += 1;
-      drawFrame();
-    }, 260);
+    // Discrete retro 4 FPS animation tick (low CPU, pauses cleanly while tab is hidden)
+    let intervalId: number | null = null;
 
-    return () => window.clearInterval(id);
+    const startLoop = () => {
+      if (intervalId !== null || isDocumentHidden()) return;
+      intervalId = window.setInterval(() => {
+        tick += 1;
+        drawFrame();
+      }, 260);
+    };
+
+    const stopLoop = () => {
+      if (intervalId === null) return;
+      window.clearInterval(intervalId);
+      intervalId = null;
+    };
+
+    startLoop();
+
+    const unsubscribeVisibility = subscribePageVisibility((hidden) => {
+      if (hidden) {
+        stopLoop();
+      } else {
+        drawFrame();
+        startLoop();
+      }
+    });
+
+    return () => {
+      unsubscribeVisibility();
+      stopLoop();
+    };
   }, [variant]);
 
   const scrimOpacity =
@@ -196,13 +247,21 @@ export const PixelSceneBackdrop: React.FC<PixelSceneBackdropProps> = ({
       className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#101426]"
     >
       {!imgFailed ? (
-        <img
-          src={SCENE_BACKDROPS[variant]}
-          alt=""
-          referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
-          className="pixel-art h-full w-full object-cover object-center select-none"
-        />
+        <picture className="block h-full w-full">
+          <source srcSet={SCENE_BACKDROPS[variant].webp} type="image/webp" />
+          <img
+            src={SCENE_BACKDROPS[variant].fallback}
+            alt=""
+            width={SCENE_BACKDROPS[variant].width}
+            height={SCENE_BACKDROPS[variant].height}
+            referrerPolicy="no-referrer"
+            loading={variant === 'title' ? 'eager' : 'lazy'}
+            decoding="async"
+            fetchPriority={variant === 'title' ? 'high' : 'auto'}
+            onError={() => setImgFailed(true)}
+            className="pixel-art h-full w-full object-cover object-center select-none"
+          />
+        </picture>
       ) : (
         <div className="h-full w-full bg-[#101426]" />
       )}
@@ -220,3 +279,6 @@ export const PixelSceneBackdrop: React.FC<PixelSceneBackdropProps> = ({
     </div>
   );
 };
+
+export const PixelSceneBackdrop = React.memo(PixelSceneBackdropInner);
+PixelSceneBackdrop.displayName = 'PixelSceneBackdrop';

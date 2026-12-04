@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { PixelSprite, type PixelMatrix } from './PixelSprite';
 
 export type PixelIconName =
@@ -769,7 +769,7 @@ interface PixelIconProps {
   paletteOverrides?: Record<string, string>;
 }
 
-export const PixelIcon: React.FC<PixelIconProps> = ({
+const PixelIconInner: React.FC<PixelIconProps> = ({
   name,
   size = 16,
   className = '',
@@ -777,10 +777,11 @@ export const PixelIcon: React.FC<PixelIconProps> = ({
   tone = 'default',
   paletteOverrides,
 }) => {
-  const mergedOverrides =
-    tone === 'dark'
-      ? { ...DARK_INK_ICON_OVERRIDES, ...(paletteOverrides ?? {}) }
-      : paletteOverrides;
+  const mergedOverrides = useMemo(() => {
+    if (tone !== 'dark') return paletteOverrides;
+    if (!paletteOverrides) return DARK_INK_ICON_OVERRIDES;
+    return { ...DARK_INK_ICON_OVERRIDES, ...paletteOverrides };
+  }, [tone, paletteOverrides]);
 
   return (
     <PixelSprite
@@ -792,3 +793,6 @@ export const PixelIcon: React.FC<PixelIconProps> = ({
     />
   );
 };
+
+export const PixelIcon = React.memo(PixelIconInner);
+PixelIcon.displayName = 'PixelIcon';

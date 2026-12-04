@@ -46,11 +46,24 @@ import {
   generateInfiniteNextQuestionsWithAI,
   validateAnswerWithAI,
 } from './geminiService.ts';
+import type { ServerVerifiedMatchInput } from './db/matchRepository.ts';
+import type { UpsertRoomSnapshotInput } from './db/roomSnapshotRepository.ts';
+import { logServerWarn, safeSecretEquals } from './security/safeLogger.ts';
 
 export interface RoomSocketLike {
   readyState: number;
   send(data: string): void;
   close?(code?: number, reason?: string): void;
+}
+
+export interface RoomPersistenceHooks {
+  onSnapshot?: (snapshot: UpsertRoomSnapshotInput) => void | Promise<void>;
+  onRoomClosed?: (
+    roomCode: string,
+    status: 'expired' | 'finished',
+    reason?: string
+  ) => void | Promise<void>;
+  onMatchFinished?: (input: ServerVerifiedMatchInput) => void | Promise<void>;
 }
 
 const WS_OPEN_STATE = 1;
@@ -64,11 +77,17 @@ const FLOOR_TRANSITION_MS = 820;
 
 interface InternalPlayer extends OnlineRoomPlayer {
   token: string;
+  accountPlayerId: string | null;
+  correctAnswers: number;
+  wrongAttempts: number;
+  currentStreak: number;
+  bestStreak: number;
   socket: RoomSocketLike | null;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface InternalRoom {
+  roomId: string;
   code: string;
   mode: OnlineRoomMode;
   phase: OnlineRoomPhase;
@@ -79,6 +98,7 @@ interface InternalRoom {
   initialLives: number;
   roundNumber: number;
   seriesMatchesPlayed: number;
+  matchStartedAt: number | null;
   players: InternalPlayer[];
   activePlayerId: string | null;
   activeFloorNumber: number;
@@ -133,13 +153,7 @@ export function sanitizePlayerName(raw: unknown, fallback: string): string {
 }
 
 function safeTokenEquals(expected: string, provided: string): boolean {
-  if (typeof provided !== 'string' || provided.length !== expected.length) {
-    return false;
-  }
-  const a = Buffer.from(expected, 'utf8');
-  const b = Buffer.from(provided, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return safeSecretEquals(expected, provided);
 }
 
 function getMaxPlayersForMode(mode: OnlineRoomMode): number {
@@ -176,14 +190,20 @@ export class RoomManager {
   private readonly options: {
     useAi?: boolean;
     introDurationMs?: number;
+    lobbyDisconnectGraceMs?: number;
     validateAnswer?: typeof validateAnswerWithAI;
+    generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
+    persistenceHooks?: RoomPersistenceHooks;
   };
 
   constructor(
     options: {
       useAi?: boolean;
       introDurationMs?: number;
+      lobbyDisconnectGraceMs?: number;
       validateAnswer?: typeof validateAnswerWithAI;
+      generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
+      persistenceHooks?: RoomPersistenceHooks;
     } = {}
   ) {
     this.options = options;
@@ -200,6 +220,14 @@ export class RoomManager {
     }
     this.rooms.clear();
     this.socketMembership.clear();
+  }
+
+  public getActiveRoomCount(): number {
+    return this.rooms.size;
+  }
+
+  public isSocketInRoom(socket: RoomSocketLike): boolean {
+    return this.socketMembership.has(socket);
   }
 
   public getRoomPreview(rawCode: string): OnlineRoomPreview {
@@ -233,6 +261,7 @@ export class RoomManager {
       selectedTopicId?: string;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
+      accountPlayerId?: string | null;
     },
     socket: RoomSocketLike
   ): { code: string; playerId: string; playerToken: string; state: OnlineRoomState } | null {
@@ -290,11 +319,17 @@ export class RoomManager {
       towersSurvived: 0,
       wins: 0,
       token: hostToken,
+      accountPlayerId: params.accountPlayerId ?? null,
+      correctAnswers: 0,
+      wrongAttempts: 0,
+      currentStreak: 0,
+      bestStreak: 0,
       socket,
       disconnectTimer: null,
     };
 
     const room: InternalRoom = {
+      roomId: crypto.randomUUID(),
       code,
       mode,
       phase: 'lobby',
@@ -305,6 +340,7 @@ export class RoomManager {
       initialLives,
       roundNumber: 0,
       seriesMatchesPlayed: 0,
+      matchStartedAt: null,
       players: [hostPlayer],
       activePlayerId: null,
       activeFloorNumber: 1,
@@ -347,11 +383,12 @@ export class RoomManager {
       playerToken: hostToken,
       state: publicState,
     });
+    this.emitSnapshot(room);
     return { code, playerId: hostId, playerToken: hostToken, state: publicState };
   }
 
   public joinRoom(
-    params: { code: string; playerName: string },
+    params: { code: string; playerName: string; accountPlayerId?: string | null },
     socket: RoomSocketLike
   ): { code: string; playerId: string; playerToken: string; state: OnlineRoomState } | null {
     this.detachSocketIfNeeded(socket);
@@ -423,6 +460,11 @@ export class RoomManager {
       towersSurvived: 0,
       wins: 0,
       token: playerToken,
+      accountPlayerId: params.accountPlayerId ?? null,
+      correctAnswers: 0,
+      wrongAttempts: 0,
+      currentStreak: 0,
+      bestStreak: 0,
       socket,
       disconnectTimer: null,
     };
@@ -441,6 +483,7 @@ export class RoomManager {
       state: publicState,
     });
     this.broadcastState(room, playerId);
+    this.emitSnapshot(room);
     return { code: room.code, playerId, playerToken, state: publicState };
   }
 
@@ -469,12 +512,28 @@ export class RoomManager {
       return false;
     }
 
+    // If this socket is currently attached to another room/player, detach cleanly first
+    const existingMembership = this.socketMembership.get(socket);
+    if (
+      existingMembership &&
+      (existingMembership.code !== room.code ||
+        existingMembership.playerId !== player.id)
+    ) {
+      this.detachSocketIfNeeded(socket);
+    }
+
     if (player.disconnectTimer) {
       clearTimeout(player.disconnectTimer);
       player.disconnectTimer = null;
     }
     if (player.socket && player.socket !== socket) {
-      this.socketMembership.delete(player.socket);
+      const staleSocket = player.socket;
+      this.socketMembership.delete(staleSocket);
+      try {
+        staleSocket.close?.(4001, 'Session resumed elsewhere');
+      } catch {
+        // ignore close failure on already-dead socket
+      }
     }
 
     player.socket = socket;
@@ -567,6 +626,7 @@ export class RoomManager {
 
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
+    this.emitSnapshot(room);
     return true;
   }
 
@@ -606,6 +666,7 @@ export class RoomManager {
     this.rebalanceSlotsAndTeams(room);
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
+    this.emitSnapshot(room);
     return true;
   }
 
@@ -677,6 +738,7 @@ export class RoomManager {
     room.activePlayerId = null;
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
+    this.emitSnapshot(room);
     return true;
   }
 
@@ -793,6 +855,8 @@ export class RoomManager {
     }
 
     if (!verdict.isValid) {
+      player.wrongAttempts += 1;
+      player.currentStreak = 0;
       this.pushFeedback(room, {
         type: 'invalid',
         message: verdict.reason || 'Respuesta incorrecta. ¡Sigue intentando!',
@@ -831,6 +895,9 @@ export class RoomManager {
     });
 
     player.floorsCleared += 1;
+    player.correctAnswers += 1;
+    player.currentStreak += 1;
+    player.bestStreak = Math.max(player.bestStreak, player.currentStreak);
     player.score += scoreBreakdown.totalPoints;
     player.fastestSeconds =
       player.fastestSeconds === null
@@ -938,12 +1005,16 @@ export class RoomManager {
 
     // Give a brief reconnection grace window before removing from lobby
     if (room.phase === 'lobby') {
+      if (player.disconnectTimer) {
+        clearTimeout(player.disconnectTimer);
+      }
+      const graceMs = this.options.lobbyDisconnectGraceMs ?? 15_000;
       player.disconnectTimer = setTimeout(() => {
         player.disconnectTimer = null;
         if (!player.connected && room.phase === 'lobby') {
           this.removePlayerFromRoom(room, player.id, false);
         }
-      }, 15_000);
+      }, graceMs);
     }
   }
 
@@ -958,6 +1029,7 @@ export class RoomManager {
     room.ascendingLevel = null;
     room.isValidating = false;
     room.isTransitioning = false;
+    room.matchStartedAt = Date.now();
 
     for (const p of room.players) {
       p.lives = room.initialLives;
@@ -968,6 +1040,10 @@ export class RoomManager {
       p.score = 0;
       p.fastestSeconds = null;
       p.towersSurvived = 0;
+      p.correctAnswers = 0;
+      p.wrongAttempts = 0;
+      p.currentStreak = 0;
+      p.bestStreak = 0;
     }
 
     // Alternate starter on rematches
@@ -1074,6 +1150,7 @@ export class RoomManager {
       });
       this.startTurnTimer(room);
       this.broadcastState(room);
+      this.emitSnapshot(room);
     };
 
     if (introDurationMs === 0) {
@@ -1088,6 +1165,7 @@ export class RoomManager {
     room.feedback = null;
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
+    this.emitSnapshot(room);
 
     room.phaseTimer = setTimeout(() => {
       room.phaseTimer = null;
@@ -1149,7 +1227,10 @@ export class RoomManager {
 
     try {
       if (this.options.useAi !== false && targetStart > LOCAL_BANK_MAX_FLOOR) {
-        const res = await generateInfiniteNextQuestionsWithAI({
+        const generator =
+          this.options.generateInfiniteNext ??
+          generateInfiniteNextQuestionsWithAI;
+        const res = await generator({
           topicId,
           startLevel: targetStart,
           count: 2,
@@ -1245,6 +1326,7 @@ export class RoomManager {
 
     this.startTurnTimer(room);
     this.broadcastState(room);
+    this.emitSnapshot(room);
 
     // Pre-fetch Floor 8+ ahead silently ONLY once Floor 6 is sealed and players reach Floor 7+
     if (nextFloor >= 7 && room.questionQueue.length - nextFloor <= 1) {
@@ -1342,6 +1424,8 @@ export class RoomManager {
         towerHistory: [],
       };
       this.broadcastState(room);
+      this.emitMatchFinished(room, [winner, fallenPlayer], winner.id, reason);
+      this.emitSnapshot(room);
       return;
     }
 
@@ -1419,6 +1503,17 @@ export class RoomManager {
         actorSlot: fallenPlayer.slot,
       });
       this.broadcastState(room);
+      const rankedInternal = [...room.players].sort((a, b) => {
+        if (!a.eliminated && b.eliminated) return -1;
+        if (a.eliminated && !b.eliminated) return 1;
+        const ordA = a.eliminatedAtOrder ?? Number.MAX_SAFE_INTEGER;
+        const ordB = b.eliminatedAtOrder ?? Number.MAX_SAFE_INTEGER;
+        if (ordA !== ordB) return ordB - ordA;
+        if (a.score !== b.score) return b.score - a.score;
+        return b.floorsCleared - a.floorsCleared;
+      });
+      this.emitMatchFinished(room, rankedInternal, winner.id, reason);
+      this.emitSnapshot(room);
       return;
     }
 
@@ -1476,6 +1571,11 @@ export class RoomManager {
     if (room.players.length === 0) {
       this.clearRoomTimers(room);
       this.rooms.delete(room.code);
+      this.emitRoomClosed(
+        room.code,
+        room.phase === 'finished' ? 'finished' : 'expired',
+        'Todos los jugadores salieron de la sala.'
+      );
       return;
     }
 
@@ -1487,6 +1587,7 @@ export class RoomManager {
       room.hostPlayerId = nextHost.id;
     }
 
+    let finishedByLeave: { winner: InternalPlayer; ordered: InternalPlayer[] } | null = null;
     if (room.phase === 'lobby') {
       this.rebalanceSlotsAndTeams(room);
     } else if (
@@ -1521,6 +1622,7 @@ export class RoomManager {
           totalTowersPlayed: Math.max(1, room.towerHistory.length),
           towerHistory: [...room.towerHistory],
         };
+        finishedByLeave = { winner, ordered: [winner, removed] };
       } else if (room.activePlayerId === playerId) {
         const nextLiving = room.players.find((p) => !p.eliminated);
         room.activePlayerId = nextLiving?.id ?? null;
@@ -1532,6 +1634,15 @@ export class RoomManager {
 
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
+    if (finishedByLeave) {
+      this.emitMatchFinished(
+        room,
+        finishedByLeave.ordered,
+        finishedByLeave.winner.id,
+        'disconnect'
+      );
+    }
+    this.emitSnapshot(room);
   }
 
   private rebalanceSlotsAndTeams(room: InternalRoom): void {
@@ -1567,7 +1678,11 @@ export class RoomManager {
       return null;
     }
     const player = room.players.find((p) => p.id === playerId);
-    if (!player || !safeTokenEquals(player.token, playerToken)) {
+    if (
+      !player ||
+      !safeTokenEquals(player.token, playerToken) ||
+      player.socket !== socket
+    ) {
       this.send(socket, {
         type: 'room:error',
         code: 'UNAUTHORIZED',
@@ -1601,14 +1716,19 @@ export class RoomManager {
   }
 
   private generateUniqueCode(): string {
-    for (let attempt = 0; attempt < 25; attempt += 1) {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
       let code = '';
       for (let i = 0; i < ROOM_CODE_LENGTH; i += 1) {
         code += ROOM_CODE_ALPHABET[crypto.randomInt(ROOM_CODE_ALPHABET.length)];
       }
       if (!this.rooms.has(code)) return code;
     }
-    return crypto.randomBytes(3).toString('hex').toUpperCase();
+    // Always stay strictly within ROOM_CODE_ALPHABET so isValidRoomCode passes
+    let fallback = '';
+    for (let i = 0; i < ROOM_CODE_LENGTH; i += 1) {
+      fallback += ROOM_CODE_ALPHABET[crypto.randomInt(ROOM_CODE_ALPHABET.length)];
+    }
+    return fallback;
   }
 
   private clearRoomTimers(room: InternalRoom): void {
@@ -1620,6 +1740,12 @@ export class RoomManager {
       clearTimeout(room.phaseTimer);
       room.phaseTimer = null;
     }
+    for (const player of room.players) {
+      if (player.disconnectTimer) {
+        clearTimeout(player.disconnectTimer);
+        player.disconnectTimer = null;
+      }
+    }
   }
 
   private cleanupIdleRooms(): void {
@@ -1630,7 +1756,138 @@ export class RoomManager {
       if ((!anyConnected && idleMs > 5 * 60 * 1000) || idleMs > IDLE_ROOM_TTL_MS) {
         this.clearRoomTimers(room);
         this.rooms.delete(code);
+        this.emitRoomClosed(code, 'expired', 'La sala expiró por inactividad.');
       }
+    }
+  }
+
+  private emitSnapshot(room: InternalRoom): void {
+    const hook = this.options.persistenceHooks?.onSnapshot;
+    if (!hook) return;
+    const host = room.players.find((p) => p.id === room.hostPlayerId);
+    const status =
+      room.phase === 'lobby'
+        ? 'lobby'
+        : room.phase === 'finished'
+          ? 'finished'
+          : 'active';
+
+    const snapshot: UpsertRoomSnapshotInput = {
+      roomCode: room.code,
+      roomId: room.roomId,
+      mode: room.mode,
+      status,
+      phase: room.phase,
+      hostLabel: host?.name ?? 'Anfitrión',
+      hostPlayerId: host?.accountPlayerId ?? null,
+      currentTopicId: room.currentTopicId,
+      currentTopicName: room.currentTopicName,
+      roundNumber: room.roundNumber,
+      seriesMatchesPlayed: room.seriesMatchesPlayed,
+      playerCount: room.players.length,
+      stateSummary: {
+        activeFloorNumber: room.activeFloorNumber,
+        topicMode: room.topicMode,
+        initialLives: room.initialLives,
+        players: room.players.map((p) => ({
+          slot: p.slot,
+          name: p.name,
+          score: p.score,
+          floorsCleared: p.floorsCleared,
+          wins: p.wins,
+          eliminated: p.eliminated,
+          authenticated: Boolean(p.accountPlayerId),
+        })),
+      },
+      expiresAt: new Date(Date.now() + IDLE_ROOM_TTL_MS).toISOString(),
+      interruptedReason: null,
+    };
+
+    try {
+      void Promise.resolve(hook(snapshot)).catch((error) => {
+        logServerWarn('Room snapshot persistence failed', error);
+      });
+    } catch (error) {
+      logServerWarn('Room snapshot persistence failed', error);
+    }
+  }
+
+  private emitRoomClosed(
+    roomCode: string,
+    status: 'expired' | 'finished',
+    reason?: string
+  ): void {
+    const hook = this.options.persistenceHooks?.onRoomClosed;
+    if (!hook) return;
+    try {
+      void Promise.resolve(hook(roomCode, status, reason)).catch((error) => {
+        logServerWarn('Room close persistence failed', error);
+      });
+    } catch (error) {
+      logServerWarn('Room close persistence failed', error);
+    }
+  }
+
+  private emitMatchFinished(
+    room: InternalRoom,
+    orderedPlayers: InternalPlayer[],
+    winnerId: string,
+    finishReason: 'timeout' | 'forfeit' | 'disconnect'
+  ): void {
+    const hook = this.options.persistenceHooks?.onMatchFinished;
+    if (!hook) return;
+
+    const finishedMs = Date.now();
+    const startedMs = room.matchStartedAt ?? finishedMs;
+    const topicId = room.currentTopicId ?? room.selectedTopicId ?? 'naruto';
+    const topicName =
+      room.currentTopicName ?? getTopicById(topicId)?.name ?? 'Anime';
+    const totalFloorsCleared = room.players.reduce(
+      (sum, p) => sum + p.floorsCleared,
+      0
+    );
+
+    const payload: ServerVerifiedMatchInput = {
+      idempotencyKey: `online:${room.roomId}:m${room.seriesMatchesPlayed}`,
+      mode: room.mode,
+      topicId,
+      topicName,
+      roomCode: room.code,
+      totalFloorsCleared,
+      durationMs: Math.max(0, finishedMs - startedMs),
+      startedAt: new Date(startedMs).toISOString(),
+      finishedAt: new Date(finishedMs).toISOString(),
+      metadata: {
+        finishReason,
+        decisiveFloor: room.activeFloorNumber,
+        roundNumber: room.roundNumber,
+        seriesMatchesPlayed: room.seriesMatchesPlayed,
+      },
+      participants: orderedPlayers.map((p, idx) => ({
+        playerId: p.accountPlayerId,
+        seatIndex: p.slot,
+        displayLabel: p.name,
+        score: p.score,
+        correctAnswers: p.correctAnswers,
+        totalAnswers: Math.max(
+          p.correctAnswers,
+          p.correctAnswers + p.wrongAttempts + (p.id === winnerId ? 0 : 1)
+        ),
+        maxStreak: p.bestStreak,
+        floorReached: p.floorsCleared,
+        placement: idx + 1,
+        won: p.id === winnerId,
+        completedTower: false,
+        rankLabel: p.id === winnerId ? 'Campeón Online' : `Puesto #${idx + 1}`,
+      })),
+    };
+
+    try {
+      void Promise.resolve(hook(payload)).catch((error) => {
+        logServerWarn('Verified online match persistence failed', error);
+      });
+    } catch (error) {
+      logServerWarn('Verified online match persistence failed', error);
     }
   }
 

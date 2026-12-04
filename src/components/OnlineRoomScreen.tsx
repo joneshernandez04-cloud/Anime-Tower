@@ -7,21 +7,28 @@ import type {
 import {
   getDifficultyForLevel,
   getInfiniteTierLabel,
-  QUESTION_TIME_LIMIT_SECONDS,
 } from '../game/scoring';
 import { soundEngine } from '../game/sound';
 import { SURVIVAL_SEAT_META } from '../game/survivalEngine';
 import type { RoulettePoolFilter, SurvivalSeatSlot } from '../game/types';
+import { useIsDesktopLg } from '../hooks/useIsDesktopLg';
+import {
+  focusAnswerInputIfDesktop,
+  useMobileKeyboardViewport,
+} from '../hooks/useMobileKeyboardViewport';
+import { useShakeAnimation } from '../hooks/useShakeAnimation';
+import { useTwoStepConfirm } from '../hooks/useTwoStepConfirm';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
-import { probeBackendHealth } from '../services/api';
+import { probeBackendHealth } from '../services/networkHealth';
 import {
   fetchRoomPreview,
   OnlineRoomClient,
   type RoomPreviewResult,
   type RoomSessionCredentials,
 } from '../services/roomClient';
+import { OnlineCountdownDisplay } from './CountdownDisplay';
 import { TopicIntroCover } from './TopicIntroCover';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 
@@ -33,12 +40,9 @@ interface OnlineRoomScreenProps {
   onOpenSettings: () => void;
   onExit: () => void;
   onActiveTopicChange?: (topicId: string | null) => void;
+  onBodyStateChange?: (state: 'title' | 'playing' | 'gameover') => void;
 }
 
-const TIMER_SEGMENTS = Array.from(
-  { length: QUESTION_TIME_LIMIT_SECONDS },
-  (_, i) => i + 1
-);
 
 function buildInviteLink(code: string): string {
   if (typeof window === 'undefined') return `/?room=${code}`;
@@ -97,6 +101,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   onOpenSettings,
   onExit,
   onActiveTopicChange,
+  onBodyStateChange,
 }) => {
   const normalizedInitialCode = initialRoomCode
     .toUpperCase()
@@ -120,16 +125,34 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   const [copiedTarget, setCopiedTarget] = useState<'link' | 'code' | null>(null);
 
   const [answerInput, setAnswerInput] = useState('');
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [isTimerUrgent, setIsTimerUrgent] = useState(false);
   const [shakeKey, setShakeKey] = useState(0);
+  const isFormShaking = useShakeAnimation(shakeKey);
+  const isDesktopLg = useIsDesktopLg();
+  const {
+    isConfirming: isConfirmingForfeit,
+    handlePress: handleForfeitPress,
+    cancel: cancelForfeitConfirm,
+  } = useTwoStepConfirm(3000);
   const [rouletteDisplayIdx, setRouletteDisplayIdx] = useState(0);
 
   const clientRef = useRef<OnlineRoomClient | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const { ensureFormVisible } = useMobileKeyboardViewport(formRef);
+  const refocusAfterValidationRef = useRef<'none' | 'focus' | 'select'>('none');
   const lastFeedbackIdRef = useRef<number>(0);
   const lastPhaseRef = useRef<string>('');
-  const lastTickSecRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS);
   const lastActiveFloorRef = useRef<number>(0);
+  const copiedTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimeoutRef.current !== null) {
+        window.clearTimeout(copiedTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Silent background warm-up ping so Render Free Tier begins waking up immediately
   useEffect(() => {
@@ -150,6 +173,31 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       onActiveTopicChange?.(null);
     };
   }, [onActiveTopicChange]);
+
+  // Reset scroll to top on online room phase transitions (UX-01)
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [roomState?.phase]);
+
+  // Mirror online room phase to document.body.dataset.state via App (UX-11)
+  useEffect(() => {
+    const phase = roomState?.phase;
+    if (phase === 'playing' || phase === 'roulette' || phase === 'intro') {
+      onBodyStateChange?.('playing');
+    } else if (phase === 'finished') {
+      onBodyStateChange?.('gameover');
+    } else {
+      onBodyStateChange?.('title');
+    }
+  }, [roomState?.phase, onBodyStateChange]);
+
+  useEffect(() => {
+    return () => {
+      onBodyStateChange?.('title');
+    };
+  }, [onBodyStateChange]);
 
   // Initialize WebSocket client once per screen mount
   useEffect(() => {
@@ -240,16 +288,6 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     };
   }, [joinCodeInput, roomState]);
 
-  // Smooth 100ms ticker for synchronized 30s countdown and roulette reveal
-  useEffect(() => {
-    if (!roomState || (roomState.phase !== 'playing' && roomState.phase !== 'roulette')) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [roomState?.phase]);
 
   // Synchronized roulette reel animation during phase === 'roulette'
   useEffect(() => {
@@ -258,6 +296,16 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     }
     const candidates = roomState.roulette.candidateTopicIds;
     if (candidates.length === 0) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReducedMotion) {
+      setRouletteDisplayIdx(candidates.length - 1);
+      soundEngine.play('rouletteWin');
+      return;
+    }
 
     let step = 0;
     let timerId: number | null = null;
@@ -300,11 +348,20 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       const t = roomState.feedback.type;
       if (t === 'accepted') {
         soundEngine.play('correct');
+        refocusAfterValidationRef.current = 'none';
         setAnswerInput('');
       } else if (t === 'invalid' || t === 'duplicate') {
         soundEngine.play(t === 'duplicate' ? 'duplicate' : 'incorrect');
+        if (credentials && roomState.activePlayerId === credentials.playerId) {
+          refocusAfterValidationRef.current = 'select';
+        }
         setShakeKey((k) => k + 1);
+      } else if (t === 'error') {
+        if (credentials && roomState.activePlayerId === credentials.playerId) {
+          refocusAfterValidationRef.current = 'focus';
+        }
       } else if (t === 'timeout' || t === 'forfeit' || t === 'life-lost') {
+        refocusAfterValidationRef.current = 'none';
         soundEngine.play('timeout');
       }
     }
@@ -315,13 +372,12 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     }
     lastPhaseRef.current = roomState.phase;
 
-    // Reset countdown tick tracker & focus input when floor or turn changes
+    // Reset floor tracker & focus input when floor or phase changes
     if (roomState.phase !== 'playing') {
       lastActiveFloorRef.current = 0;
-      lastTickSecRef.current = QUESTION_TIME_LIMIT_SECONDS;
+      setIsTimerUrgent(false);
     } else if (roomState.activeFloorNumber !== lastActiveFloorRef.current) {
       lastActiveFloorRef.current = roomState.activeFloorNumber;
-      lastTickSecRef.current = QUESTION_TIME_LIMIT_SECONDS;
       if (roomState.activeFloorNumber > 1) {
         soundEngine.play('levelUp');
       }
@@ -349,43 +405,48 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       roomState.activePlayerId === credentials.playerId
   );
 
-  // Auto-focus answer input whenever it becomes my turn
+  // Auto-focus answer input whenever it becomes my turn (desktop fine-pointer only),
+  // or restore focus after a rejected submission once disabled clears in DOM
   useEffect(() => {
     if (isMyTurn && roomState && !roomState.isValidating && !roomState.ascendingLevel) {
+      const pendingRefocus = refocusAfterValidationRef.current;
+      if (pendingRefocus !== 'none') {
+        refocusAfterValidationRef.current = 'none';
+        const id = window.setTimeout(() => {
+          if (pendingRefocus === 'select') {
+            inputRef.current?.select();
+          }
+          inputRef.current?.focus();
+        }, 20);
+        return () => window.clearTimeout(id);
+      }
       const id = window.setTimeout(() => {
-        inputRef.current?.focus();
+        focusAnswerInputIfDesktop(inputRef.current);
       }, 60);
       return () => window.clearTimeout(id);
     }
-  }, [isMyTurn, roomState?.activeFloorNumber, roomState?.isValidating, roomState?.ascendingLevel]);
+    if (!isMyTurn) {
+      refocusAfterValidationRef.current = 'none';
+    }
+  }, [
+    isMyTurn,
+    roomState?.activeFloorNumber,
+    roomState?.isValidating,
+    roomState?.ascendingLevel,
+    roomState?.feedback?.id,
+  ]);
 
-  // Compute live server-synchronized countdown seconds (frozen cleanly while AI validates)
-  const secondsDisplay = useMemo(() => {
-    if (!roomState || roomState.phase !== 'playing') {
-      return QUESTION_TIME_LIMIT_SECONDS;
-    }
-    if (
-      roomState.isValidating &&
-      typeof roomState.pausedRemainingMs === 'number'
-    ) {
-      return Math.min(
-        QUESTION_TIME_LIMIT_SECONDS,
-        Math.max(1, Math.ceil(roomState.pausedRemainingMs / 1000))
-      );
-    }
-    if (!roomState.turnEndsAt) {
-      if (typeof roomState.pausedRemainingMs === 'number') {
-        return Math.min(
-          QUESTION_TIME_LIMIT_SECONDS,
-          Math.max(1, Math.ceil(roomState.pausedRemainingMs / 1000))
-        );
-      }
-      return QUESTION_TIME_LIMIT_SECONDS;
-    }
-    const serverNowEstimate = nowMs + clockOffsetMs;
-    const msLeft = Math.max(0, roomState.turnEndsAt - serverNowEstimate);
-    return Math.min(QUESTION_TIME_LIMIT_SECONDS, Math.ceil(msLeft / 1000));
-  }, [roomState, nowMs, clockOffsetMs]);
+  // Reset pending two-step forfeit confirmation whenever turn/floor/validation state changes
+  useEffect(() => {
+    cancelForfeitConfirm();
+  }, [
+    isMyTurn,
+    roomState?.phase,
+    roomState?.activeFloorNumber,
+    roomState?.isValidating,
+    roomState?.ascendingLevel,
+    cancelForfeitConfirm,
+  ]);
 
   const isUrgent = Boolean(
     roomState &&
@@ -393,18 +454,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       roomState.turnEndsAt !== null &&
       !roomState.isValidating &&
       roomState.ascendingLevel === null &&
-      secondsDisplay <= 7 &&
-      secondsDisplay > 0
+      isTimerUrgent
   );
 
-  // Countdown tension SFX in final 7 seconds
-  useEffect(() => {
-    if (!isUrgent) return;
-    if (secondsDisplay < lastTickSecRef.current && secondsDisplay > 0) {
-      lastTickSecRef.current = secondsDisplay;
-      soundEngine.playCountdownTension(secondsDisplay);
-    }
-  }, [isUrgent, secondsDisplay]);
+  const displayedUsedAnswers = useMemo(
+    () => (roomState ? [...roomState.usedAnswers].reverse() : []),
+    [roomState?.usedAnswers]
+  );
 
   const handleCreateRoom = (e: React.FormEvent) => {
     e.preventDefault();
@@ -435,25 +491,34 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     setIsServerWaking(false);
   };
 
+  const scheduleCopyReset = useCallback((target: 'link' | 'code') => {
+    setCopiedTarget(target);
+    if (copiedTimeoutRef.current !== null) {
+      window.clearTimeout(copiedTimeoutRef.current);
+    }
+    copiedTimeoutRef.current = window.setTimeout(() => {
+      copiedTimeoutRef.current = null;
+      setCopiedTarget(null);
+    }, 2200);
+  }, []);
+
   const handleCopyInviteLink = useCallback(async () => {
     if (!roomState) return;
     const ok = await copyTextSafely(buildInviteLink(roomState.code));
     if (ok) {
       soundEngine.play('select');
-      setCopiedTarget('link');
-      window.setTimeout(() => setCopiedTarget(null), 2200);
+      scheduleCopyReset('link');
     }
-  }, [roomState]);
+  }, [roomState, scheduleCopyReset]);
 
   const handleCopyCode = useCallback(async () => {
     if (!roomState) return;
     const ok = await copyTextSafely(roomState.code);
     if (ok) {
       soundEngine.play('select');
-      setCopiedTarget('code');
-      window.setTimeout(() => setCopiedTarget(null), 2200);
+      scheduleCopyReset('code');
     }
-  }, [roomState]);
+  }, [roomState, scheduleCopyReset]);
 
   const handleSubmitAnswer = (e: React.FormEvent) => {
     e.preventDefault();
@@ -494,6 +559,57 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   const activeSeatMeta =
     SURVIVAL_SEAT_META[(activePlayer?.slot ?? 0) as SurvivalSeatSlot];
 
+  const activeTextAccent =
+    roomState?.mode === 'versus'
+      ? activePlayer?.team === 'red'
+        ? 'text-[#F2ACA6]'
+        : 'text-[#77D8D5]'
+      : activeSeatMeta.textAccentClass;
+
+  const onlineHeaderIconName =
+    roomState?.mode === 'versus'
+      ? activePlayer?.team === 'red'
+        ? 'flame'
+        : 'shield'
+      : activeSeatMeta.iconName;
+
+  const onlineCountdownHeaderLeft = useMemo(() => {
+    if (!roomState) return null;
+    return (
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <PixelIcon name={onlineHeaderIconName} size={18} />
+          <span
+            className={`font-pixel-title text-xs sm:text-sm px-text-shadow truncate ${
+              isMyTurn ? 'text-[#F0C66A]' : activeTextAccent
+            }`}
+          >
+            {isMyTurn
+              ? '¡ES TU TURNO!'
+              : `TURNO DE ${(activePlayer?.name ?? '...').toUpperCase()}`}
+          </span>
+        </div>
+        <p className="mt-1 font-pixel-hud text-lg leading-none text-[#D8CCB6] uppercase">
+          PISO {roomState.activeFloorNumber} ·{' '}
+          {roomState.currentQuestion?.difficulty ??
+            getDifficultyForLevel(roomState.activeFloorNumber)}{' '}
+          ·{' '}
+          {getInfiniteTierLabel(
+            roomState.currentQuestion?.trapTier ?? 'bait'
+          ).toUpperCase()}
+        </p>
+      </div>
+    );
+  }, [
+    roomState?.activeFloorNumber,
+    roomState?.currentQuestion?.difficulty,
+    roomState?.currentQuestion?.trapTier,
+    onlineHeaderIconName,
+    isMyTurn,
+    activeTextAccent,
+    activePlayer?.name,
+  ]);
+
   /* ==========================================================================
      VIEW 1: CREATE OR JOIN ONLINE ROOM HUB
      ========================================================================== */
@@ -501,16 +617,16 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     const hasInviteCode = normalizedInitialCode.length === 6;
 
     return (
-      <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+      <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
         <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
         {/* Top Bar */}
-        <header className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+        <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
             <button
               type="button"
               onClick={handleLeaveAndExit}
-              className="rpg-btn rpg-btn-slate h-11 px-4 font-pixel-body text-sm sm:text-base font-bold"
+              className="rpg-btn rpg-btn-slate min-h-[44px] px-4 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
               <PixelIcon name="arrowLeft" size={16} />
               VOLVER
@@ -537,7 +653,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           </div>
         </header>
 
-        <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-4 py-7 sm:px-8 sm:py-10">
+        <main className="keyboard-safe-main relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col justify-start lg:justify-center px-4 py-5 sm:px-8 sm:py-10">
           <div className="max-w-2xl">
             <p className="inline-flex items-center gap-2 font-pixel-hud text-xl tracking-[0.16em] text-[#77D8D5] px-text-shadow uppercase">
               <PixelIcon name="swords" size={18} />
@@ -568,7 +684,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <button
                 type="button"
                 onClick={handleCancelConnecting}
-                className="rpg-btn rpg-btn-slate h-11 shrink-0 px-4 font-pixel-body text-sm font-bold"
+                className="rpg-btn rpg-btn-slate min-h-[44px] shrink-0 px-4 py-2 font-pixel-body text-sm font-bold"
               >
                 CANCELAR
               </button>
@@ -701,7 +817,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     type="submit"
                     data-testid="online-join-submit-btn"
                     disabled={isConnecting || joinCodeInput.length !== 6}
-                    className="rpg-btn rpg-btn-gold h-13 w-full font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-55"
+                    className="rpg-btn rpg-btn-gold min-h-[52px] w-full px-3 py-2.5 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-55"
                   >
                     <PixelIcon name="play" size={18} tone="dark" />
                     {isConnecting ? 'CONECTANDO...' : 'UNIRSE A LA SALA'}
@@ -733,15 +849,16 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     <span className="block font-pixel-hud text-lg tracking-wider text-[#D8CCB6] uppercase">
                       MODALIDAD DE LA SALA
                     </span>
-                    <div className="mt-1.5 grid grid-cols-2 gap-3">
+                    <div className="mt-1.5 grid grid-cols-2 gap-2.5 sm:gap-3">
                       <button
                         type="button"
                         data-testid="online-mode-versus-btn"
+                        aria-pressed={createMode === 'versus'}
                         onClick={() => {
                           soundEngine.play('select');
                           setCreateMode('versus');
                         }}
-                        className={`rpg-btn h-13 px-3 font-pixel-body text-sm sm:text-base font-bold ${
+                        className={`rpg-btn min-h-[48px] px-2.5 py-2 font-pixel-body text-sm sm:text-base font-bold ${
                           createMode === 'versus'
                             ? 'rpg-btn-red'
                             : 'rpg-btn-slate opacity-80'
@@ -754,11 +871,12 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       <button
                         type="button"
                         data-testid="online-mode-survival-btn"
+                        aria-pressed={createMode === 'survival'}
                         onClick={() => {
                           soundEngine.play('select');
                           setCreateMode('survival');
                         }}
-                        className={`rpg-btn h-13 px-3 font-pixel-body text-sm sm:text-base font-bold ${
+                        className={`rpg-btn min-h-[48px] px-2.5 py-2 font-pixel-body text-sm sm:text-base font-bold ${
                           createMode === 'survival'
                             ? 'rpg-btn-emerald'
                             : 'rpg-btn-slate opacity-80'
@@ -801,7 +919,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     type="submit"
                     data-testid="online-create-submit-btn"
                     disabled={isConnecting}
-                    className="rpg-btn rpg-btn-gold h-13 w-full font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-55"
+                    className="rpg-btn rpg-btn-gold min-h-[52px] w-full px-3 py-2.5 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-55"
                   >
                     <PixelIcon name="crown" size={18} tone="dark" />
                     {isConnecting ? 'CREANDO SALA...' : 'CREAR SALA Y OBTENER LINK'}
@@ -824,15 +942,15 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     const inviteUrl = buildInviteLink(roomState.code);
 
     return (
-      <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+      <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
         <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
-        <header className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+        <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
             <button
               type="button"
               onClick={handleLeaveAndExit}
-              className="rpg-btn rpg-btn-slate h-11 px-4 font-pixel-body text-sm sm:text-base font-bold"
+              className="rpg-btn rpg-btn-slate min-h-[44px] px-4 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
               <PixelIcon name="arrowLeft" size={16} />
               SALIR DE SALA
@@ -854,7 +972,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           </div>
         </header>
 
-        <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-6 sm:px-8 sm:py-8">
+        <main className="keyboard-safe-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-4 py-5 sm:px-8 sm:py-8">
           {errorBanner && (
             <div
               role="alert"
@@ -866,11 +984,23 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           )}
 
           {isReconnecting && (
-            <div className="rpg-panel-gold mb-4 flex items-center gap-3 px-4 py-2.5 font-pixel-body text-sm font-bold text-[#FCE6A6]">
+            <div
+              role="status"
+              aria-live="polite"
+              className="rpg-panel-gold mb-4 flex items-center gap-3 px-4 py-2.5 font-pixel-body text-sm font-bold text-[#FCE6A6]"
+            >
               <PixelIcon name="hourglass" size={18} className="animate-px-float" />
               <span>Reconectando a la sala {roomState.code}...</span>
             </div>
           )}
+
+          <p role="status" aria-live="polite" className="sr-only">
+            {copiedTarget === 'link'
+              ? 'Enlace de invitación copiado.'
+              : copiedTarget === 'code'
+                ? 'Código de sala copiado.'
+                : ''}
+          </p>
 
           {/* Share Invite Link Banner */}
           <section className="rpg-panel-gold p-5 sm:p-6">
@@ -897,7 +1027,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                   type="button"
                   data-testid="online-copy-link-btn"
                   onClick={handleCopyInviteLink}
-                  className="rpg-btn rpg-btn-gold h-12 px-5 font-pixel-title text-xs tracking-wider"
+                  className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs tracking-wider"
                 >
                   <PixelIcon
                     name={copiedTarget === 'link' ? 'check' : 'send'}
@@ -910,7 +1040,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                 <button
                   type="button"
                   onClick={handleCopyCode}
-                  className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-sm font-bold"
+                  className="rpg-btn rpg-btn-slate min-h-[48px] px-4 py-2 font-pixel-body text-sm font-bold"
                 >
                   <PixelIcon
                     name={copiedTarget === 'code' ? 'check' : 'scroll'}
@@ -1022,7 +1152,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                           type="button"
                           onClick={() => clientRef.current?.kickPlayer(player.id)}
                           aria-label={`Expulsar a ${player.name}`}
-                          className="rpg-btn rpg-btn-slate h-9 px-3 font-pixel-body text-xs font-bold text-[#F2ACA6]"
+                          className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-xs font-bold text-[#F2ACA6]"
                         >
                           SACAR
                         </button>
@@ -1054,11 +1184,12 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     <button
                       type="button"
                       disabled={!isHost}
+                      aria-pressed={roomState.mode === 'versus'}
                       onClick={() => {
                         soundEngine.play('select');
                         clientRef.current?.updateSettings({ mode: 'versus' });
                       }}
-                      className={`rpg-btn h-11 px-3 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                      className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold disabled:opacity-75 ${
                         roomState.mode === 'versus'
                           ? 'rpg-btn-red'
                           : 'rpg-btn-slate opacity-75'
@@ -1070,11 +1201,12 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     <button
                       type="button"
                       disabled={!isHost}
+                      aria-pressed={roomState.mode === 'survival'}
                       onClick={() => {
                         soundEngine.play('select');
                         clientRef.current?.updateSettings({ mode: 'survival' });
                       }}
-                      className={`rpg-btn h-11 px-3 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                      className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold disabled:opacity-75 ${
                         roomState.mode === 'survival'
                           ? 'rpg-btn-emerald'
                           : 'rpg-btn-slate opacity-75'
@@ -1097,12 +1229,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         <button
                           type="button"
                           disabled={!isHost}
+                          aria-pressed={roomState.topicMode === 'roulette'}
                           onClick={() =>
                             clientRef.current?.updateSettings({
                               topicMode: 'roulette',
                             })
                           }
-                          className={`rpg-btn h-11 px-3 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                          className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold disabled:opacity-75 ${
                             roomState.topicMode === 'roulette'
                               ? 'rpg-btn-gold'
                               : 'rpg-btn-slate opacity-75'
@@ -1118,12 +1251,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         <button
                           type="button"
                           disabled={!isHost}
+                          aria-pressed={roomState.topicMode === 'manual'}
                           onClick={() =>
                             clientRef.current?.updateSettings({
                               topicMode: 'manual',
                             })
                           }
-                          className={`rpg-btn h-11 px-3 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                          className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold disabled:opacity-75 ${
                             roomState.topicMode === 'manual'
                               ? 'rpg-btn-gold'
                               : 'rpg-btn-slate opacity-75'
@@ -1156,7 +1290,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                               selectedTopicId: e.target.value,
                             })
                           }
-                          className="rpg-input mt-1.5 h-11 w-full px-3 font-pixel-body text-sm sm:text-base font-bold disabled:opacity-75"
+                          className="rpg-input mt-1.5 min-h-[44px] h-11 w-full px-3 font-pixel-body text-base font-bold disabled:opacity-75"
                         >
                           {ALL_TOPICS.map((t) => (
                             <option key={t.id} value={t.id}>
@@ -1179,12 +1313,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                             key={lives}
                             type="button"
                             disabled={!isHost}
+                            aria-pressed={roomState.initialLives === lives}
                             onClick={() =>
                               clientRef.current?.updateSettings({
                                 initialLives: lives,
                               })
                             }
-                            className={`rpg-btn h-10 flex-1 font-pixel-hud text-xl disabled:opacity-75 ${
+                            className={`rpg-btn min-h-[44px] flex-1 py-2 font-pixel-hud text-xl disabled:opacity-75 ${
                               roomState.initialLives === lives
                                 ? 'rpg-btn-gold'
                                 : 'rpg-btn-slate'
@@ -1212,12 +1347,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                             key={filter}
                             type="button"
                             disabled={!isHost}
+                            aria-pressed={roomState.poolFilter === filter}
                             onClick={() =>
                               clientRef.current?.updateSettings({
                                 poolFilter: filter,
                               })
                             }
-                            className={`rpg-btn h-10 px-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
+                            className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
                               roomState.poolFilter === filter
                                 ? 'rpg-btn-gold'
                                 : 'rpg-btn-slate'
@@ -1243,7 +1379,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       soundEngine.play('select');
                       clientRef.current?.startMatch();
                     }}
-                    className="rpg-btn rpg-btn-gold h-14 w-full font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-55"
+                    className="rpg-btn rpg-btn-gold min-h-[56px] w-full px-4 py-2.5 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-55"
                   >
                     <PixelIcon name="play" size={18} tone="dark" />
                     {canStart
@@ -1275,10 +1411,10 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     const isLockedFinal = rouletteDisplayIdx === candidates.length - 1;
 
     return (
-      <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+      <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
         <PixelSceneBackdrop variant="arena" dimLevel="deep" />
 
-        <main className="relative z-10 mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 py-8 text-center">
+        <main className="safe-top-bar safe-bottom-bar relative z-10 mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-4 py-8 text-center">
           <div className="rpg-panel-gold w-full p-6 sm:p-9">
             <p className="inline-flex items-center gap-2 font-pixel-hud text-xl tracking-[0.16em] text-[#F0C66A] uppercase">
               <PixelIcon name="roulette" size={20} className="animate-px-float" />
@@ -1307,6 +1443,11 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                 {isLockedFinal
                   ? '¡TEMÁTICA ELEGIDA! PREPARANDO TORRE...'
                   : 'Girando para todos los jugadores...'}
+              </p>
+              <p role="status" aria-live="polite" className="sr-only">
+                {isLockedFinal
+                  ? `Temática elegida: ${shownTopic?.name ?? roomState.roulette.selectedTopicName}. Preparando torre.`
+                  : ''}
               </p>
             </div>
 
@@ -1354,28 +1495,47 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   if (roomState.phase === 'finished' && roomState.result) {
     const res = roomState.result;
     const iAmWinner = res.winnerPlayerId === credentials.playerId;
+    const reachedSummit = completedInTower >= 7;
 
     return (
-      <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
-        <PixelSceneBackdrop variant="title" dimLevel="medium" />
+      <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+        <PixelSceneBackdrop variant="arena" dimLevel="medium" />
 
-        <header className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+        <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
             <span className="font-pixel-hud text-xl text-[#F0C66A]">
               SALA {roomState.code} · RESULTADO FINAL
             </span>
-            <button
-              type="button"
-              onClick={handleLeaveAndExit}
-              className="rpg-btn rpg-btn-slate h-10 px-4 font-pixel-body text-sm font-bold"
-            >
-              <PixelIcon name="home" size={16} />
-              SALIR
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onToggleSound}
+                aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
+                className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+              >
+                <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label="Abrir configuración"
+                className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+              >
+                <PixelIcon name="gear" size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={handleLeaveAndExit}
+                className="rpg-btn rpg-btn-slate min-h-[44px] px-4 py-2 font-pixel-body text-sm font-bold"
+              >
+                <PixelIcon name="home" size={16} />
+                SALIR
+              </button>
+            </div>
           </div>
         </header>
 
-        <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
+        <main className="safe-bottom-bar relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
           <section className="rpg-panel-gold grid grid-cols-1 gap-6 p-6 sm:p-8 lg:grid-cols-[minmax(0,1.25fr)_240px] lg:items-center">
             <div>
               <p className="inline-flex items-center gap-2 font-pixel-hud text-xl tracking-[0.14em] text-[#F0C66A] uppercase">
@@ -1458,7 +1618,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         soundEngine.play('select');
                         clientRef.current?.rematch();
                       }}
-                      className="rpg-btn rpg-btn-gold h-12 px-5 font-pixel-title text-xs tracking-wider"
+                      className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs tracking-wider"
                     >
                       <PixelIcon name="restart" size={16} tone="dark" />
                       REVANCHA EN ESTA SALA
@@ -1469,7 +1629,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         soundEngine.play('select');
                         clientRef.current?.returnToLobby();
                       }}
-                      className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-sm font-bold"
+                      className="rpg-btn rpg-btn-slate min-h-[48px] px-4 py-2 font-pixel-body text-sm font-bold"
                     >
                       VOLVER AL LOBBY
                     </button>
@@ -1482,16 +1642,19 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               </div>
             </div>
 
-            <div className="hidden lg:flex justify-center">
-              <TowerVisual
-                tiers={towerTiers}
-                variant="vertical"
-                gameMode={roomState.mode}
-                topicId={res.decisiveTopicId}
-                totalCompletedCount={completedInTower}
-                celebrateSummit
-              />
-            </div>
+            {isDesktopLg && (
+              <div className="hidden lg:flex justify-center">
+                <TowerVisual
+                  tiers={towerTiers}
+                  variant="vertical"
+                  gameMode={roomState.mode}
+                  topicId={res.decisiveTopicId}
+                  totalCompletedCount={completedInTower}
+                  celebrateSummit={reachedSummit}
+                  celebrateVictory={!reachedSummit}
+                />
+              </div>
+            )}
           </section>
         </main>
       </div>
@@ -1508,13 +1671,6 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
         : 'rpg-panel-blue'
       : activeSeatMeta.panelClass;
 
-  const activeTextAccent =
-    roomState.mode === 'versus'
-      ? activePlayer?.team === 'red'
-        ? 'text-[#F2ACA6]'
-        : 'text-[#77D8D5]'
-      : activeSeatMeta.textAccentClass;
-
   const activeBarBg =
     roomState.mode === 'versus'
       ? activePlayer?.team === 'red'
@@ -1523,13 +1679,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       : activeSeatMeta.barBgClass;
 
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="arena" dimLevel="deep" />
 
       {/* Top Online Arena HUD Bar */}
-      <header className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-2.5 sm:px-8">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-          <div className="min-w-0 flex items-center gap-2.5">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-3.5 py-2 sm:px-8 sm:py-2.5">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2.5 sm:gap-3">
+          <div className="min-w-0 flex items-center gap-2 sm:gap-2.5">
             {roomState.currentTopicId && (
               <div className="rpg-inset hidden sm:flex h-10 w-10 shrink-0 items-center justify-center">
                 <TopicPixelIcon topicId={roomState.currentTopicId} size={24} />
@@ -1538,7 +1694,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             <span className="rpg-inset px-2 py-0.5 font-pixel-hud text-base leading-none text-[#F0C66A] shrink-0">
               {roomState.code}
             </span>
-            <span className="font-pixel-body text-base sm:text-lg font-bold text-[#F2E8D5] truncate px-text-shadow">
+            <span className="font-pixel-body text-sm sm:text-lg font-bold text-[#F2E8D5] truncate px-text-shadow">
               {roomState.currentTopicName ?? 'Torre Online'}
             </span>
             <span aria-hidden="true" className="text-[#8993A8]">
@@ -1549,12 +1705,12 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={handleCopyInviteLink}
               title="Copiar link de la sala"
-              className="rpg-btn rpg-btn-slate hidden sm:inline-flex h-10 px-3 font-pixel-body text-xs font-bold"
+              className="rpg-btn rpg-btn-slate hidden sm:inline-flex min-h-[44px] px-3.5 py-2 font-pixel-body text-xs font-bold"
             >
               <PixelIcon
                 name={copiedTarget === 'link' ? 'check' : 'send'}
@@ -1567,7 +1723,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               type="button"
               onClick={onToggleSound}
               aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
-              className="rpg-btn rpg-btn-slate h-10 w-10 p-0"
+              className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
               <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
             </button>
@@ -1577,7 +1733,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               onClick={handleLeaveAndExit}
               aria-label="Salir de la sala"
               title="Salir de la sala"
-              className="rpg-btn rpg-btn-slate h-10 px-3 font-pixel-body text-xs font-bold"
+              className="rpg-btn rpg-btn-slate ml-0.5 min-h-[44px] px-3.5 py-2 font-pixel-body text-xs font-bold"
             >
               SALIR
             </button>
@@ -1586,11 +1742,11 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
 
         {/* Live Players Roster Strip */}
         <div
-          className={`mx-auto mt-2.5 grid max-w-6xl gap-2 ${
+          className={`mx-auto mt-2 grid max-w-6xl gap-1.5 sm:gap-2 ${
             roomState.players.length === 2
               ? 'grid-cols-2'
               : roomState.players.length === 3
-                ? 'grid-cols-1 sm:grid-cols-3'
+                ? 'grid-cols-2 sm:grid-cols-3'
                 : 'grid-cols-2 lg:grid-cols-4'
           }`}
         >
@@ -1602,7 +1758,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             return (
               <div
                 key={p.id}
-                className={`flex items-center justify-between gap-2 border-2 px-3 py-1.5 ${
+                className={`flex items-center justify-between gap-1.5 sm:gap-2 border-2 px-2.5 py-1 sm:px-3 sm:py-1.5 ${
                   p.eliminated
                     ? 'border-[#394D70] bg-[#101426]/80 opacity-55'
                     : isCurrent
@@ -1664,140 +1820,73 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       </header>
 
       {/* Main Synchronized Arena */}
-      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-5 sm:px-8 sm:py-7">
+      <main className="keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-3.5 py-3 sm:px-8 sm:py-6">
+        <p role="status" aria-live="polite" className="sr-only">
+          {copiedTarget === 'link'
+            ? 'Enlace de invitación copiado.'
+            : roomState.currentQuestion
+              ? isMyTurn
+                ? `Es tu turno, piso ${roomState.activeFloorNumber}.`
+                : `Turno de ${activePlayer?.name ?? 'rival'}, piso ${roomState.activeFloorNumber}.`
+              : ''}
+        </p>
+
         {isReconnecting && (
-          <div className="rpg-panel-gold mb-4 flex items-center gap-3 px-4 py-2.5 font-pixel-body text-sm font-bold text-[#FCE6A6]">
+          <div
+            role="status"
+            aria-live="polite"
+            className="rpg-panel-gold mb-4 flex items-center gap-3 px-4 py-2.5 font-pixel-body text-sm font-bold text-[#FCE6A6]"
+          >
             <PixelIcon name="hourglass" size={18} className="animate-px-float" />
             <span>Reconectando a la sala en tiempo real...</span>
           </div>
         )}
 
-        <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
-          {/* Mobile Compact Horizontal Themed Tower */}
-          <div className="lg:hidden">
-            <TowerVisual
-              tiers={towerTiers}
-              variant="horizontal"
-              gameMode={roomState.mode}
-              topicId={roomState.currentTopicId ?? undefined}
-              activeTeam={activePlayer?.team}
-              activePlayerColor={activeSeatMeta.borderHex}
-              isUrgent={isUrgent}
-              totalCompletedCount={completedInTower}
-              ascendingLevel={roomState.ascendingLevel}
-            />
-          </div>
+        <div className="flex flex-col gap-3 sm:gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
+          {/* Mobile Compact Horizontal Themed Tower (mounted only below lg breakpoint) */}
+          {!isDesktopLg && (
+            <div className="lg:hidden">
+              <TowerVisual
+                tiers={towerTiers}
+                variant="horizontal"
+                gameMode={roomState.mode}
+                topicId={roomState.currentTopicId ?? undefined}
+                activeTeam={activePlayer?.team}
+                activePlayerColor={activeSeatMeta.borderHex}
+                isUrgent={isUrgent}
+                totalCompletedCount={completedInTower}
+                ascendingLevel={roomState.ascendingLevel}
+              />
+            </div>
+          )}
 
           {/* LEFT PROTAGONIST STAGE */}
           <section
             aria-label="Pregunta y turno online"
-            className={`flex flex-col p-5 sm:p-7 ${activePanelClass}`}
+            className={`flex flex-col p-3.5 sm:p-6 lg:p-7 ${activePanelClass}`}
           >
-            {/* Active Player + 30s Synced Timer Header */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <PixelIcon
-                    name={
-                      roomState.mode === 'versus'
-                        ? activePlayer?.team === 'red'
-                          ? 'flame'
-                          : 'shield'
-                        : activeSeatMeta.iconName
-                    }
-                    size={18}
-                  />
-                  <span
-                    className={`font-pixel-title text-xs sm:text-sm px-text-shadow truncate ${
-                      isMyTurn ? 'text-[#F0C66A]' : activeTextAccent
-                    }`}
-                  >
-                    {isMyTurn
-                      ? '¡ES TU TURNO!'
-                      : `TURNO DE ${(activePlayer?.name ?? '...').toUpperCase()}`}
-                  </span>
-                </div>
-                <p className="mt-1 font-pixel-hud text-lg leading-none text-[#D8CCB6] uppercase">
-                  PISO {roomState.activeFloorNumber} ·{' '}
-                  {roomState.currentQuestion?.difficulty ??
-                    getDifficultyForLevel(roomState.activeFloorNumber)}{' '}
-                  ·{' '}
-                  {getInfiniteTierLabel(
-                    roomState.currentQuestion?.trapTier ?? 'bait'
-                  ).toUpperCase()}
-                </p>
-              </div>
-
-              <div
-                data-testid="online-countdown-timer"
-                role="timer"
-                aria-live="off"
-                className={`rpg-inset flex items-center gap-2 px-3 py-1 font-pixel-hud text-3xl sm:text-4xl leading-none shrink-0 tabular-nums ${
-                  roomState.isValidating
-                    ? 'border-[#F0C66A] text-[#F0C66A]'
-                    : isUrgent
-                      ? 'animate-px-urgent border-[#D87872]'
-                      : activeTextAccent
-                }`}
-              >
-                <PixelIcon
-                  name={roomState.isValidating ? 'hourglass' : 'clock'}
-                  size={20}
-                  className={
-                    roomState.isValidating || isUrgent ? 'animate-px-float' : ''
-                  }
-                />
-                <span>{secondsDisplay}s</span>
-              </div>
-            </div>
-
-            {/* 30-Segment Crisp Pixel Bar */}
-            <div
-              aria-hidden="true"
-              className="mt-3 grid gap-[2px] border-2 border-[#080B16] bg-[#101426] p-[3px]"
-              style={{
-                gridTemplateColumns: `repeat(${QUESTION_TIME_LIMIT_SECONDS}, minmax(0, 1fr))`,
-              }}
-            >
-              {TIMER_SEGMENTS.map((seg) => {
-                const isFilled =
-                  seg <= secondsDisplay &&
-                  (roomState.turnEndsAt !== null ||
-                    roomState.pausedRemainingMs !== null);
-                let segColor = 'bg-[#151B32]';
-                if (isFilled) {
-                  if (roomState.isValidating) {
-                    segColor = 'bg-[#F0C66A]';
-                  } else if (isUrgent) {
-                    segColor = 'bg-[#D87872]';
-                  } else if (seg <= 7) {
-                    segColor = 'bg-[#F0C66A]';
-                  } else {
-                    segColor = activeBarBg;
-                  }
-                }
-                return <span key={seg} className={`block h-2.5 ${segColor}`} />;
-              })}
-            </div>
-
-            {roomState.isValidating ? (
-              <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.08em] uppercase text-[#F0C66A]">
-                Tiempo en pausa · Validando respuesta
-              </p>
-            ) : (
-              isUrgent && (
-                <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.12em] uppercase text-[#F2ACA6] animate-px-urgent">
-                  ¡ÚLTIMOS SEGUNDOS!
-                </p>
-              )
-            )}
+            {/* Active Player + Isolated 30s Server-Synced Timer */}
+            <OnlineCountdownDisplay
+              phase={roomState.phase}
+              turnEndsAt={roomState.turnEndsAt}
+              pausedRemainingMs={roomState.pausedRemainingMs}
+              isValidating={roomState.isValidating}
+              ascendingLevel={roomState.ascendingLevel}
+              activeFloorNumber={roomState.activeFloorNumber}
+              activePlayerId={roomState.activePlayerId}
+              clockOffsetMs={clockOffsetMs}
+              activeTextAccent={activeTextAccent}
+              activeBarBg={activeBarBg}
+              onUrgentChange={setIsTimerUrgent}
+              headerLeft={onlineCountdownHeaderLeft}
+            />
 
             {/* Question Box */}
             {roomState.currentQuestion && (
-              <div className="rpg-inset mt-5 mb-5 min-h-[112px] sm:min-h-[128px] flex items-center px-5 py-5">
+              <div className="rpg-inset landscape-compact-question mt-3 mb-3.5 sm:mt-5 sm:mb-5 min-h-[76px] sm:min-h-[112px] lg:min-h-[128px] flex items-center px-3.5 py-3 sm:px-5 sm:py-5">
                 <h1
                   data-testid="online-question-prompt"
-                  className="font-pixel-body text-[21px] sm:text-[26px] font-bold leading-[1.42] text-[#FFFDF7]"
+                  className="font-pixel-body text-[18px] sm:text-[24px] lg:text-[26px] font-bold leading-[1.35] sm:leading-[1.42] text-[#FFFDF7]"
                 >
                   {roomState.currentQuestion.prompt}
                 </h1>
@@ -1807,30 +1896,47 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             {/* Active Player Input OR Live Rival Spectator Banner */}
             {isMyTurn ? (
               <form
+                ref={formRef}
                 onSubmit={handleSubmitAnswer}
-                key={shakeKey}
-                className={
-                  roomState.feedback?.type === 'invalid' ||
-                  roomState.feedback?.type === 'duplicate'
-                    ? 'animate-shake'
-                    : ''
-                }
+                className={`keyboard-scroll-target ${isFormShaking ? 'animate-shake' : ''}`.trim()}
               >
-                <div className="flex flex-col gap-3 sm:flex-row">
+                <label htmlFor="online-answer-input" className="sr-only">
+                  Escribe tu respuesta para el piso {roomState.activeFloorNumber}
+                </label>
+                <div className="flex flex-col gap-2.5 sm:gap-3 sm:flex-row">
                   <input
                     ref={inputRef}
+                    id="online-answer-input"
                     data-testid="online-answer-input"
                     type="text"
+                    enterKeyHint="send"
                     autoComplete="off"
                     autoCorrect="off"
                     spellCheck={false}
                     disabled={
                       roomState.isValidating || roomState.ascendingLevel !== null
                     }
+                    aria-invalid={
+                      roomState.feedback?.type === 'invalid' ||
+                      roomState.feedback?.type === 'duplicate' ||
+                      roomState.feedback?.type === 'error'
+                        ? true
+                        : undefined
+                    }
+                    aria-describedby="online-feedback-banner"
                     value={answerInput}
+                    onFocus={ensureFormVisible}
                     onChange={(e) => setAnswerInput(e.target.value)}
                     placeholder="Escribe tu respuesta..."
-                    className="rpg-input min-h-[54px] flex-1 px-4 py-3 text-lg sm:text-xl font-semibold disabled:opacity-60"
+                    className={`rpg-input min-h-[50px] sm:min-h-[54px] flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-xl font-semibold disabled:opacity-60 ${
+                      roomState.feedback?.type === 'accepted'
+                        ? 'rpg-input-accepted'
+                        : roomState.feedback?.type === 'invalid' ||
+                            roomState.feedback?.type === 'duplicate' ||
+                            roomState.feedback?.type === 'error'
+                          ? 'rpg-input-error'
+                          : ''
+                    }`}
                   />
 
                   <button
@@ -1841,7 +1947,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       roomState.ascendingLevel !== null ||
                       answerInput.trim().length === 0
                     }
-                    className="rpg-btn rpg-btn-gold min-h-[52px] px-5 py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0 disabled:opacity-60"
+                    className="rpg-btn rpg-btn-gold min-h-[48px] sm:min-h-[52px] px-5 py-2.5 sm:py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0 disabled:opacity-60"
                   >
                     {roomState.isValidating ? (
                       <>
@@ -1862,21 +1968,48 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                   </button>
                 </div>
 
-                <div className="mt-3 flex justify-end">
+                <div className="mt-4 border-t border-[#394D70]/60 pt-3 flex flex-wrap items-center justify-end gap-2.5">
+                  {isConfirmingForfeit && (
+                    <button
+                      type="button"
+                      data-testid="online-forfeit-cancel-btn"
+                      onClick={cancelForfeitConfirm}
+                      className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-xs sm:text-sm font-bold"
+                    >
+                      Cancelar
+                    </button>
+                  )}
                   <button
                     type="button"
+                    data-testid="online-forfeit-btn"
+                    aria-live="polite"
                     disabled={
                       roomState.isValidating || roomState.ascendingLevel !== null
                     }
-                    onClick={() => clientRef.current?.forfeitTurn()}
-                    className="font-pixel-body text-xs text-[#AEBAD0] hover:text-[#F2ACA6] underline underline-offset-4 cursor-pointer"
+                    onClick={() =>
+                      handleForfeitPress(() => {
+                        clientRef.current?.forfeitTurn();
+                      })
+                    }
+                    className={`rpg-btn min-h-[44px] px-4 py-2 font-pixel-body text-xs sm:text-sm font-bold ${
+                      isConfirmingForfeit
+                        ? 'rpg-btn-danger'
+                        : 'rpg-btn-slate text-[#AEBAD0] hover:text-[#F2ACA6]'
+                    }`}
                   >
-                    Rendirse en este turno
+                    <PixelIcon
+                      name={isConfirmingForfeit ? 'alert' : 'flag'}
+                      size={14}
+                      tone={isConfirmingForfeit ? 'dark' : 'default'}
+                    />
+                    {isConfirmingForfeit
+                      ? '¿Seguro? Pulsa de nuevo para rendirte'
+                      : 'Rendirse en este turno'}
                   </button>
                 </div>
               </form>
             ) : (
-              <div className="rpg-inset flex items-center justify-between gap-3 px-5 py-4">
+              <div className="rpg-inset flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5 sm:py-4">
                 <div className="flex items-center gap-3">
                   <PixelIcon
                     name="hourglass"
@@ -1899,8 +2032,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
 
             {/* Shared Live Feedback Banner */}
             <div
+              id="online-feedback-banner"
               aria-live="polite"
-              className="mt-4 min-h-[48px] flex items-center"
+              className="mt-3 sm:mt-4 min-h-[44px] sm:min-h-[48px] flex items-center"
             >
               {roomState.feedback?.type === 'accepted' && (
                 <div className="rpg-panel-green flex w-full items-center justify-between gap-3 px-4 py-2.5 text-sm sm:text-base">
@@ -1955,20 +2089,22 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             </div>
           </section>
 
-          {/* CENTER VERTICAL 16-BIT THEMED TOWER */}
-          <div className="hidden lg:flex lg:justify-center">
-            <TowerVisual
-              tiers={towerTiers}
-              variant="vertical"
-              gameMode={roomState.mode}
-              topicId={roomState.currentTopicId ?? undefined}
-              activeTeam={activePlayer?.team}
-              activePlayerColor={activeSeatMeta.borderHex}
-              isUrgent={isUrgent}
-              totalCompletedCount={completedInTower}
-              ascendingLevel={roomState.ascendingLevel}
-            />
-          </div>
+          {/* CENTER VERTICAL 16-BIT THEMED TOWER (mounted only at lg+) */}
+          {isDesktopLg && (
+            <div className="hidden lg:flex lg:justify-center">
+              <TowerVisual
+                tiers={towerTiers}
+                variant="vertical"
+                gameMode={roomState.mode}
+                topicId={roomState.currentTopicId ?? undefined}
+                activeTeam={activePlayer?.team}
+                activePlayerColor={activeSeatMeta.borderHex}
+                isUrgent={isUrgent}
+                totalCompletedCount={completedInTower}
+                ascendingLevel={roomState.ascendingLevel}
+              />
+            </div>
+          )}
 
           {/* RIGHT SHARED SEALED ANSWERS LEDGER */}
           <aside
@@ -1991,7 +2127,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               </p>
             ) : (
               <ul className="mt-3 space-y-2 overflow-y-auto pr-1 max-h-[360px]">
-                {[...roomState.usedAnswers].reverse().map((item) => {
+                {displayedUsedAnswers.map((item) => {
                   const seat = SURVIVAL_SEAT_META[item.playerSlot];
                   return (
                     <li

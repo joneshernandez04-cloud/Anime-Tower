@@ -1,0 +1,75 @@
+{
+  "avatarId": "luffy_strawhat",
+  "displayName": "Monkey D. Luffy",
+  "franchise": "One Piece",
+  "artDirection": "Chibi JRPG detallado + Pixel Art retro 16-bit",
+  "licenseStatus": "internal_prototype_requires_license",
+  "licenseNotice": "Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier lanzamiento público.",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "sheetWidth": 384,
+  "sheetHeight": 384,
+  "columns": 6,
+  "rows": 4,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "visualBodyHeight": 64,
+  "lightDirection": "top-left",
+  "transparentBackground": true,
+  "editableSource": "source/buildLuffySprites.mjs",
+  "animations": {
+    "idle": {
+      "row": 0,
+      "startCol": 0,
+      "frameCount": 4,
+      "fps": 4,
+      "loop": true,
+      "durationMs": 1000
+    },
+    "climb": {
+      "row": 1,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 12,
+      "loop": false,
+      "durationMs": 520
+    },
+    "land": {
+      "row": 2,
+      "startCol": 0,
+      "frameCount": 3,
+      "fps": 10,
+      "loop": false,
+      "durationMs": 240
+    },
+    "victory": {
+      "row": 3,
+      "startCol": 0,
+      "frameCount": 4,
+      "fps": 6,
+      "loop": true,
+      "durationMs": 667
+    }
+  },
+  "ascentProfile": {
+    "style": "elastic-grapple",
+    "label": "Impulso elástico Gomu Gomu",
+    "anticipationMs": 260,
+    "travelMs": 620,
+    "landingMs": 260,
+    "easing": "cubic-bezier(0.37, 0, 0.63, 1)",
+    "vfx": {
+      "kind": "rubber-snap",
+      "primaryColor": "#FFE885",
+      "secondaryColor": "#F6C89E",
+      "layer": "behind",
+      "origin": "feet"
+    }
+  },
+  "files": {
+    "spritesheet": "spritesheet.png",
+    "portrait": "portrait.png"
+  }
+}

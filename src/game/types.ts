@@ -279,6 +279,7 @@ export interface SurvivalMatchSummary {
 
 export type AppScreen =
   | 'title'
+  | 'avatars'
   | 'select-mode'
   | 'select-topic'
   | 'solo-roulette'

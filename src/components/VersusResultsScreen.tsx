@@ -4,14 +4,19 @@ import type {
   VersusMatchSummary,
   VersusSessionState,
 } from '../game/types';
+import { useIsSmUp } from '../hooks/useIsDesktopLg';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
+import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 
 interface VersusResultsScreenProps {
   summary: VersusMatchSummary;
   session: VersusSessionState;
+  soundEnabled?: boolean;
+  onToggleSound?: () => void;
+  onOpenSettings?: () => void;
   onRematch: () => void;
   onSpinRoulette: () => void;
   onChangeTopic: () => void;
@@ -22,16 +27,21 @@ interface VersusResultsScreenProps {
 export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
   summary,
   session,
+  soundEnabled = true,
+  onToggleSound,
+  onOpenSettings,
   onRematch,
   onSpinRoulette,
   onChangeTopic,
   onEditTeams,
   onBackToMenu,
 }) => {
+  const isSmUp = useIsSmUp();
   const redWon = summary.winnerTeam === 'red';
   const winnerName = redWon ? summary.redName : summary.blueName;
   const loserName = redWon ? summary.blueName : summary.redName;
   const totalCleared = summary.redFloorsCleared + summary.blueFloorsCleared;
+  const reachedSummit = totalCleared >= 7;
 
   const tiers: TowerTierInfo[] = (() => {
     const mapped = summary.outcomes.map((o) => {
@@ -60,10 +70,39 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
   })();
 
   return (
-    <main className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] px-4 py-8 sm:px-8 sm:py-10">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="arena" dimLevel="medium" />
 
-      <div className="relative z-10 mx-auto max-w-5xl">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
+          <AnimeTowerEmblem compact />
+
+          <div className="flex items-center gap-2.5">
+            {onToggleSound && (
+              <button
+                type="button"
+                onClick={onToggleSound}
+                aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
+                className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+              >
+                <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
+              </button>
+            )}
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label="Abrir configuración"
+                className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
+              >
+                <PixelIcon name="gear" size={18} />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="safe-bottom-bar relative z-10 mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
         {/* Top Winner Hero + Shared Pagoda Monument */}
         <section
           className={`grid grid-cols-1 gap-8 p-6 sm:p-8 lg:grid-cols-[1fr_230px] lg:items-center ${
@@ -194,7 +233,7 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
                 type="button"
                 data-testid="versus-rematch-btn"
                 onClick={onRematch}
-                className="rpg-btn rpg-btn-gold h-12 px-5 font-pixel-title text-xs tracking-wider"
+                className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs tracking-wider"
               >
                 <PixelIcon name="restart" size={16} tone="dark" />
                 REVANCHA
@@ -204,7 +243,7 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
                 type="button"
                 data-testid="versus-results-roulette-btn"
                 onClick={onSpinRoulette}
-                className="rpg-btn rpg-btn-primary h-12 px-4 font-pixel-body text-base font-bold"
+                className="rpg-btn rpg-btn-primary min-h-[48px] px-4 py-2 font-pixel-body text-base font-bold"
               >
                 <PixelIcon name="roulette" size={16} />
                 Girar ruleta
@@ -213,7 +252,7 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
               <button
                 type="button"
                 onClick={onChangeTopic}
-                className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-base font-bold"
+                className="rpg-btn rpg-btn-slate min-h-[48px] px-4 py-2 font-pixel-body text-base font-bold"
               >
                 <PixelIcon name="grid" size={16} />
                 Cambiar tema
@@ -222,7 +261,7 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
               <button
                 type="button"
                 onClick={onEditTeams}
-                className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-base font-bold"
+                className="rpg-btn rpg-btn-slate min-h-[48px] px-4 py-2 font-pixel-body text-base font-bold"
               >
                 <PixelIcon name="swords" size={16} />
                 Equipos
@@ -231,34 +270,25 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
               <button
                 type="button"
                 onClick={onBackToMenu}
-                className="rpg-btn rpg-btn-slate h-12 px-4 font-pixel-body text-base font-bold"
+                className="rpg-btn rpg-btn-slate min-h-[48px] px-4 py-2 font-pixel-body text-base font-bold"
               >
                 <PixelIcon name="home" size={16} />
-                Menú
+                Menú principal
               </button>
             </div>
           </div>
 
-          {/* Right Completed Shared Pagoda Monument */}
+          {/* Right Completed Shared Pagoda Monument (single responsive mount) */}
           <div className="flex justify-center">
-            <div className="hidden sm:block w-full">
+            <div className="w-full">
               <TowerVisual
                 tiers={tiers}
-                variant="vertical"
+                variant={isSmUp ? 'vertical' : 'horizontal'}
                 gameMode="versus"
                 topicId={summary.topicId}
                 totalCompletedCount={totalCleared}
-                celebrateSummit
-              />
-            </div>
-            <div className="sm:hidden w-full">
-              <TowerVisual
-                tiers={tiers}
-                variant="horizontal"
-                gameMode="versus"
-                topicId={summary.topicId}
-                totalCompletedCount={totalCleared}
-                celebrateSummit
+                celebrateSummit={reachedSummit}
+                celebrateVictory={!reachedSummit}
               />
             </div>
           </div>
@@ -388,7 +418,7 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
             })}
           </div>
         </section>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 };

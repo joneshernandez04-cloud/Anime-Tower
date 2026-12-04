@@ -154,7 +154,12 @@ export class OnlineRoomClient {
           this.listeners.onState(msg.state, this.clockOffsetMs);
           break;
         case 'room:error':
-          if (msg.code === 'NOT_FOUND' || msg.code === 'UNAUTHORIZED') {
+          if (
+            msg.code === 'NOT_FOUND' ||
+            msg.code === 'UNAUTHORIZED' ||
+            msg.code === 'ROOM_INTERRUPTED' ||
+            msg.code === 'ROOM_EXPIRED'
+          ) {
             this.credentials = null;
           }
           this.listeners.onError(msg.message, msg.code);

@@ -1,22 +1,81 @@
-import { useCallback, useEffect, useState } from 'react';
-import { GamePlayScreen } from './components/GamePlayScreen';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  HowToPlayModal,
-  SettingsModal,
-  StatsModal,
-} from './components/Modals';
-import { ModeSelector } from './components/ModeSelector';
-import { OnlineRoomScreen } from './components/OnlineRoomScreen';
-import { ResultsScreen } from './components/ResultsScreen';
-import { SurvivalPlayScreen } from './components/SurvivalPlayScreen';
-import { SurvivalResultsScreen } from './components/SurvivalResultsScreen';
-import { SurvivalSetupScreen } from './components/SurvivalSetupScreen';
+  LazyRouteBoundary,
+  ModalLoadingFallback,
+  ScreenLoadingFallback,
+} from './components/ScreenLoadingFallback';
 import { TitleScreen } from './components/TitleScreen';
-import { TopicRouletteScreen } from './components/TopicRouletteScreen';
-import { TopicSelector } from './components/TopicSelector';
-import { VersusPlayScreen } from './components/VersusPlayScreen';
-import { VersusResultsScreen } from './components/VersusResultsScreen';
-import { VersusSetupScreen } from './components/VersusSetupScreen';
+
+const ModeSelector = lazy(() =>
+  import('./components/ModeSelector').then((m) => ({ default: m.ModeSelector }))
+);
+const AvatarStoreScreen = lazy(() =>
+  import('./components/AvatarStoreScreen').then((m) => ({
+    default: m.AvatarStoreScreen,
+  }))
+);
+const TopicSelector = lazy(() =>
+  import('./components/TopicSelector').then((m) => ({ default: m.TopicSelector }))
+);
+const TopicRouletteScreen = lazy(() =>
+  import('./components/TopicRouletteScreen').then((m) => ({
+    default: m.TopicRouletteScreen,
+  }))
+);
+const VersusSetupScreen = lazy(() =>
+  import('./components/VersusSetupScreen').then((m) => ({
+    default: m.VersusSetupScreen,
+  }))
+);
+const SurvivalSetupScreen = lazy(() =>
+  import('./components/SurvivalSetupScreen').then((m) => ({
+    default: m.SurvivalSetupScreen,
+  }))
+);
+const GamePlayScreen = lazy(() =>
+  import('./components/GamePlayScreen').then((m) => ({
+    default: m.GamePlayScreen,
+  }))
+);
+const VersusPlayScreen = lazy(() =>
+  import('./components/VersusPlayScreen').then((m) => ({
+    default: m.VersusPlayScreen,
+  }))
+);
+const SurvivalPlayScreen = lazy(() =>
+  import('./components/SurvivalPlayScreen').then((m) => ({
+    default: m.SurvivalPlayScreen,
+  }))
+);
+const OnlineRoomScreen = lazy(() =>
+  import('./components/OnlineRoomScreen').then((m) => ({
+    default: m.OnlineRoomScreen,
+  }))
+);
+const ResultsScreen = lazy(() =>
+  import('./components/ResultsScreen').then((m) => ({
+    default: m.ResultsScreen,
+  }))
+);
+const VersusResultsScreen = lazy(() =>
+  import('./components/VersusResultsScreen').then((m) => ({
+    default: m.VersusResultsScreen,
+  }))
+);
+const SurvivalResultsScreen = lazy(() =>
+  import('./components/SurvivalResultsScreen').then((m) => ({
+    default: m.SurvivalResultsScreen,
+  }))
+);
+const StatsModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.StatsModal }))
+);
+const HowToPlayModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.HowToPlayModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.SettingsModal }))
+);
 import { musicManager } from './audio/music-manager';
 import { getTopicById } from './game/catalog';
 import type { OnlineRoomMode } from './game/roomTypes';
@@ -51,6 +110,16 @@ import type {
   VersusTopicSource,
 } from './game/types';
 import { APP_VERSION } from './game/version';
+import { useAvatarSelection } from './hooks/useAvatarSelection';
+import {
+  usePlayerEconomy,
+  type UnifiedMatchRewardResult,
+} from './hooks/usePlayerEconomy';
+import {
+  fetchAuthSession,
+  fetchCloudProfileStats,
+  type AuthSessionState,
+} from './services/persistenceApi';
 
 type ActiveModal = 'none' | 'stats' | 'how-to-play' | 'settings';
 
@@ -75,11 +144,19 @@ export default function App() {
     loadSurvivalConfig()
   );
 
+  const [avatarReturnScreen, setAvatarReturnScreen] =
+    useState<AppScreen>('title');
+
   const [onlineRoomCode, setOnlineRoomCode] = useState<string>(() =>
     readRoomCodeFromLocation()
   );
   const [onlineRoomMode, setOnlineRoomMode] =
     useState<OnlineRoomMode>('versus');
+  const [onlineReturnScreen, setOnlineReturnScreen] =
+    useState<AppScreen>('title');
+  const [onlineBodyState, setOnlineBodyState] = useState<
+    'title' | 'playing' | 'gameover'
+  >('title');
 
   const [gameMode, setGameMode] = useState<GameMode>(() => {
     if (typeof window !== 'undefined') {
@@ -131,6 +208,73 @@ export default function App() {
   const [lastSurvivalSummary, setLastSurvivalSummary] =
     useState<SurvivalMatchSummary | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
+  const [authSession, setAuthSession] = useState<AuthSessionState>({
+    authenticated: false,
+    mode: 'guest',
+    persistenceEnabled: false,
+    player: null,
+  });
+
+  const economy = usePlayerEconomy(authSession);
+  const { activeAvatarId } = useAvatarSelection({
+    activeAvatarId: economy.activeAvatarId,
+    unlockedAvatarIds: economy.unlockedAvatarIds,
+    onSelectAvatar: economy.selectActiveAvatar,
+  });
+
+  const [matchRewardState, setMatchRewardState] = useState<{
+    status: 'idle' | 'pending' | 'resolved';
+    matchKey: string | null;
+    result: UnifiedMatchRewardResult | null;
+  }>({
+    status: 'idle',
+    matchKey: null,
+    result: null,
+  });
+  const activeMatchRewardKeyRef = useRef<string | null>(null);
+
+  const [accountInfiniteBestFloor, setAccountInfiniteBestFloor] = useState(0);
+
+  const authEconomyKey =
+    authSession.authenticated && authSession.player?.id
+      ? `account:${authSession.player.id}`
+      : 'guest';
+
+  // Clear pending/resolved match reward banner & sync account Infinite record on session change
+  useEffect(() => {
+    activeMatchRewardKeyRef.current = null;
+    setMatchRewardState({
+      status: 'idle',
+      matchKey: null,
+      result: null,
+    });
+    setAccountInfiniteBestFloor(0);
+
+    if (!authSession.authenticated || !authSession.player?.id) {
+      return;
+    }
+
+    let cancelled = false;
+    void fetchCloudProfileStats().then((res) => {
+      if (!cancelled && res.ok && res.data) {
+        setAccountInfiniteBestFloor(res.data.stats.infiniteBestFloor ?? 0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authEconomyKey, authSession.authenticated, authSession.player?.id]);
+
+  // Check optional authenticated account session silently on boot (Guest mode stays default)
+  useEffect(() => {
+    let active = true;
+    void fetchAuthSession().then((session) => {
+      if (active) setAuthSession(session);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Initialize autoplay unlock listeners and SFX -> music ducking hook once
   useEffect(() => {
@@ -155,7 +299,14 @@ export default function App() {
     musicManager.setPaused(isPaused);
   }, [isPaused]);
 
-  // Mirror game state to document.body.dataset.state
+  // Reset vertical scroll position to top when navigating between screens (UX-01)
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [screen]);
+
+  // Mirror game state to document.body.dataset.state (UX-11: includes online-room phases)
   useEffect(() => {
     let bodyState: string = 'title';
     if (
@@ -170,11 +321,13 @@ export default function App() {
       screen === 'survival-results'
     ) {
       bodyState = 'gameover';
+    } else if (screen === 'online-room') {
+      bodyState = onlineBodyState;
     } else {
       bodyState = 'title';
     }
     document.body.dataset.state = bodyState;
-  }, [screen, isPaused]);
+  }, [screen, isPaused, onlineBodyState]);
 
   const headerAudioActive =
     !settings.masterMuted && (settings.soundEnabled || settings.musicEnabled);
@@ -246,11 +399,23 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenAvatars = useCallback((returnTo: AppScreen = 'title') => {
+    soundEngine.play('select');
+    setAvatarReturnScreen(returnTo);
+    setScreen('avatars');
+  }, []);
+
   const handleOpenOnlineRoom = useCallback(
-    (mode: OnlineRoomMode = 'versus', code = '') => {
+    (
+      mode: OnlineRoomMode = 'versus',
+      code = '',
+      returnTo: AppScreen = 'title'
+    ) => {
       soundEngine.play('select');
       setOnlineRoomMode(mode);
       setOnlineRoomCode(code);
+      setOnlineReturnScreen(returnTo);
+      setOnlineBodyState('title');
       setIsPaused(false);
       setScreen('online-room');
     },
@@ -284,6 +449,12 @@ export default function App() {
         launchVersusDuel(topic, 'manual', false);
         return;
       }
+      activeMatchRewardKeyRef.current = null;
+      setMatchRewardState({
+        status: 'idle',
+        matchKey: null,
+        result: null,
+      });
       setSelectedTopic(topic);
       setRunKey((k) => k + 1);
       setIsPaused(false);
@@ -300,24 +471,73 @@ export default function App() {
     [launchVersusDuel]
   );
 
-  const handleGameFinish = useCallback((summary: GameSummary) => {
-    const previousStats = loadPlayerStats();
-    const isNewInfiniteRecord =
-      summary.gameMode === 'infinite' &&
-      summary.maxLevelReached > 0 &&
-      summary.maxLevelReached > previousStats.infiniteBestFloor;
+  const handleGameFinish = useCallback(
+    (summary: GameSummary) => {
+      const isAccountSession = Boolean(
+        authSession.authenticated && authSession.player?.id
+      );
 
-    const finalSummary: GameSummary = {
-      ...summary,
-      isNewInfiniteRecord,
-    };
+      let finalSummary: GameSummary = {
+        ...summary,
+        isNewInfiniteRecord: false,
+      };
 
-    const updatedStats = saveGameSummary(finalSummary);
-    setStats(updatedStats);
-    setLastSummary(finalSummary);
-    setIsPaused(false);
-    setScreen('results');
-  }, []);
+      if (!isAccountSession) {
+        const previousStats = loadPlayerStats();
+        const isNewInfiniteRecord =
+          summary.gameMode === 'infinite' &&
+          summary.maxLevelReached > 0 &&
+          summary.maxLevelReached > previousStats.infiniteBestFloor;
+        finalSummary = {
+          ...summary,
+          isNewInfiniteRecord,
+        };
+        const updatedStats = saveGameSummary(finalSummary);
+        setStats(updatedStats);
+      }
+
+      setLastSummary(finalSummary);
+      setIsPaused(false);
+      setScreen('results');
+
+      const ownerPrefix = isAccountSession
+        ? authSession.player!.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) ||
+          'acct'
+        : 'guest';
+      const playedAtMs = Date.parse(finalSummary.playedAt) || Date.now();
+      const idempotencyKey =
+        `solo_${ownerPrefix}_${playedAtMs}_${runKey}`.slice(0, 96);
+
+      activeMatchRewardKeyRef.current = idempotencyKey;
+      setMatchRewardState({
+        status: 'pending',
+        matchKey: idempotencyKey,
+        result: null,
+      });
+
+      void economy
+        .recordSoloMatch(finalSummary, idempotencyKey)
+        .then((rewardResult) => {
+          if (activeMatchRewardKeyRef.current === idempotencyKey) {
+            if (
+              isAccountSession &&
+              rewardResult.ok &&
+              finalSummary.gameMode === 'infinite'
+            ) {
+              setAccountInfiniteBestFloor((prev) =>
+                Math.max(prev, finalSummary.maxLevelReached)
+              );
+            }
+            setMatchRewardState({
+              status: 'resolved',
+              matchKey: idempotencyKey,
+              result: rewardResult,
+            });
+          }
+        });
+    },
+    [authSession, economy, runKey]
+  );
 
   const handleVersusFinish = useCallback(
     (summary: VersusMatchSummary) => {
@@ -336,6 +556,12 @@ export default function App() {
 
   const handlePlayAgain = useCallback(() => {
     soundEngine.play('select');
+    activeMatchRewardKeyRef.current = null;
+    setMatchRewardState({
+      status: 'idle',
+      matchKey: null,
+      result: null,
+    });
     setRunKey((k) => k + 1);
     setIsPaused(false);
     setScreen('playing');
@@ -364,14 +590,16 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen w-full bg-[#101426] text-[#F2E8D5]">
+    <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
       {screen === 'title' && (
         <TitleScreen
+          activeAvatarId={activeAvatarId}
           onPlay={() => {
             soundEngine.play('select');
             setScreen('select-mode');
           }}
-          onOpenOnlineRoom={() => handleOpenOnlineRoom('versus')}
+          onOpenAvatars={() => handleOpenAvatars('title')}
+          onOpenOnlineRoom={() => handleOpenOnlineRoom('versus', '', 'title')}
           onOpenStats={() => {
             soundEngine.play('select');
             setActiveModal('stats');
@@ -390,13 +618,92 @@ export default function App() {
         />
       )}
 
-      {screen === 'select-mode' && (
+      {screen !== 'title' && (
+        <LazyRouteBoundary
+          resetKey={`${screen}:${runKey}:${onlineRoomCode}`}
+          onFallbackToMenu={() => {
+            setIsPaused(false);
+            setOnlineRoomCode('');
+            setOnlineReturnScreen('title');
+            setOnlineBodyState('title');
+            setScreen('title');
+          }}
+        >
+          <Suspense
+            fallback={
+              <ScreenLoadingFallback
+                label={
+                  screen === 'online-room'
+                    ? 'CONECTANDO SALA...'
+                    : screen === 'avatars'
+                      ? 'CARGANDO AVATARES...'
+                      : screen === 'playing' ||
+                          screen === 'versus-playing' ||
+                          screen === 'survival-playing'
+                        ? 'PREPARANDO TORRE...'
+                        : 'CARGANDO PANTALLA...'
+                }
+              />
+            }
+          >
+            {screen === 'avatars' && (
+              <AvatarStoreScreen
+                activeAvatarId={activeAvatarId}
+                onSelectAvatar={async (id) => {
+                  const res = await economy.selectActiveAvatar(id);
+                  if (res.ok) {
+                    soundEngine.play('select');
+                  }
+                  return res;
+                }}
+                economyMode={economy.mode}
+                economyPlayerId={economy.playerId}
+                balance={economy.balance}
+                currencyName={economy.currencyName}
+                syncStatus={economy.syncStatus}
+                syncError={economy.syncError}
+                syncErrorCode={economy.syncErrorCode}
+                economyNotice={economy.notice}
+                unlockedAvatarIds={economy.unlockedAvatarIds}
+                transactions={economy.transactions}
+                onPurchaseAvatar={async (id) => {
+                  const res = await economy.purchaseAvatar(id);
+                  if (res.ok) {
+                    soundEngine.play('victory');
+                  }
+                  return res;
+                }}
+                onRefreshEconomy={economy.refreshEconomy}
+                onLoadTransactions={economy.loadTransactions}
+                onBack={() => {
+                  soundEngine.play('select');
+                  setScreen(avatarReturnScreen);
+                }}
+                onQuickPlayClassic={() => {
+                  soundEngine.play('select');
+                  setGameMode('classic');
+                  setScreen('select-topic');
+                }}
+                onOpenSettings={() => {
+                  soundEngine.play('select');
+                  setActiveModal('settings');
+                }}
+                soundEnabled={headerAudioActive}
+                onToggleSound={handleToggleSound}
+              />
+            )}
+
+            {screen === 'select-mode' && (
         <ModeSelector
           stats={stats}
           versusSession={versusSession}
           survivalConfig={survivalConfig}
+          activeAvatarId={activeAvatarId}
           onSelectMode={handleSelectMode}
-          onOpenOnlineRoom={(mode) => handleOpenOnlineRoom(mode ?? 'versus')}
+          onOpenAvatars={() => handleOpenAvatars('select-mode')}
+          onOpenOnlineRoom={(mode) =>
+            handleOpenOnlineRoom(mode ?? 'versus', '', 'select-mode')
+          }
           onBack={() => {
             soundEngine.play('select');
             setScreen('title');
@@ -426,7 +733,9 @@ export default function App() {
             setGameMode('versus');
             setScreen('select-topic');
           }}
-          onOpenOnlineVersus={() => handleOpenOnlineRoom('versus')}
+          onOpenOnlineVersus={() =>
+            handleOpenOnlineRoom('versus', '', 'versus-setup')
+          }
           onBack={() => {
             soundEngine.play('select');
             setScreen('select-mode');
@@ -518,7 +827,12 @@ export default function App() {
           gameMode={gameMode}
           topic={selectedTopic}
           settings={settings}
-          infiniteBestFloor={stats.infiniteBestFloor}
+          activeAvatarId={activeAvatarId}
+          infiniteBestFloor={
+            economy.mode === 'account'
+              ? accountInfiniteBestFloor
+              : stats.infiniteBestFloor
+          }
           runKey={runKey}
           soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
@@ -556,7 +870,23 @@ export default function App() {
       {screen === 'results' && lastSummary && (
         <ResultsScreen
           summary={lastSummary}
-          infiniteBestFloor={stats.infiniteBestFloor}
+          activeAvatarId={activeAvatarId}
+          infiniteBestFloor={
+            economy.mode === 'account'
+              ? accountInfiniteBestFloor
+              : stats.infiniteBestFloor
+          }
+          matchReward={matchRewardState.result}
+          matchRewardPending={matchRewardState.status === 'pending'}
+          economyMode={economy.mode}
+          currentBalance={economy.balance}
+          onOpenAvatars={() => handleOpenAvatars('results')}
+          soundEnabled={headerAudioActive}
+          onToggleSound={handleToggleSound}
+          onOpenSettings={() => {
+            soundEngine.play('select');
+            setActiveModal('settings');
+          }}
           onPlayAgain={handlePlayAgain}
           onChangeTopic={() => {
             soundEngine.play('select');
@@ -573,6 +903,12 @@ export default function App() {
         <VersusResultsScreen
           summary={lastVersusSummary}
           session={versusSession}
+          soundEnabled={headerAudioActive}
+          onToggleSound={handleToggleSound}
+          onOpenSettings={() => {
+            soundEngine.play('select');
+            setActiveModal('settings');
+          }}
           onRematch={handleVersusRematch}
           onSpinRoulette={() => {
             soundEngine.play('select');
@@ -599,7 +935,9 @@ export default function App() {
           config={survivalConfig}
           onUpdateConfig={handleUpdateSurvivalConfig}
           onStartMatch={handleStartSurvivalMatch}
-          onOpenOnlineSurvival={() => handleOpenOnlineRoom('survival')}
+          onOpenOnlineSurvival={() =>
+            handleOpenOnlineRoom('survival', '', 'survival-setup')
+          }
           onBack={() => {
             soundEngine.play('select');
             setScreen('select-mode');
@@ -633,6 +971,12 @@ export default function App() {
       {screen === 'survival-results' && lastSurvivalSummary && (
         <SurvivalResultsScreen
           summary={lastSurvivalSummary}
+          soundEnabled={headerAudioActive}
+          onToggleSound={handleToggleSound}
+          onOpenSettings={() => {
+            soundEngine.play('select');
+            setActiveModal('settings');
+          }}
           onPlayAgain={handleStartSurvivalMatch}
           onEditSetup={() => {
             soundEngine.play('select');
@@ -645,44 +989,65 @@ export default function App() {
         />
       )}
 
-      {screen === 'online-room' && (
-        <OnlineRoomScreen
-          initialMode={onlineRoomMode}
-          initialRoomCode={onlineRoomCode}
-          soundEnabled={headerAudioActive}
-          onToggleSound={handleToggleSound}
-          onOpenSettings={() => {
-            soundEngine.play('select');
-            setActiveModal('settings');
-          }}
-          onExit={() => {
-            soundEngine.play('select');
-            setOnlineRoomCode('');
-            setScreen('title');
-          }}
-        />
+            {screen === 'online-room' && (
+              <OnlineRoomScreen
+                initialMode={onlineRoomMode}
+                initialRoomCode={onlineRoomCode}
+                soundEnabled={headerAudioActive}
+                onToggleSound={handleToggleSound}
+                onOpenSettings={() => {
+                  soundEngine.play('select');
+                  setActiveModal('settings');
+                }}
+                onBodyStateChange={setOnlineBodyState}
+                onExit={() => {
+                  soundEngine.play('select');
+                  const target = onlineReturnScreen;
+                  setOnlineRoomCode('');
+                  setOnlineReturnScreen('title');
+                  setOnlineBodyState('title');
+                  setScreen(target);
+                }}
+              />
+            )}
+          </Suspense>
+        </LazyRouteBoundary>
       )}
 
-      {activeModal === 'stats' && (
-        <StatsModal stats={stats} onClose={() => setActiveModal('none')} />
-      )}
+      {activeModal !== 'none' && (
+        <LazyRouteBoundary
+          resetKey={`modal:${activeModal}`}
+          onFallbackToMenu={() => setActiveModal('none')}
+        >
+          <Suspense fallback={<ModalLoadingFallback />}>
+            {activeModal === 'stats' && (
+              <StatsModal
+                stats={stats}
+                authSession={authSession}
+                onAuthSessionChange={setAuthSession}
+                onClose={() => setActiveModal('none')}
+              />
+            )}
 
-      {activeModal === 'how-to-play' && (
-        <HowToPlayModal onClose={() => setActiveModal('none')} />
-      )}
+            {activeModal === 'how-to-play' && (
+              <HowToPlayModal onClose={() => setActiveModal('none')} />
+            )}
 
-      {activeModal === 'settings' && (
-        <SettingsModal
-          settings={settings}
-          onUpdateSettings={setSettings}
-          onClearStats={handleClearStats}
-          onClose={() => setActiveModal('none')}
-        />
+            {activeModal === 'settings' && (
+              <SettingsModal
+                settings={settings}
+                onUpdateSettings={setSettings}
+                onClearStats={handleClearStats}
+                onClose={() => setActiveModal('none')}
+              />
+            )}
+          </Suspense>
+        </LazyRouteBoundary>
       )}
 
       <div
         aria-label={`Versión del juego ${APP_VERSION}`}
-        className="pointer-events-none fixed bottom-2 right-2.5 z-40 select-none font-pixel-arcade text-[9px] tracking-[0.12em] text-[#A6B4CC]/70 drop-shadow-[0_1px_2px_rgba(8,11,22,0.9)]"
+        className="app-version-badge pointer-events-none fixed z-40 select-none font-pixel-arcade text-[9px] tracking-[0.12em] text-[#A6B4CC]/70 drop-shadow-[0_1px_2px_rgba(8,11,22,0.9)]"
       >
         v{APP_VERSION}
       </div>

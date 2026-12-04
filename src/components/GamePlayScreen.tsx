@@ -20,6 +20,13 @@ import {
   loadRecentQuestionIds,
   recordRecentQuestions,
 } from '../game/storage';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
+import { useIsDesktopLg } from '../hooks/useIsDesktopLg';
+import {
+  focusAnswerInputIfDesktop,
+  useMobileKeyboardViewport,
+} from '../hooks/useMobileKeyboardViewport';
+import { useShakeAnimation } from '../hooks/useShakeAnimation';
 import type {
   GameMode,
   GameSettings,
@@ -37,6 +44,7 @@ import {
   fetchInfiniteNextQuestions,
   validatePlayerAnswer,
 } from '../services/api';
+import { LocalCountdownDisplay } from './CountdownDisplay';
 import { TopicIntroCover } from './TopicIntroCover';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 
@@ -44,6 +52,7 @@ interface GamePlayScreenProps {
   gameMode: GameMode;
   topic: TopicDefinition;
   settings: GameSettings;
+  activeAvatarId?: string;
   infiniteBestFloor: number;
   runKey: number;
   soundEnabled: boolean;
@@ -62,15 +71,12 @@ type FeedbackState =
   | { type: 'error'; message: string }
   | { type: 'timeout'; message: string };
 
-const TIMER_SEGMENTS = Array.from(
-  { length: QUESTION_TIME_LIMIT_SECONDS },
-  (_, idx) => idx + 1
-);
 
 export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   gameMode,
   topic,
   settings,
+  activeAvatarId,
   infiniteBestFloor,
   runKey,
   soundEnabled,
@@ -87,9 +93,8 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const [isPrefetching, setIsPrefetching] = useState(false);
 
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [timeLeftMs, setTimeLeftMs] = useState(
-    QUESTION_TIME_LIMIT_SECONDS * 1000
-  );
+  const [timerResetKey, setTimerResetKey] = useState(0);
+  const [isTimerUrgent, setIsTimerUrgent] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [isValidating, setIsValidating] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -98,6 +103,8 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const [isPaused, setIsPaused] = useState(false);
   const [showIntroCover, setShowIntroCover] = useState(true);
   const [shakeTrigger, setShakeTrigger] = useState(0);
+  const isFormShaking = useShakeAnimation(shakeTrigger);
+  const isDesktopLg = useIsDesktopLg();
 
   const [usedAnswers, setUsedAnswers] = useState<UsedAnswerRecord[]>([]);
   const [outcomes, setOutcomes] = useState<LevelOutcome[]>([]);
@@ -105,7 +112,17 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const [feedback, setFeedback] = useState<FeedbackState>({ type: 'idle' });
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const lastTickSecondRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const pauseDialogRef = useRef<HTMLDivElement | null>(null);
+  const { ensureFormVisible } = useMobileKeyboardViewport(formRef);
+  const handleClosePause = useCallback(() => setIsPaused(false), []);
+  useDialogFocusTrap({
+    isOpen: isPaused,
+    containerRef: pauseDialogRef,
+    onClose: handleClosePause,
+  });
+  const refocusAfterValidationRef = useRef<'none' | 'focus' | 'select'>('none');
+  const remainingMsRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS * 1000);
   const finishedRef = useRef(false);
   const transitionTimeoutRef = useRef<number | null>(null);
   const prefetchInFlightRef = useRef(false);
@@ -115,6 +132,12 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
 
   questionsRef.current = questions;
   usedAnswersRef.current = usedAnswers;
+
+  const resetFloorTimer = useCallback(() => {
+    remainingMsRef.current = QUESTION_TIME_LIMIT_SECONDS * 1000;
+    setIsTimerUrgent(false);
+    setTimerResetKey((k) => k + 1);
+  }, []);
 
   // Sync pause state with document.body.dataset.state via parent
   useEffect(() => {
@@ -135,6 +158,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     runSessionRef.current += 1;
     finishedRef.current = false;
     prefetchInFlightRef.current = false;
+    refocusAfterValidationRef.current = 'none';
 
     if (transitionTimeoutRef.current !== null) {
       window.clearTimeout(transitionTimeoutRef.current);
@@ -142,7 +166,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     }
 
     setCurrentIndex(0);
-    setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
+    resetFloorTimer();
     setInputValue('');
     setUsedAnswers([]);
     setOutcomes([]);
@@ -155,7 +179,6 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     setCelebrateSummit(false);
     setIsPaused(false);
     setShowIntroCover(true);
-    lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
 
     const recentIds = loadRecentQuestionIds(topic.id);
 
@@ -288,7 +311,8 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const currentQuestion = questions[currentIndex] ?? null;
   const waitingForNextFloor = isInfinite && !loading && !currentQuestion;
 
-  // Auto-focus answer input on level start or unpause
+  // Auto-focus answer input on desktop fine-pointer devices only, OR restore focus
+  // after an explicit user submission fails validation (once disabled clears in DOM)
   useEffect(() => {
     if (
       !showIntroCover &&
@@ -298,7 +322,16 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       !isTransitioning &&
       !isValidating
     ) {
-      inputRef.current?.focus();
+      const pendingRefocus = refocusAfterValidationRef.current;
+      if (pendingRefocus !== 'none') {
+        refocusAfterValidationRef.current = 'none';
+        if (pendingRefocus === 'select') {
+          inputRef.current?.select();
+        }
+        inputRef.current?.focus();
+        return;
+      }
+      focusAnswerInputIfDesktop(inputRef.current);
     }
   }, [
     showIntroCover,
@@ -427,8 +460,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         }
 
         setCurrentIndex((prev) => prev + 1);
-        setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
-        lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+        resetFloorTimer();
         setInputValue('');
         setAttemptsOnLevel(0);
         setFeedback({ type: 'idle' });
@@ -443,97 +475,29 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     isInfinite,
     isTransitioning,
     outcomes,
+    resetFloorTimer,
     settings.timeoutMode,
     topic.id,
   ]);
 
-  // Real-time countdown timer
-  useEffect(() => {
-    if (
-      showIntroCover ||
-      loading ||
-      waitingForNextFloor ||
-      isPaused ||
-      isValidating ||
-      isTransitioning ||
-      !currentQuestion ||
-      finishedRef.current
-    ) {
-      return;
-    }
 
-    let lastNow = performance.now();
-    const intervalId = window.setInterval(() => {
-      const now = performance.now();
-      const delta = Math.min(now - lastNow, 250);
-      lastNow = now;
-
-      setTimeLeftMs((prev) => {
-        const next = Math.max(0, prev - delta);
-        const nextSec = Math.ceil(next / 1000);
-
-        if (nextSec <= 7 && nextSec > 0 && nextSec < lastTickSecondRef.current) {
-          lastTickSecondRef.current = nextSec;
-          soundEngine.playCountdownTension(nextSec);
-        }
-
-        if (next <= 0) {
-          window.clearInterval(intervalId);
-        }
-        return next;
-      });
-    }, 80);
-
-    return () => window.clearInterval(intervalId);
-  }, [
-    showIntroCover,
-    loading,
-    waitingForNextFloor,
-    isPaused,
-    isValidating,
-    isTransitioning,
-    currentQuestion,
-  ]);
-
-  // Trigger timeout handler once time hits 0
-  useEffect(() => {
-    if (
-      !showIntroCover &&
-      !loading &&
-      !waitingForNextFloor &&
-      !isTransitioning &&
-      !finishedRef.current &&
-      currentQuestion &&
-      timeLeftMs <= 0
-    ) {
-      handleTimeout();
-    }
-  }, [
-    showIntroCover,
-    timeLeftMs,
-    loading,
-    waitingForNextFloor,
-    isTransitioning,
-    currentQuestion,
-    handleTimeout,
-  ]);
-
-  // Escape key toggles Pause cleanly
+  // Escape key opens Pause cleanly (closing Escape is handled by useDialogFocusTrap)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key === 'Escape' &&
+        !isPaused &&
         !showIntroCover &&
         !loading &&
         !finishedRef.current
       ) {
         event.preventDefault();
-        setIsPaused((prev) => !prev);
+        setIsPaused(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loading, showIntroCover]);
+  }, [isPaused, loading, showIntroCover]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -574,40 +538,40 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     if (finishedRef.current) return;
 
     if (verdict.connectionError) {
+      refocusAfterValidationRef.current = 'focus';
       setFeedback({
         type: 'error',
         message: verdict.reason,
       });
-      inputRef.current?.focus();
       return;
     }
 
     if (verdict.alreadyUsed) {
       soundEngine.play('duplicate');
+      refocusAfterValidationRef.current = 'select';
       setFeedback({
         type: 'duplicate',
         message: verdict.reason,
       });
       setShakeTrigger((n) => n + 1);
-      inputRef.current?.select();
-      inputRef.current?.focus();
       return;
     }
 
     if (!verdict.isValid) {
       soundEngine.play('incorrect');
+      refocusAfterValidationRef.current = 'select';
       setFeedback({
         type: 'invalid',
         message: verdict.reason,
       });
       setShakeTrigger((n) => n + 1);
-      inputRef.current?.select();
-      inputRef.current?.focus();
       return;
     }
 
+    refocusAfterValidationRef.current = 'none';
+
     // Valid answer!
-    const remainingSec = Math.ceil(timeLeftMs / 1000);
+    const remainingSec = Math.ceil(remainingMsRef.current / 1000);
     const timeUsedSec = Math.max(
       1,
       QUESTION_TIME_LIMIT_SECONDS - remainingSec
@@ -686,20 +650,19 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       soundEngine.play('victory');
       transitionTimeoutRef.current = window.setTimeout(() => {
         finalizeMatch(nextOutcomes, nextUsed);
-      }, 1150);
+      }, 1850);
     } else {
       soundEngine.play('correct');
       transitionTimeoutRef.current = window.setTimeout(() => {
         soundEngine.play('levelUp');
         setCurrentIndex((prev) => prev + 1);
-        setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
-        lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+        resetFloorTimer();
         setInputValue('');
         setAttemptsOnLevel(0);
         setFeedback({ type: 'idle' });
         setAscendingLevel(null);
         setIsTransitioning(false);
-      }, 780);
+      }, 1220);
     }
   };
 
@@ -765,9 +728,54 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     [isInfinite, usedAnswers]
   );
 
-  const secondsDisplay = Math.ceil(timeLeftMs / 1000);
-  const isUrgent =
-    secondsDisplay <= 7 && !isTransitioning && !loading && !waitingForNextFloor;
+  const isTimerRunning =
+    !showIntroCover &&
+    !loading &&
+    !waitingForNextFloor &&
+    !isPaused &&
+    !isValidating &&
+    !isTransitioning &&
+    Boolean(currentQuestion) &&
+    !finishedRef.current;
+
+  const suppressUrgent = isTransitioning || loading || waitingForNextFloor;
+  const isUrgent = isTimerUrgent && !suppressUrgent;
+
+  const countdownHeaderLeft = useMemo(
+    () => (
+      <div className="flex items-center gap-2">
+        {isExtremeFloor && <PixelIcon name="flame" size={18} />}
+        <span
+          className={`font-pixel-title text-xs sm:text-sm px-text-shadow ${
+            isExtremeFloor ? 'text-[#F0C66A]' : 'text-[#77D8D5]'
+          }`}
+        >
+          {isInfinite
+            ? `PISO ${activeFloorNumber}`
+            : `NIVEL ${currentQuestion?.level ?? activeFloorNumber}`}
+        </span>
+        <span aria-hidden="true" className="text-[#8993A8]">
+          ·
+        </span>
+        <span className="font-pixel-hud text-xl leading-none text-[#D8CCB6] uppercase">
+          {currentQuestion?.difficulty ??
+            getDifficultyForLevel(activeFloorNumber)}
+        </span>
+      </div>
+    ),
+    [
+      isExtremeFloor,
+      isInfinite,
+      activeFloorNumber,
+      currentQuestion?.level,
+      currentQuestion?.difficulty,
+    ]
+  );
+
+  const isInputInvalid =
+    feedback.type === 'invalid' ||
+    feedback.type === 'duplicate' ||
+    feedback.type === 'error';
 
   const inputStateClass =
     feedback.type === 'invalid' ||
@@ -784,18 +792,19 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         topic={topic}
         modeLabel={isInfinite ? 'Modo Infinito' : 'Torre Clásica'}
         source="manual"
+        activeAvatarId={activeAvatarId}
         onComplete={() => setShowIntroCover(false)}
       />
     );
   }
 
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       {/* 16-Bit Atmospheric Night Pagoda Backdrop */}
       <PixelSceneBackdrop variant="arena" dimLevel="deep" />
 
       {/* Retro Game HUD Top Bar */}
-      <div className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-2.5 sm:px-8">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-3.5 py-2 sm:px-8 sm:py-2.5">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
           {/* Topic Emblem + Floor + Difficulty */}
           <div className="min-w-0 flex items-center gap-2.5">
@@ -869,7 +878,6 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
 
             <button
               type="button"
-              tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onToggleSound();
@@ -882,11 +890,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
 
             <button
               type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setIsPaused(true);
-              }}
+              onClick={() => setIsPaused(true)}
               aria-label="Pausar partida"
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
@@ -894,10 +898,17 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Main Arena */}
-      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-5 sm:px-8 sm:py-7">
+      <main className="keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-3.5 py-3 sm:px-8 sm:py-6">
+        {!loading && currentQuestion && (
+          <p role="status" aria-live="polite" className="sr-only">
+            {isInfinite
+              ? `Piso ${activeFloorNumber}, dificultad ${currentQuestion.difficulty}.`
+              : `Nivel ${currentQuestion.level} de ${TOTAL_TOWER_LEVELS}, dificultad ${currentQuestion.difficulty}.`}
+          </p>
+        )}
         {loading ? (
           <div className="rpg-panel mx-auto flex max-w-md flex-col items-center justify-center px-8 py-12 text-center">
             <PixelIcon name="hourglass" size={40} className="animate-px-float" />
@@ -909,106 +920,46 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
             </p>
           </div>
         ) : (
-          <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
-            {/* Mobile Compact Horizontal Pagoda */}
-            <div className="lg:hidden">
-              <TowerVisual
-                tiers={towerTiers}
-                variant="horizontal"
-                gameMode={gameMode}
-                topicId={topic.id}
-                isUrgent={isUrgent}
-                totalCompletedCount={completedTotal}
-                bestInfiniteFloor={infiniteBestFloor}
-                ascendingLevel={ascendingLevel}
-                celebrateSummit={celebrateSummit}
-              />
-            </div>
+          <div className="flex flex-col gap-3 sm:gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
+            {/* Mobile Compact Horizontal Pagoda (mounted only below lg breakpoint) */}
+            {!isDesktopLg && (
+              <div className="lg:hidden">
+                <TowerVisual
+                  tiers={towerTiers}
+                  variant="horizontal"
+                  gameMode={gameMode}
+                  topicId={topic.id}
+                  activeAvatarId={activeAvatarId}
+                  isUrgent={isUrgent}
+                  totalCompletedCount={completedTotal}
+                  bestInfiniteFloor={infiniteBestFloor}
+                  ascendingLevel={ascendingLevel}
+                  celebrateSummit={celebrateSummit}
+                />
+              </div>
+            )}
 
             {/* LEFT / PRIMARY PROTAGONIST RPG DIALOGUE STAGE: Timer + Question + Input */}
             <section
               aria-label="Pregunta actual y respuesta"
-              className={`flex flex-col p-5 sm:p-7 ${
+              className={`flex flex-col p-3.5 sm:p-6 lg:p-7 ${
                 isExtremeFloor ? 'rpg-panel-gold' : 'rpg-panel-cyan'
               }`}
             >
-              {/* Timer Header Row */}
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2">
-                  {isExtremeFloor && <PixelIcon name="flame" size={18} />}
-                  <span
-                    className={`font-pixel-title text-xs sm:text-sm px-text-shadow ${
-                      isExtremeFloor ? 'text-[#F0C66A]' : 'text-[#77D8D5]'
-                    }`}
-                  >
-                    {isInfinite
-                      ? `PISO ${activeFloorNumber}`
-                      : `NIVEL ${currentQuestion?.level ?? activeFloorNumber}`}
-                  </span>
-                  <span aria-hidden="true" className="text-[#8993A8]">
-                    ·
-                  </span>
-                  <span className="font-pixel-hud text-xl leading-none text-[#D8CCB6] uppercase">
-                    {currentQuestion?.difficulty ??
-                      getDifficultyForLevel(activeFloorNumber)}
-                  </span>
-                </div>
-
-                {/* Prominent Pixel HUD Countdown */}
-                <div
-                  data-testid="countdown-timer"
-                  role="timer"
-                  aria-live="off"
-                  className={`rpg-inset flex items-center gap-2 px-3 py-1 font-pixel-hud text-3xl sm:text-4xl leading-none ${
-                    waitingForNextFloor
-                      ? 'text-[#8993A8]'
-                      : isUrgent
-                        ? 'animate-px-urgent border-[#D87872]'
-                        : isExtremeFloor
-                          ? 'text-[#F0C66A]'
-                          : 'text-[#77D8D5]'
-                  }`}
-                >
-                  <PixelIcon
-                    name="clock"
-                    size={20}
-                    className={isUrgent ? 'animate-px-float' : ''}
-                  />
-                  <span>{secondsDisplay}s</span>
-                </div>
-              </div>
-
-              {/* 30-Segment Crisp Pixel Progress Bar */}
-              <div
-                aria-hidden="true"
-                className="mt-3 grid gap-[2px] border-2 border-[#080B16] bg-[#101426] p-[3px]"
-                style={{
-                  gridTemplateColumns: `repeat(${QUESTION_TIME_LIMIT_SECONDS}, minmax(0, 1fr))`,
-                }}
-              >
-                {TIMER_SEGMENTS.map((seg) => {
-                  const isFilled = seg <= secondsDisplay && !waitingForNextFloor;
-                  let segColor = 'bg-[#151B32]';
-                  if (isFilled) {
-                    if (isUrgent) {
-                      segColor = 'bg-[#D87872]';
-                    } else if (isExtremeFloor) {
-                      segColor = seg > 18 ? 'bg-[#F0C66A]' : 'bg-[#D87872]';
-                    } else if (seg <= 7) {
-                      segColor = 'bg-[#F0C66A]';
-                    } else {
-                      segColor = 'bg-[#39B9D0]';
-                    }
-                  }
-                  return <span key={seg} className={`block h-2.5 ${segColor}`} />;
-                })}
-              </div>
-
-              {isUrgent && (
-                <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.12em] uppercase text-[#F2ACA6] animate-px-urgent">
-                  ¡ÚLTIMOS SEGUNDOS!
-                </p>
-              )}
+              <LocalCountdownDisplay
+                resetKey={timerResetKey}
+                isRunning={isTimerRunning}
+                isWaiting={waitingForNextFloor}
+                suppressUrgent={suppressUrgent}
+                remainingMsRef={remainingMsRef}
+                onTimeout={handleTimeout}
+                onUrgentChange={setIsTimerUrgent}
+                headerLeft={countdownHeaderLeft}
+                timerTextClass={
+                  isExtremeFloor ? 'text-[#F0C66A]' : 'text-[#77D8D5]'
+                }
+                barTheme={isExtremeFloor ? 'extreme' : 'classic'}
+              />
 
               {waitingForNextFloor ? (
                 <div
@@ -1030,10 +981,10 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
               ) : currentQuestion ? (
                 <>
                   {/* Protagonist Question Text inside Recessed Dialogue Box */}
-                  <div className="rpg-inset mt-6 mb-6 min-h-[112px] sm:min-h-[128px] flex items-center px-5 py-5">
+                  <div className="rpg-inset landscape-compact-question mt-3 mb-3.5 sm:mt-5 sm:mb-5 lg:mt-6 lg:mb-6 min-h-[76px] sm:min-h-[112px] lg:min-h-[128px] flex items-center px-3.5 py-3 sm:px-5 sm:py-5">
                     <h1
                       data-testid="question-prompt"
-                      className="font-pixel-body text-[21px] sm:text-[26px] font-bold leading-[1.42] text-[#FFFDF7]"
+                      className="font-pixel-body text-[18px] sm:text-[24px] lg:text-[26px] font-bold leading-[1.35] sm:leading-[1.42] text-[#FFFDF7]"
                     >
                       {currentQuestion.prompt}
                     </h1>
@@ -1041,29 +992,28 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
 
                   {/* Retro Answer Input Form */}
                   <form
+                    ref={formRef}
                     onSubmit={handleSubmit}
-                    key={shakeTrigger}
-                    className={
-                      feedback.type === 'invalid' ||
-                      feedback.type === 'duplicate'
-                        ? 'animate-shake'
-                        : ''
-                    }
+                    className={`keyboard-scroll-target ${isFormShaking ? 'animate-shake' : ''}`.trim()}
                   >
                     <label htmlFor="answer-input" className="sr-only">
                       Escribe tu respuesta para el{' '}
                       {isInfinite ? 'piso' : 'nivel'} {currentQuestion.level}
                     </label>
-                    <div className="flex flex-col gap-3 sm:flex-row">
+                    <div className="flex flex-col gap-2.5 sm:gap-3 sm:flex-row">
                       <input
                         ref={inputRef}
                         id="answer-input"
                         type="text"
+                        enterKeyHint="send"
                         autoComplete="off"
                         autoCorrect="off"
                         spellCheck={false}
                         disabled={isValidating || isTransitioning || isPaused}
+                        aria-invalid={isInputInvalid || undefined}
+                        aria-describedby="gameplay-feedback-banner"
                         value={inputValue}
+                        onFocus={ensureFormVisible}
                         onChange={(e) => {
                           setInputValue(e.target.value);
                           if (
@@ -1075,13 +1025,13 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
                           }
                         }}
                         placeholder="Escribe tu respuesta..."
-                        className={`rpg-input min-h-[54px] flex-1 px-4 py-3 text-lg sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
+                        className={`rpg-input min-h-[50px] sm:min-h-[54px] flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
                       />
 
                       <button
                         type="submit"
                         disabled={isValidating || isTransitioning || isPaused}
-                        className="rpg-btn rpg-btn-gold min-h-[52px] px-5 py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0"
+                        className="rpg-btn rpg-btn-gold min-h-[48px] sm:min-h-[52px] px-5 py-2.5 sm:py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0"
                       >
                         {isValidating ? (
                           <>
@@ -1105,8 +1055,9 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
 
                   {/* Inline Retro RPG Status Feedback Banner */}
                   <div
+                    id="gameplay-feedback-banner"
                     aria-live="polite"
-                    className="mt-4 min-h-[48px] flex items-center"
+                    className="mt-3 sm:mt-4 min-h-[44px] sm:min-h-[48px] flex items-center"
                   >
                     {feedback.type === 'accepted' && (
                       <div className="rpg-panel-green flex w-full items-center justify-between gap-3 px-4 py-2.5 text-sm sm:text-base text-[#7FB5A4]">
@@ -1167,20 +1118,23 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
               ) : null}
             </section>
 
-            {/* CENTER SPINE (Desktop): Reactive 7-Level Pixel Pagoda Tower */}
-            <div className="hidden lg:flex lg:justify-center">
-              <TowerVisual
-                tiers={towerTiers}
-                variant="vertical"
-                gameMode={gameMode}
-                topicId={topic.id}
-                isUrgent={isUrgent}
-                totalCompletedCount={completedTotal}
-                bestInfiniteFloor={infiniteBestFloor}
-                ascendingLevel={ascendingLevel}
-                celebrateSummit={celebrateSummit}
-              />
-            </div>
+            {/* CENTER SPINE (Desktop): Reactive 7-Level Pixel Pagoda Tower (mounted only at lg+) */}
+            {isDesktopLg && (
+              <div className="hidden lg:flex lg:justify-center">
+                <TowerVisual
+                  tiers={towerTiers}
+                  variant="vertical"
+                  gameMode={gameMode}
+                  topicId={topic.id}
+                  activeAvatarId={activeAvatarId}
+                  isUrgent={isUrgent}
+                  totalCompletedCount={completedTotal}
+                  bestInfiniteFloor={infiniteBestFloor}
+                  ascendingLevel={ascendingLevel}
+                  celebrateSummit={celebrateSummit}
+                />
+              </div>
+            )}
 
             {/* RIGHT LEDGER: Sealed / Used Answers Scroll */}
             <section
@@ -1233,15 +1187,19 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       {/* Retro RPG Pause Dialogue Modal */}
       {isPaused && (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="pause-modal-title"
           onClick={(e) => {
             if (e.target === e.currentTarget) setIsPaused(false);
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B16]/82 px-4"
+          className="modal-viewport-overlay fixed inset-x-0 z-50 flex items-start sm:items-center justify-center bg-[#080B16]/82 p-4 overflow-y-auto"
         >
-          <div className="rpg-panel w-full max-w-sm p-6">
+          <div
+            ref={pauseDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pause-modal-title"
+            className="rpg-panel my-auto w-full max-w-sm p-5 sm:p-6"
+          >
             <h2
               id="pause-modal-title"
               className="font-pixel-title text-base sm:text-lg text-[#F0C66A] px-text-shadow"
@@ -1260,7 +1218,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setIsPaused(false)}
-                className="rpg-btn rpg-btn-gold h-12 w-full font-pixel-title text-xs tracking-wider"
+                className="rpg-btn rpg-btn-gold min-h-[48px] w-full px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
                 <PixelIcon
                   name="play"
@@ -1276,59 +1234,63 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
                   setIsPaused(false);
                   onRestartRun();
                 }}
-                className="rpg-btn rpg-btn-slate h-11 w-full font-pixel-body text-base font-bold"
+                className="rpg-btn rpg-btn-slate min-h-[44px] w-full px-4 py-2 font-pixel-body text-base font-bold"
               >
                 <PixelIcon name="restart" size={16} />
                 Reiniciar torre
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPaused(false);
-                  const alreadyRecorded =
-                    currentQuestion &&
-                    outcomes.some((o) => o.level === currentQuestion.level);
-                  const finalOutcomes =
-                    currentQuestion && !alreadyRecorded
-                      ? [
-                          ...outcomes,
-                          {
-                            level: currentQuestion.level,
-                            prompt: currentQuestion.prompt,
-                            difficulty: currentQuestion.difficulty,
-                            status: 'failed' as const,
-                            timeUsedSeconds: Math.max(
-                              1,
-                              QUESTION_TIME_LIMIT_SECONDS -
-                                Math.ceil(timeLeftMs / 1000)
-                            ),
-                            timeRemainingSeconds: Math.ceil(timeLeftMs / 1000),
-                            basePoints: 0,
-                            speedBonus: 0,
-                            totalPoints: 0,
-                            attempts: attemptsOnLevel,
-                          },
-                        ]
-                      : outcomes;
-                  finalizeMatch(finalOutcomes, usedAnswers);
-                }}
-                className="rpg-btn rpg-btn-danger h-11 w-full font-pixel-body text-base font-bold"
-              >
-                <PixelIcon name="flag" size={16} />
-                Terminar y ver resultados
-              </button>
+              <div className="mt-1 border-t-2 border-[#394D70] pt-3 flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPaused(false);
+                    const alreadyRecorded =
+                      currentQuestion &&
+                      outcomes.some((o) => o.level === currentQuestion.level);
+                    const finalOutcomes =
+                      currentQuestion && !alreadyRecorded
+                        ? [
+                            ...outcomes,
+                            {
+                              level: currentQuestion.level,
+                              prompt: currentQuestion.prompt,
+                              difficulty: currentQuestion.difficulty,
+                              status: 'failed' as const,
+                              timeUsedSeconds: Math.max(
+                                1,
+                                QUESTION_TIME_LIMIT_SECONDS -
+                                  Math.ceil(remainingMsRef.current / 1000)
+                              ),
+                              timeRemainingSeconds: Math.ceil(
+                                remainingMsRef.current / 1000
+                              ),
+                              basePoints: 0,
+                              speedBonus: 0,
+                              totalPoints: 0,
+                              attempts: attemptsOnLevel,
+                            },
+                          ]
+                        : outcomes;
+                    finalizeMatch(finalOutcomes, usedAnswers);
+                  }}
+                  className="rpg-btn rpg-btn-danger min-h-[44px] w-full px-4 py-2 font-pixel-body text-base font-bold"
+                >
+                  <PixelIcon name="flag" size={16} />
+                  Terminar y ver resultados
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPaused(false);
-                  onExitToMenu();
-                }}
-                className="mt-1 h-10 w-full font-pixel-body text-sm font-bold text-[#AEBAD0] hover:text-[#F0C66A] cursor-pointer"
-              >
-                Volver al menú principal
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPaused(false);
+                    onExitToMenu();
+                  }}
+                  className="rpg-btn rpg-btn-slate min-h-[44px] w-full px-4 py-2 font-pixel-body text-sm font-bold text-[#D8CCB6]"
+                >
+                  Volver al menú principal
+                </button>
+              </div>
             </div>
           </div>
         </div>

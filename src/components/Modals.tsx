@@ -1,7 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { inspectLocalStatsForMigration } from '../game/storage';
 import type { GameSettings, PlayerStats } from '../game/types';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
+import { useMobileKeyboardViewport } from '../hooks/useMobileKeyboardViewport';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
+import {
+  fetchCloudMatchHistory,
+  fetchCloudProfileStats,
+  fetchCompetitiveRankings,
+  loginAccount,
+  logoutAccount,
+  migrateLocalStatsToAccount,
+  registerAccount,
+  type AuthSessionState,
+  type CloudMatchHistoryItem,
+  type CloudPlayerStats,
+  type CompetitiveRankingRow,
+} from '../services/persistenceApi';
 
 interface ModalShellProps {
   title: string;
@@ -16,35 +32,46 @@ const ModalShell: React.FC<ModalShellProps> = ({
   onClose,
   children,
 }) => {
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  useMobileKeyboardViewport();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const subtitleId = useId();
+
+  useDialogFocusTrap({
+    isOpen: true,
+    containerRef: dialogRef,
+    onClose,
+  });
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B16]/82 p-4 overflow-y-auto"
+      className="modal-viewport-overlay fixed inset-x-0 z-50 flex items-start sm:items-center justify-center bg-[#080B16]/82 p-3 sm:p-4 overflow-y-auto"
     >
-      <div className="rpg-panel my-auto w-full max-w-2xl p-5 sm:p-7">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={subtitle ? subtitleId : undefined}
+        className="rpg-panel my-auto w-full max-w-2xl p-4 sm:p-7"
+      >
         <div className="flex items-start justify-between gap-4 border-b-2 border-[#394D70] pb-4">
           <div>
-            <h2 className="font-pixel-title text-base sm:text-xl leading-snug text-[#F0C66A] px-text-shadow">
+            <h2
+              id={titleId}
+              className="font-pixel-title text-base sm:text-xl leading-snug text-[#F0C66A] px-text-shadow"
+            >
               {title.toUpperCase()}
             </h2>
             {subtitle && (
-              <p className="mt-1.5 font-pixel-body text-sm text-[#D8CCB6]">
+              <p
+                id={subtitleId}
+                className="mt-1.5 font-pixel-body text-sm text-[#D8CCB6]"
+              >
                 {subtitle}
               </p>
             )}
@@ -53,7 +80,7 @@ const ModalShell: React.FC<ModalShellProps> = ({
             type="button"
             onClick={onClose}
             aria-label={`Cerrar ${title}`}
-            className="rpg-btn rpg-btn-slate h-10 w-10 p-0 shrink-0"
+            className="rpg-btn rpg-btn-slate h-11 w-11 p-0 shrink-0"
           >
             <PixelIcon name="cross" size={16} />
           </button>
@@ -68,130 +95,704 @@ const ModalShell: React.FC<ModalShellProps> = ({
 
 interface StatsModalProps {
   stats: PlayerStats;
+  authSession?: AuthSessionState;
+  onAuthSessionChange?: (next: AuthSessionState) => void;
   onClose: () => void;
 }
 
-export const StatsModal: React.FC<StatsModalProps> = ({ stats, onClose }) => {
+type StatsTab = 'summary' | 'account' | 'rankings';
+const STATS_TABS: readonly StatsTab[] = ['summary', 'account', 'rankings'];
+
+export const StatsModal: React.FC<StatsModalProps> = ({
+  stats,
+  authSession,
+  onAuthSessionChange,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<StatsTab>('summary');
+  const statsTabRefs = useRef<Record<StatsTab, HTMLButtonElement | null>>({
+    summary: null,
+    account: null,
+    rankings: null,
+  });
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMessage, setAuthMessage] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [cloudStats, setCloudStats] = useState<CloudPlayerStats | null>(null);
+  const [cloudHistory, setCloudHistory] = useState<CloudMatchHistoryItem[]>([]);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+
+  const [rankingScope, setRankingScope] = useState<'global' | 'versus' | 'survival'>('global');
+  const [rankings, setRankings] = useState<CompetitiveRankingRow[]>([]);
+  const [rankingsLoading, setRankingsLoading] = useState(false);
+  const [rankingsError, setRankingsError] = useState<string | null>(null);
+
   const topTopics = Object.values(stats.topicStats)
     .sort((a, b) => b.plays - a.plays || b.bestScore - a.bestScore)
     .slice(0, 5);
 
+  const isAuthenticated = Boolean(authSession?.authenticated && authSession.player);
+  const persistenceEnabled = authSession?.persistenceEnabled ?? false;
+
+  const refreshCloudProfile = async () => {
+    const [statsRes, historyRes] = await Promise.all([
+      fetchCloudProfileStats(),
+      fetchCloudMatchHistory({ limit: 8 }),
+    ]);
+    if (statsRes.ok && statsRes.data) {
+      setCloudStats(statsRes.data.stats);
+    }
+    if (historyRes.ok && historyRes.data) {
+      setCloudHistory(historyRes.data.items);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'account' && isAuthenticated) {
+      void refreshCloudProfile();
+    }
+  }, [activeTab, isAuthenticated]);
+
+  useEffect(() => {
+    if (activeTab !== 'rankings') return;
+    if (!persistenceEnabled) {
+      setRankingsLoading(false);
+      setRankings([]);
+      setRankingsError(null);
+      return;
+    }
+    let cancelled = false;
+    setRankingsLoading(true);
+    setRankingsError(null);
+    void fetchCompetitiveRankings(
+      rankingScope === 'global'
+        ? { scope: 'global', limit: 15 }
+        : { scope: 'mode', mode: rankingScope, limit: 15 }
+    ).then((res) => {
+      if (cancelled) return;
+      setRankingsLoading(false);
+      if (res.ok && res.data) {
+        setRankings(res.data.entries);
+      } else {
+        setRankings([]);
+        setRankingsError(
+          res.error ?? 'No se pudo cargar el ranking competitivo en este momento.'
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, rankingScope, persistenceEnabled]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!persistenceEnabled) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthMessage(null);
+    const res =
+      authMode === 'register'
+        ? await registerAccount({
+            username: username.trim(),
+            displayName: displayName.trim() || undefined,
+            password,
+          })
+        : await loginAccount({
+            username: username.trim(),
+            password,
+          });
+    setAuthBusy(false);
+
+    if (!res.ok || !res.data?.player) {
+      setAuthError(res.error ?? 'No se pudo completar la autenticación.');
+      return;
+    }
+
+    setPassword('');
+    setAuthMessage(
+      authMode === 'register'
+        ? `Cuenta @${res.data.player.username} creada y sesión iniciada.`
+        : `Sesión iniciada como ${res.data.player.displayName}.`
+    );
+    onAuthSessionChange?.({
+      authenticated: true,
+      mode: 'account',
+      persistenceEnabled: true,
+      player: res.data.player,
+    });
+    await refreshCloudProfile();
+  };
+
+  const handleLogout = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthMessage(null);
+    await logoutAccount();
+    setAuthBusy(false);
+    setCloudStats(null);
+    setCloudHistory([]);
+    setAuthMessage('Sesión cerrada. Sigues jugando en modo invitado.');
+    onAuthSessionChange?.({
+      authenticated: false,
+      mode: 'guest',
+      persistenceEnabled,
+      player: null,
+    });
+  };
+
+  const handleMigrateLocal = async () => {
+    if (!authSession?.player) return;
+    setMigrationBusy(true);
+    setAuthError(null);
+    setAuthMessage(null);
+    const res = await migrateLocalStatsToAccount(authSession.player.id);
+    setMigrationBusy(false);
+    if (!res.ok || !res.data) {
+      setAuthError(res.error ?? 'No se pudo migrar el progreso local.');
+      return;
+    }
+    setAuthMessage(
+      res.data.duplicate
+        ? 'Tu progreso local ya había sido sincronizado anteriormente (sin duplicados).'
+        : `Progreso local migrado con éxito (${res.data.importedGames} partidas importadas).`
+    );
+    await refreshCloudProfile();
+  };
+
+  const localInspection = isAuthenticated
+    ? inspectLocalStatsForMigration(authSession?.player?.id)
+    : null;
+
+  const handleStatsTabKeyDown = (e: React.KeyboardEvent, current: StatsTab) => {
+    const idx = STATS_TABS.indexOf(current);
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % STATS_TABS.length;
+    else if (e.key === 'ArrowLeft')
+      nextIdx = (idx - 1 + STATS_TABS.length) % STATS_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = STATS_TABS.length - 1;
+    else return;
+
+    e.preventDefault();
+    const nextTab = STATS_TABS[nextIdx];
+    setActiveTab(nextTab);
+    statsTabRefs.current[nextTab]?.focus();
+  };
+
   return (
     <ModalShell
       title="Estadísticas"
-      subtitle="Historial guardado localmente en tu navegador · Sin registro requerido"
+      subtitle={
+        isAuthenticated && authSession?.player
+          ? `Cuenta conectada: @${authSession.player.username} · Progreso sincronizado`
+          : 'Historial guardado localmente en tu navegador · Sin registro requerido'
+      }
       onClose={onClose}
     >
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <StatTile label="Partidas jugadas" value={String(stats.gamesPlayed)} />
-        <StatTile label="Cimas clásicas" value={String(stats.gamesCompleted)} />
-        <StatTile label="Mejor puntuación" value={String(stats.bestScore)} />
-        <StatTile label="Promedio" value={String(stats.averageScore)} />
-        <StatTile label="Porcentaje éxito" value={`${stats.successRate}%`} />
-        <StatTile label="Mejor racha" value={String(stats.bestStreak)} />
-        <StatTile
-          label="Récord clásico"
-          value={`${stats.maxLevelRecord}/7`}
-        />
-        <StatTile
-          label="Aciertos totales"
-          value={String(stats.totalQuestionsCorrect)}
-        />
+      <div
+        role="tablist"
+        aria-label="Secciones de estadísticas"
+        className="mb-4 flex flex-wrap gap-2"
+      >
+        <button
+          ref={(el) => {
+            statsTabRefs.current.summary = el;
+          }}
+          type="button"
+          role="tab"
+          id="stats-tab-summary"
+          aria-selected={activeTab === 'summary'}
+          aria-controls="stats-panel-summary"
+          tabIndex={activeTab === 'summary' ? 0 : -1}
+          onClick={() => setActiveTab('summary')}
+          onKeyDown={(e) => handleStatsTabKeyDown(e, 'summary')}
+          className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+            activeTab === 'summary' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+          }`}
+        >
+          RESUMEN
+        </button>
+        <button
+          ref={(el) => {
+            statsTabRefs.current.account = el;
+          }}
+          type="button"
+          role="tab"
+          id="stats-tab-account"
+          aria-selected={activeTab === 'account'}
+          aria-controls="stats-panel-account"
+          tabIndex={activeTab === 'account' ? 0 : -1}
+          onClick={() => setActiveTab('account')}
+          onKeyDown={(e) => handleStatsTabKeyDown(e, 'account')}
+          className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+            activeTab === 'account' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+          }`}
+        >
+          {isAuthenticated ? 'CUENTA · ACTIVA' : 'CUENTA (OPCIONAL)'}
+        </button>
+        <button
+          ref={(el) => {
+            statsTabRefs.current.rankings = el;
+          }}
+          type="button"
+          role="tab"
+          id="stats-tab-rankings"
+          aria-selected={activeTab === 'rankings'}
+          aria-controls="stats-panel-rankings"
+          tabIndex={activeTab === 'rankings' ? 0 : -1}
+          onClick={() => setActiveTab('rankings')}
+          onKeyDown={(e) => handleStatsTabKeyDown(e, 'rankings')}
+          className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+            activeTab === 'rankings' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+          }`}
+        >
+          RANKING ONLINE
+        </button>
       </div>
 
-      {/* Dedicated Modo Infinito Stats Strip */}
-      <div className="mt-5">
-        <h3 className="flex items-center gap-2 font-pixel-title text-xs text-[#C9ADF0] px-text-shadow">
-          <PixelIcon name="infinity" size={16} />
-          MODO INFINITO
-        </h3>
-        <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <StatTile
-            label="Partidas ∞"
-            value={String(stats.infiniteGamesPlayed)}
-          />
-          <StatTile
-            label="Piso récord"
-            value={
-              stats.infiniteBestFloor > 0
-                ? `P${stats.infiniteBestFloor}`
-                : '—'
-            }
-          />
-          <StatTile
-            label="Mejor puntaje ∞"
-            value={String(stats.infiniteBestScore)}
-          />
-          <StatTile
-            label="Pisos superados"
-            value={String(stats.infiniteTotalFloorsCleared)}
-          />
+      {activeTab === 'summary' && (
+        <div
+          role="tabpanel"
+          id="stats-panel-summary"
+          aria-labelledby="stats-tab-summary"
+        >
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <StatTile label="Partidas jugadas" value={String(stats.gamesPlayed)} />
+            <StatTile label="Cimas clásicas" value={String(stats.gamesCompleted)} />
+            <StatTile label="Mejor puntuación" value={String(stats.bestScore)} />
+            <StatTile label="Promedio" value={String(stats.averageScore)} />
+            <StatTile label="Porcentaje éxito" value={`${stats.successRate}%`} />
+            <StatTile label="Mejor racha" value={String(stats.bestStreak)} />
+            <StatTile
+              label="Récord clásico"
+              value={`${stats.maxLevelRecord}/7`}
+            />
+            <StatTile
+              label="Aciertos totales"
+              value={String(stats.totalQuestionsCorrect)}
+            />
+          </div>
+
+          {/* Dedicated Modo Infinito Stats Strip */}
+          <div className="mt-5">
+            <h3 className="flex items-center gap-2 font-pixel-title text-xs text-[#C9ADF0] px-text-shadow">
+              <PixelIcon name="infinity" size={16} />
+              MODO INFINITO
+            </h3>
+            <div className="mt-2.5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <StatTile
+                label="Partidas ∞"
+                value={String(stats.infiniteGamesPlayed)}
+              />
+              <StatTile
+                label="Piso récord"
+                value={
+                  stats.infiniteBestFloor > 0
+                    ? `P${stats.infiniteBestFloor}`
+                    : '—'
+                }
+              />
+              <StatTile
+                label="Mejor puntaje ∞"
+                value={String(stats.infiniteBestScore)}
+              />
+              <StatTile
+                label="Pisos superados"
+                value={String(stats.infiniteTotalFloorsCleared)}
+              />
+            </div>
+          </div>
+
+          <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
+            <div>
+              <h3 className="font-pixel-title text-xs text-[#77D8D5] px-text-shadow">
+                TEMÁTICAS MÁS JUGADAS
+              </h3>
+              {topTopics.length === 0 ? (
+                <p className="mt-2.5 font-pixel-body text-sm text-[#C4D0E5]">
+                  Completa tu primera partida para ver tus temáticas favoritas.
+                </p>
+              ) : (
+                <ul className="mt-2.5 space-y-2">
+                  {topTopics.map((item) => (
+                    <li
+                      key={item.topicId}
+                      className="rpg-inset flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                    >
+                      <span className="flex items-center gap-2 font-pixel-body font-bold text-[#F2E8D5] truncate">
+                        <TopicPixelIcon topicId={item.topicId} size={18} />
+                        <span className="truncate">{item.topicName}</span>
+                      </span>
+                      <span className="font-pixel-hud text-lg leading-none text-[#F0C66A] shrink-0">
+                        {item.plays}× · {item.bestScore} PTS
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <h3 className="font-pixel-title text-xs text-[#77D8D5] px-text-shadow">
+                ÚLTIMAS PARTIDAS
+              </h3>
+              {stats.recentMatches.length === 0 ? (
+                <p className="mt-2.5 font-pixel-body text-sm text-[#C4D0E5]">
+                  Aún no hay partidas registradas.
+                </p>
+              ) : (
+                <ul className="mt-2.5 space-y-2">
+                  {stats.recentMatches.slice(0, 5).map((match, idx) => (
+                    <li
+                      key={`${match.playedAt}-${idx}`}
+                      className="rpg-inset flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <span className="block truncate font-pixel-body font-bold text-[#FFFDF7]">
+                          {match.topicName}
+                        </span>
+                        <span className="font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
+                          {match.gameMode === 'infinite'
+                            ? `Infinito · Piso ${match.maxLevelReached ?? match.correctCount}`
+                            : `${match.rank} · ${match.correctCount}/7`}
+                        </span>
+                      </div>
+                      <span className="font-pixel-hud text-xl leading-none text-[#77D8D5] shrink-0">
+                        {match.score} PTS
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
-        <div>
-          <h3 className="font-pixel-title text-xs text-[#77D8D5] px-text-shadow">
-            TEMÁTICAS MÁS JUGADAS
-          </h3>
-          {topTopics.length === 0 ? (
-            <p className="mt-2.5 font-pixel-body text-sm text-[#C4D0E5]">
-              Completa tu primera partida para ver tus temáticas favoritas.
-            </p>
-          ) : (
-            <ul className="mt-2.5 space-y-2">
-              {topTopics.map((item) => (
-                <li
-                  key={item.topicId}
-                  className="rpg-inset flex items-center justify-between gap-2 px-3 py-2 text-sm"
+      {activeTab === 'account' && (
+        <div
+          role="tabpanel"
+          id="stats-panel-account"
+          aria-labelledby="stats-tab-account"
+          className="space-y-4"
+        >
+          {!persistenceEnabled && !isAuthenticated && (
+            <div
+              data-testid="account-local-mode-notice"
+              className="rpg-inset p-4 font-pixel-body text-sm text-[#D8CCB6]"
+            >
+              Las cuentas en la nube no están activas en este entorno local.
+              Puedes jugar libremente en <strong className="text-[#F0C66A]">Modo Invitado</strong>;
+              tus estadísticas y récords se guardan automáticamente en este dispositivo.
+            </div>
+          )}
+
+          {authError && (
+            <div
+              role="alert"
+              className="rpg-inset border border-[#E65A5A] p-3 font-pixel-body text-sm text-[#FFB4B4]"
+            >
+              {authError}
+            </div>
+          )}
+          {authMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rpg-panel-gold p-3 font-pixel-body text-sm text-[#FFFDF7]"
+            >
+              {authMessage}
+            </div>
+          )}
+
+          {!isAuthenticated ? (
+            <form onSubmit={handleAuthSubmit} className="rpg-inset p-4">
+              <fieldset
+                disabled={authBusy || !persistenceEnabled}
+                className="space-y-3 border-0 p-0 m-0 disabled:opacity-65"
+              >
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={authMode === 'login'}
+                    onClick={() => setAuthMode('login')}
+                    className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+                      authMode === 'login' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+                    }`}
+                  >
+                    INICIAR SESIÓN
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={authMode === 'register'}
+                    onClick={() => setAuthMode('register')}
+                    className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+                      authMode === 'register' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+                    }`}
+                  >
+                    CREAR CUENTA
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="block font-pixel-body text-xs text-[#C4D0E5]">
+                      Usuario (3-24 caracteres)
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={24}
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="ej. shinobi_99"
+                      className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
+                    />
+                  </label>
+
+                  {authMode === 'register' && (
+                    <label className="block">
+                      <span className="block font-pixel-body text-xs text-[#C4D0E5]">
+                        Nombre visible (opcional)
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={24}
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="ej. Itachi"
+                        className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
+                      />
+                    </label>
+                  )}
+                </div>
+
+                <label className="block">
+                  <span className="block font-pixel-body text-xs text-[#C4D0E5]">
+                    Contraseña (mín. 8 caracteres)
+                  </span>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={authBusy || !persistenceEnabled}
+                  className="rpg-btn rpg-btn-gold min-h-[44px] px-4 py-2 text-xs disabled:opacity-50"
                 >
-                  <span className="flex items-center gap-2 font-pixel-body font-bold text-[#F2E8D5] truncate">
-                    <TopicPixelIcon topicId={item.topicId} size={18} />
-                    <span className="truncate">{item.topicName}</span>
-                  </span>
-                  <span className="font-pixel-hud text-lg leading-none text-[#F0C66A] shrink-0">
-                    {item.plays}× · {item.bestScore} PTS
-                  </span>
-                </li>
-              ))}
-            </ul>
+                  {authBusy
+                    ? 'PROCESANDO...'
+                    : authMode === 'register'
+                      ? 'CREAR CUENTA'
+                      : 'ENTRAR'}
+                </button>
+              </fieldset>
+            </form>
+          ) : (
+            <div className="space-y-4">
+              <div className="rpg-inset flex flex-wrap items-center justify-between gap-3 p-4">
+                <div>
+                  <p className="font-pixel-body text-base font-bold text-[#F0C66A]">
+                    {authSession?.player?.displayName}{' '}
+                    <span className="text-xs text-[#C4D0E5]">
+                      (@{authSession?.player?.username})
+                    </span>
+                  </p>
+                  <p className="font-pixel-body text-xs text-[#C4D0E5]">
+                    Sesión segura activa · Tus partidas online cuentan para el ranking verificado.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  disabled={authBusy}
+                  className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 text-xs"
+                >
+                  CERRAR SESIÓN
+                </button>
+              </div>
+
+              {localInspection && localInspection.hasMigratableData && (
+                <div className="rpg-panel-gold flex flex-wrap items-center justify-between gap-3 p-3.5">
+                  <p className="font-pixel-body text-xs sm:text-sm text-[#FFFDF7]">
+                    Detectamos progreso local en este navegador ({localInspection.payload?.stats.gamesPlayed ?? 0} partidas).
+                    Puedes importarlo una sola vez a tu cuenta (marcado como importación local).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleMigrateLocal}
+                    disabled={migrationBusy}
+                    className="rpg-btn rpg-btn-gold min-h-[44px] px-3.5 py-2 text-xs shrink-0"
+                  >
+                    {migrationBusy ? 'MIGRANDO...' : 'IMPORTAR PROGRESO LOCAL'}
+                  </button>
+                </div>
+              )}
+
+              {cloudStats && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <StatTile
+                    label="Partidas nube"
+                    value={String(cloudStats.gamesPlayed)}
+                  />
+                  <StatTile
+                    label="Online verificadas"
+                    value={String(cloudStats.verifiedMatchesPlayed)}
+                  />
+                  <StatTile
+                    label="Victorias online"
+                    value={String(cloudStats.verifiedWins)}
+                  />
+                  <StatTile
+                    label="Récord verificado"
+                    value={String(cloudStats.verifiedBestScore)}
+                  />
+                </div>
+              )}
+
+              <div>
+                <h3 className="font-pixel-title text-xs text-[#77D8D5] px-text-shadow">
+                  HISTORIAL SINCRONIZADO
+                </h3>
+                {cloudHistory.length === 0 ? (
+                  <p className="mt-2 font-pixel-body text-sm text-[#C4D0E5]">
+                    Aún no tienes partidas guardadas en la nube.
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-2">
+                    {cloudHistory.map((item) => (
+                      <li
+                        key={item.matchId}
+                        className="rpg-inset flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <span className="block truncate font-pixel-body font-bold text-[#FFFDF7]">
+                            {item.topicName} ({item.mode})
+                          </span>
+                          <span className="font-pixel-body text-xs text-[#C4D0E5]">
+                            {item.verificationSource === 'server_verified'
+                              ? 'Verificado por servidor'
+                              : item.verificationSource === 'local_import'
+                                ? 'Importado de localStorage'
+                                : 'Partida individual'}
+                          </span>
+                        </div>
+                        <span className="font-pixel-hud text-lg text-[#F0C66A] shrink-0">
+                          {item.score} PTS
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
           )}
         </div>
+      )}
 
-        <div>
-          <h3 className="font-pixel-title text-xs text-[#77D8D5] px-text-shadow">
-            ÚLTIMAS PARTIDAS
-          </h3>
-          {stats.recentMatches.length === 0 ? (
-            <p className="mt-2.5 font-pixel-body text-sm text-[#C4D0E5]">
-              Aún no hay partidas registradas.
+      {activeTab === 'rankings' && (
+        <div
+          role="tabpanel"
+          id="stats-panel-rankings"
+          aria-labelledby="stats-tab-rankings"
+          className="space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              {(['global', 'versus', 'survival'] as const).map((scopeOpt) => (
+                <button
+                  key={scopeOpt}
+                  type="button"
+                  aria-pressed={rankingScope === scopeOpt}
+                  onClick={() => setRankingScope(scopeOpt)}
+                  className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+                    rankingScope === scopeOpt ? 'rpg-btn-gold' : 'rpg-btn-slate'
+                  }`}
+                >
+                  {scopeOpt === 'global'
+                    ? 'GLOBAL'
+                    : scopeOpt === 'versus'
+                      ? 'VERSUS ONLINE'
+                      : 'SUPERVIVENCIA'}
+                </button>
+              ))}
+            </div>
+            <span className="font-pixel-body text-xs text-[#77D8D5]">
+              Solo partidas verificadas por servidor
+            </span>
+          </div>
+
+          {!persistenceEnabled ? (
+            <div
+              data-testid="rankings-local-mode-notice"
+              className="rpg-inset p-4 font-pixel-body text-sm text-[#D8CCB6]"
+            >
+              El ranking online global no está disponible en modo invitado local.
+              Tus estadísticas, rachas y récords personales se guardan automáticamente en este dispositivo.
+            </div>
+          ) : rankingsLoading ? (
+            <p
+              role="status"
+              aria-live="polite"
+              className="rpg-inset p-4 font-pixel-body text-sm text-[#C4D0E5]"
+            >
+              Cargando ranking verificado...
+            </p>
+          ) : rankingsError ? (
+            <p
+              role="alert"
+              className="rpg-inset p-4 font-pixel-body text-sm text-[#D8CCB6]"
+            >
+              {rankingsError}
+            </p>
+          ) : rankings.length === 0 ? (
+            <p className="rpg-inset p-4 font-pixel-body text-sm text-[#C4D0E5]">
+              Todavía no hay jugadores clasificados con partidas online verificadas en esta categoría.
             </p>
           ) : (
-            <ul className="mt-2.5 space-y-2">
-              {stats.recentMatches.slice(0, 5).map((match, idx) => (
+            <ul className="space-y-2">
+              {rankings.map((entry) => (
                 <li
-                  key={`${match.playedAt}-${idx}`}
-                  className="rpg-inset flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                  key={entry.playerId}
+                  className="rpg-inset flex items-center justify-between gap-3 px-3 py-2.5 text-sm"
                 >
-                  <div className="min-w-0">
-                    <span className="block truncate font-pixel-body font-bold text-[#FFFDF7]">
-                      {match.topicName}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="font-pixel-hud text-xl text-[#F0C66A] w-7 shrink-0">
+                      #{entry.rank}
                     </span>
-                    <span className="font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
-                      {match.gameMode === 'infinite'
-                        ? `Infinito · Piso ${match.maxLevelReached ?? match.correctCount}`
-                        : `${match.rank} · ${match.correctCount}/7`}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="block truncate font-pixel-body font-bold text-[#FFFDF7]">
+                        {entry.displayName}{' '}
+                        <span className="text-xs text-[#A6B4CC]">@{entry.username}</span>
+                      </span>
+                      <span className="font-pixel-body text-xs text-[#C4D0E5]">
+                        {entry.wins} victorias · {entry.matchesPlayed} partidas · {entry.accuracyPct}% acierto
+                      </span>
+                    </div>
                   </div>
-                  <span className="font-pixel-hud text-xl leading-none text-[#77D8D5] shrink-0">
-                    {match.score} PTS
+                  <span className="font-pixel-hud text-xl text-[#77D8D5] shrink-0">
+                    {entry.bestScore} PTS
                   </span>
                 </li>
               ))}
             </ul>
           )}
         </div>
-      </div>
+      )}
     </ModalShell>
   );
 };
@@ -220,7 +821,7 @@ const STEPS = [
   {
     num: '01',
     title: 'Elige tu modalidad y temática',
-    desc: 'Al pulsar JUGAR elige entre Torre Clásica (7 niveles) o Modo Infinito, y luego selecciona una franquicia o categoría.',
+    desc: 'Al pulsar JUGAR elige entre Torre Clásica (7 niveles), Modo Infinito, Modo Versus local, Modo Supervivencia (2–4 jugadores con vidas y ruleta) o crea una Sala Online con amigos.',
   },
   {
     num: '02',
@@ -305,7 +906,7 @@ const PixelToggle: React.FC<{
     aria-checked={checked}
     aria-label={label}
     onClick={onToggle}
-    className={`rpg-btn h-9 min-w-[74px] px-3 font-pixel-body text-xs font-bold tracking-[0.12em] uppercase shrink-0 ${
+    className={`rpg-btn min-h-[44px] min-w-[76px] px-3 py-2 font-pixel-body text-xs font-bold tracking-[0.12em] uppercase shrink-0 ${
       checked ? 'rpg-btn-cyan' : 'rpg-btn-slate text-[#C4D0E5]'
     }`}
   >
@@ -383,7 +984,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   masterMuted: nextVol > 0 ? false : settings.masterMuted,
                 });
               }}
-              className="mt-2 w-full accent-[#F0C66A]"
+              className="rpg-range mt-2 h-8 w-full accent-[#F0C66A]"
             />
             {settings.masterMuted && (
               <p className="mt-1.5 font-pixel-body text-xs text-[#F0C66A]">
@@ -429,10 +1030,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <button
               type="button"
+              aria-pressed={settings.timeoutMode === 'end-run'}
               onClick={() =>
                 onUpdateSettings({ ...settings, timeoutMode: 'end-run' })
               }
-              className={`rpg-btn h-10 px-3 font-pixel-body text-sm font-bold ${
+              className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold ${
                 settings.timeoutMode === 'end-run'
                   ? 'rpg-btn-cyan'
                   : 'rpg-btn-slate text-[#C4D0E5]'
@@ -442,10 +1044,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
             <button
               type="button"
+              aria-pressed={settings.timeoutMode === 'continue'}
               onClick={() =>
                 onUpdateSettings({ ...settings, timeoutMode: 'continue' })
               }
-              className={`rpg-btn h-10 px-3 font-pixel-body text-sm font-bold ${
+              className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold ${
                 settings.timeoutMode === 'continue'
                   ? 'rpg-btn-cyan'
                   : 'rpg-btn-slate text-[#C4D0E5]'
@@ -504,7 +1107,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 confidenceThreshold: Number(e.target.value) / 100,
               })
             }
-            className="mt-2.5 w-full accent-[#F0C66A]"
+            className="rpg-range mt-2.5 h-8 w-full accent-[#F0C66A]"
           />
           <p className="mt-1 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
             Un umbral más alto exige mayor certeza y activa doble comprobación en casos dudosos.
@@ -530,13 +1133,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setConfirmReset(true);
                   setResetDone(false);
                 }}
-                className="rpg-btn rpg-btn-danger h-10 px-4 font-pixel-body text-sm font-bold shrink-0"
+                className="rpg-btn rpg-btn-danger min-h-[44px] px-4 py-2 font-pixel-body text-sm font-bold shrink-0"
               >
                 <PixelIcon name="trash" size={16} />
                 Borrar estadísticas
               </button>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -544,14 +1147,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setConfirmReset(false);
                     setResetDone(true);
                   }}
-                  className="rpg-btn rpg-btn-danger h-10 px-3.5 font-pixel-body text-sm font-bold"
+                  className="rpg-btn rpg-btn-danger min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold"
                 >
                   Confirmar borrado
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
-                  className="rpg-btn rpg-btn-slate h-10 px-3 font-pixel-body text-sm font-bold"
+                  className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold"
                 >
                   Cancelar
                 </button>
@@ -559,7 +1162,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
           {resetDone && (
-            <p className="mt-2 font-pixel-body text-sm font-bold text-[#7FB5A4]">
+            <p
+              role="status"
+              aria-live="polite"
+              className="mt-2 font-pixel-body text-sm font-bold text-[#7FB5A4]"
+            >
               Las estadísticas locales han sido restablecidas a cero.
             </p>
           )}

@@ -1,10 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getAvatarById,
+  isChibiSpritesheetAvatar,
+} from '../game/avatarCatalog';
 import { soundEngine } from '../game/sound';
 import type { TopicDefinition } from '../game/types';
+import {
+  isDocumentHidden,
+  subscribePageVisibility,
+} from '../hooks/pageVisibility';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { PixelSprite } from '../pixel/PixelSprite';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import { getFinialFrames, getTowerTheme } from '../pixel/towerThemes';
+import { AvatarSprite } from './AvatarSprite';
 
 export interface TopicIntroCoverProps {
   topic: TopicDefinition;
@@ -14,6 +23,8 @@ export interface TopicIntroCoverProps {
   source: 'manual' | 'roulette';
   /** Optional subtitle detail such as active starter name */
   starterNote?: string;
+  /** Optional active player avatar ID (used in Solo Classic & Infinite) */
+  activeAvatarId?: string;
   /** Local duration in milliseconds (default 3000ms). Ignored when endsAtMs is provided. */
   durationMs?: number;
   /** Server-synchronized deadline timestamp (ms) for online rooms */
@@ -77,11 +88,14 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
   modeLabel,
   source,
   starterNote,
+  activeAvatarId,
   durationMs = 3000,
   endsAtMs,
   clockOffsetMs = 0,
   onComplete,
 }) => {
+  const showChibiAvatar = isChibiSpritesheetAvatar(activeAvatarId);
+  const activeAvatar = showChibiAvatar ? getAvatarById(activeAvatarId) : null;
   const theme = useMemo(() => getTowerTheme(topic.id), [topic.id]);
   const finialFrames = useMemo(
     () => getFinialFrames(theme.finial),
@@ -134,17 +148,39 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
     return () => window.clearInterval(intervalId);
   }, [topic.id, totalMs, endsAtMs, clockOffsetMs]);
 
-  // Subtle discrete particle step animation (respects prefers-reduced-motion)
+  // Subtle discrete particle step animation (respects prefers-reduced-motion & pauses when tab is hidden)
   useEffect(() => {
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduced) return;
 
-    const id = window.setInterval(() => {
-      setPulseFrame((prev) => (prev + 1) % 6);
-    }, 360);
-    return () => window.clearInterval(id);
+    let id: number | null = null;
+
+    const start = () => {
+      if (id !== null || isDocumentHidden()) return;
+      id = window.setInterval(() => {
+        setPulseFrame((prev) => (prev + 1) % 6);
+      }, 360);
+    };
+
+    const stop = () => {
+      if (id !== null) {
+        window.clearInterval(id);
+        id = null;
+      }
+    };
+
+    start();
+    const unsubscribe = subscribePageVisibility((hidden) => {
+      if (hidden) stop();
+      else start();
+    });
+
+    return () => {
+      unsubscribe();
+      stop();
+    };
   }, []);
 
   const displaySecond = Math.max(1, Math.min(3, Math.ceil(remainingMs / 1000)));
@@ -168,14 +204,14 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
 
   return (
     <div
-      role="status"
-      aria-live="assertive"
-      aria-label={`Iniciando ${topic.name} en ${displaySecond} segundos`}
-      className="relative min-h-screen w-full overflow-hidden flex items-center justify-center px-4 py-8"
+      className="app-screen-shell safe-top-bar safe-bottom-bar landscape-compact-intro relative w-full overflow-x-clip overflow-y-auto flex items-center justify-center px-4 py-6 sm:py-8"
       style={{
         background: `radial-gradient(circle at 50% 24%, ${theme.palette.roofMain}55 0%, ${theme.palette.chamberCompletedBg}E8 52%, #0B0E1A 100%)`,
       }}
     >
+      <p role="status" aria-live="polite" className="sr-only">
+        Preparando {modeLabel}: {topic.name}. La partida comienza en 3 segundos.
+      </p>
       <PixelSceneBackdrop variant="arena" dimLevel="deep" />
 
       {/* Topic-colored atmospheric scrim & pixel weather field */}
@@ -217,7 +253,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
       {/* Centered Thematic Cover Card */}
       <div className="relative z-10 w-full max-w-2xl">
         {/* Bespoke Animated Pixel Finial crowning the topic cover */}
-        <div className="mb-3 flex justify-center">
+        <div className="landscape-compact-intro-finial mb-3 flex justify-center">
           <div
             className="px-4 py-1.5"
             style={{
@@ -237,7 +273,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
 
         {/* Main Pixel-RPG Framed Cover Panel */}
         <section
-          className="relative overflow-hidden px-6 py-7 sm:px-10 sm:py-9 text-center"
+          className="landscape-compact-intro-card relative overflow-hidden px-6 py-7 sm:px-10 sm:py-9 text-center"
           style={{
             backgroundColor: '#12182AF0',
             border: `4px solid ${theme.palette.borderActive}`,
@@ -253,107 +289,134 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
             }}
           />
 
-          {/* Quiet unboxed metadata line (Zero-Pill Discipline) */}
-          <div className="mt-1 flex flex-wrap items-center justify-center gap-2 font-pixel-body text-xs sm:text-sm font-bold text-[#C4D0E5]">
-            <span>{modeLabel}</span>
-            <span aria-hidden="true">·</span>
-            <span style={{ color: theme.palette.accentHighlight }}>
-              {sourceLabel}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{categoryKindLabel}</span>
-          </div>
-
-          {/* Enlarged Bespoke Topic Pixel Medallion */}
-          <div className="mt-5 flex justify-center">
-            <div
-              className="flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center"
-              style={{
-                background: `radial-gradient(circle at 50% 35%, ${theme.palette.roofMain}99 0%, ${theme.palette.chamberActiveBg} 74%)`,
-                border: `4px solid ${theme.palette.borderCompleted}`,
-                boxShadow: `inset 0 0 0 3px ${theme.palette.roofShadow}, 0 6px 0 #0A0D18`,
-              }}
-            >
-              <TopicPixelIcon topicId={topic.id} size={64} />
-            </div>
-          </div>
-
-          {/* Japanese Kicker + Tower Name */}
-          <p
-            className="mt-5 font-pixel-body text-xs sm:text-sm font-bold tracking-[0.18em]"
-            style={{ color: theme.palette.accentText }}
-          >
-            {topic.jpKicker} · {theme.towerTitle}
-          </p>
-
-          {/* Primary Topic Headline */}
-          <h1
-            className="mt-2 font-pixel-display text-2xl sm:text-4xl leading-tight text-[#FFFDF7]"
-            style={{
-              textWrap: 'balance',
-              textShadow: `0 4px 0 ${theme.palette.roofShadow}`,
-            }}
-          >
-            {topic.name}
-          </h1>
-
-          {/* Subtitle */}
-          <p className="mx-auto mt-2.5 max-w-lg font-pixel-body text-sm sm:text-base leading-relaxed text-[#D8CCB6]">
-            {topic.subtitle}
-          </p>
-
-          {starterNote && (
-            <p className="mt-2 font-pixel-body text-sm font-bold text-[#F0C66A]">
-              {starterNote}
-            </p>
-          )}
-
-          {/* Focal 3-2-1 Countdown Stage */}
-          <div className="mt-7 flex flex-col items-center">
-            <span className="font-pixel-body text-xs sm:text-sm font-bold text-[#C4D0E5]">
-              La partida comienza en
-            </span>
-
-            <div
-              key={displaySecond}
-              className="mt-2 flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center transition-transform duration-150"
-              style={{
-                backgroundColor: theme.palette.chamberCompletedBg,
-                border: `4px solid ${theme.palette.accentHighlight}`,
-                boxShadow: `0 6px 0 #0A0D18`,
-              }}
-            >
-              <span
-                className="font-pixel-hud text-6xl sm:text-7xl leading-none tabular-nums"
-                style={{
-                  color: theme.palette.accentHighlight,
-                  textShadow: `0 4px 0 #0A0D18`,
-                }}
-              >
-                {displaySecond}
-              </span>
-            </div>
-
-            {/* 3-Second Segmented Pixel Progress Bar */}
-            <div className="mt-5 w-full max-w-sm">
-              <div
-                className="h-3 w-full overflow-hidden"
-                style={{
-                  backgroundColor: '#0A0D18',
-                  border: `2px solid ${theme.palette.borderCompleted}`,
-                }}
-              >
-                <div
-                  className="h-full origin-left transition-transform duration-75"
-                  style={{
-                    transform: `scaleX(${Math.max(0.02, progressPct / 100)})`,
-                    backgroundColor: theme.palette.accentHighlight,
-                  }}
-                />
+          <div className="landscape-compact-intro-grid">
+            <div>
+              {/* Quiet unboxed metadata line (Zero-Pill Discipline) */}
+              <div className="landscape-compact-intro-meta mt-1 flex flex-wrap items-center justify-center gap-2 font-pixel-body text-xs sm:text-sm font-bold text-[#C4D0E5]">
+                <span>{modeLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span style={{ color: theme.palette.accentHighlight }}>
+                  {sourceLabel}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{categoryKindLabel}</span>
               </div>
-              <div className="mt-2 flex items-center justify-between font-pixel-body text-xs text-[#AEBAD0] tabular-nums">
-                <span>Piso 1 · 30s por pregunta</span>
-                <span>{Math.max(0, Math.ceil(remainingMs / 1000))}s</span>
+
+              {/* Enlarged Bespoke Topic Pixel Medallion (+ Active Chibi Avatar in Solo) */}
+              <div className="landscape-compact-intro-medallion mt-5 flex items-center justify-center gap-4">
+                <div
+                  className="landscape-compact-intro-medallion-box flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center"
+                  style={{
+                    background: `radial-gradient(circle at 50% 35%, ${theme.palette.roofMain}99 0%, ${theme.palette.chamberActiveBg} 74%)`,
+                    border: `4px solid ${theme.palette.borderCompleted}`,
+                    boxShadow: `inset 0 0 0 3px ${theme.palette.roofShadow}, 0 6px 0 #0A0D18`,
+                  }}
+                >
+                  <TopicPixelIcon topicId={topic.id} size={56} />
+                </div>
+
+                {showChibiAvatar && activeAvatar && (
+                  <div
+                    data-testid="intro-cover-avatar"
+                    className="landscape-compact-intro-avatar-box flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center overflow-hidden"
+                    style={{
+                      background: `radial-gradient(circle at 50% 65%, ${theme.palette.roofMain}66 0%, #0D1428 76%)`,
+                      border: `4px solid ${theme.palette.accentHighlight}`,
+                      boxShadow: `inset 0 0 0 3px #0A0D18, 0 6px 0 #0A0D18`,
+                    }}
+                  >
+                    <AvatarSprite
+                      avatarId={activeAvatar.id}
+                      animation="idle"
+                      size={76}
+                      trimHeadroom
+                      title={activeAvatar.name}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Japanese Kicker + Tower Name */}
+              <p
+                className="landscape-compact-intro-kicker mt-5 font-pixel-body text-xs sm:text-sm font-bold tracking-[0.18em]"
+                style={{ color: theme.palette.accentText }}
+              >
+                {topic.jpKicker} · {theme.towerTitle}
+              </p>
+
+              {/* Primary Topic Headline */}
+              <h1
+                className="landscape-compact-intro-title mt-2 font-pixel-title text-2xl sm:text-3xl leading-tight text-[#FFFDF7]"
+                style={{
+                  textWrap: 'balance',
+                  textShadow: `0 4px 0 ${theme.palette.roofShadow}`,
+                }}
+              >
+                {topic.name}
+              </h1>
+
+              {/* Subtitle */}
+              <p className="landscape-compact-intro-subtitle mx-auto mt-2.5 max-w-lg font-pixel-body text-sm sm:text-base leading-relaxed text-[#D8CCB6]">
+                {topic.subtitle}
+              </p>
+
+              {starterNote && (
+                <p className="mt-2 font-pixel-body text-sm font-bold text-[#F0C66A]">
+                  {starterNote}
+                </p>
+              )}
+            </div>
+
+            {/* Focal 3-2-1 Countdown Stage */}
+            <div
+              aria-hidden="true"
+              className="landscape-compact-intro-countdown mt-7 flex flex-col items-center"
+            >
+              <span className="font-pixel-body text-xs sm:text-sm font-bold text-[#C4D0E5]">
+                La partida comienza en
+              </span>
+
+              <div
+                key={displaySecond}
+                className="landscape-compact-intro-clock mt-2 flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center transition-transform duration-150 motion-reduce:transition-none"
+                style={{
+                  backgroundColor: theme.palette.chamberCompletedBg,
+                  border: `4px solid ${theme.palette.accentHighlight}`,
+                  boxShadow: `0 6px 0 #0A0D18`,
+                }}
+              >
+                <span
+                  className="landscape-compact-intro-digit font-pixel-hud text-6xl sm:text-7xl leading-none tabular-nums"
+                  style={{
+                    color: theme.palette.accentHighlight,
+                    textShadow: `0 4px 0 #0A0D18`,
+                  }}
+                >
+                  {displaySecond}
+                </span>
+              </div>
+
+              {/* 3-Second Segmented Pixel Progress Bar */}
+              <div className="landscape-compact-intro-bar mt-5 w-full max-w-sm">
+                <div
+                  className="h-3 w-full overflow-hidden"
+                  style={{
+                    backgroundColor: '#0A0D18',
+                    border: `2px solid ${theme.palette.borderCompleted}`,
+                  }}
+                >
+                  <div
+                    className="h-full origin-left transition-transform duration-75 motion-reduce:transition-none"
+                    style={{
+                      transform: `scaleX(${Math.max(0.02, progressPct / 100)})`,
+                      backgroundColor: theme.palette.accentHighlight,
+                    }}
+                  />
+                </div>
+                <div className="mt-2 flex items-center justify-between font-pixel-body text-xs text-[#AEBAD0] tabular-nums">
+                  <span>Piso 1 · 30s por pregunta</span>
+                  <span>{Math.max(0, Math.ceil(remainingMs / 1000))}s</span>
+                </div>
               </div>
             </div>
           </div>

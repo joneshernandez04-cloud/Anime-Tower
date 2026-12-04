@@ -19,6 +19,14 @@ import {
   loadRecentQuestionIds,
   recordRecentQuestions,
 } from '../game/storage';
+import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
+import { useIsDesktopLg } from '../hooks/useIsDesktopLg';
+import {
+  focusAnswerInputIfDesktop,
+  isCoarsePointerDevice,
+  useMobileKeyboardViewport,
+} from '../hooks/useMobileKeyboardViewport';
+import { useShakeAnimation } from '../hooks/useShakeAnimation';
 import {
   applySurvivalLifeLoss,
   buildSurvivalPodium,
@@ -47,6 +55,7 @@ import {
   fetchInfiniteNextQuestions,
   validatePlayerAnswer,
 } from '../services/api';
+import { LocalCountdownDisplay } from './CountdownDisplay';
 import {
   SurvivalRouletteStage,
   type SurvivalCasualtyNotice,
@@ -84,10 +93,6 @@ type FeedbackState =
   | { type: 'error'; message: string }
   | { type: 'timeout'; message: string };
 
-const TIMER_SEGMENTS = Array.from(
-  { length: QUESTION_TIME_LIMIT_SECONDS },
-  (_, idx) => idx + 1
-);
 
 export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   config,
@@ -122,15 +127,16 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [usedAnswers, setUsedAnswers] = useState<SurvivalUsedAnswerRecord[]>([]);
   const [towerFloors, setTowerFloors] = useState<TowerFloorRecord[]>([]);
-  const [timeLeftMs, setTimeLeftMs] = useState(
-    QUESTION_TIME_LIMIT_SECONDS * 1000
-  );
+  const [timerResetKey, setTimerResetKey] = useState(0);
+  const [isTimerUrgent, setIsTimerUrgent] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [isValidating, setIsValidating] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [ascendingLevel, setAscendingLevel] = useState<number | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [shakeTrigger, setShakeTrigger] = useState(0);
+  const isFormShaking = useShakeAnimation(shakeTrigger);
+  const isDesktopLg = useIsDesktopLg();
   const [feedback, setFeedback] = useState<FeedbackState>({ type: 'idle' });
   const [lastClearedRecap, setLastClearedRecap] = useState<{
     level: number;
@@ -141,8 +147,12 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   } | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const pauseDialogRef = useRef<HTMLDivElement | null>(null);
+  const { ensureFormVisible } = useMobileKeyboardViewport(formRef);
+  const refocusAfterValidationRef = useRef<'none' | 'focus' | 'select'>('none');
   const readyBtnRef = useRef<HTMLButtonElement | null>(null);
-  const lastTickSecondRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS);
+  const remainingMsRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS * 1000);
   const finishedRef = useRef(false);
   const transitionTimeoutRef = useRef<number | null>(null);
   const handoffDebounceRef = useRef<number | null>(null);
@@ -153,6 +163,22 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
 
   questionsRef.current = questions;
   usedAnswersRef.current = usedAnswers;
+
+  const resetFloorTimer = useCallback(() => {
+    remainingMsRef.current = QUESTION_TIME_LIMIT_SECONDS * 1000;
+    setIsTimerUrgent(false);
+    setTimerResetKey((k) => k + 1);
+  }, []);
+
+  const handleClosePause = useCallback(() => {
+    setIsPaused(false);
+  }, []);
+
+  useDialogFocusTrap({
+    isOpen: isPaused,
+    containerRef: pauseDialogRef,
+    onClose: handleClosePause,
+  });
 
   // Sync pause state with parent
   useEffect(() => {
@@ -189,6 +215,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     towerSessionRef.current += 1;
     finishedRef.current = false;
     prefetchInFlightRef.current = false;
+    refocusAfterValidationRef.current = 'none';
 
     if (transitionTimeoutRef.current !== null) {
       window.clearTimeout(transitionTimeoutRef.current);
@@ -215,7 +242,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     setCurrentIndex(0);
     setUsedAnswers([]);
     setTowerFloors([]);
-    setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
+    resetFloorTimer();
     setInputValue('');
     setIsValidating(false);
     setIsTransitioning(false);
@@ -223,7 +250,6 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     setIsPaused(false);
     setFeedback({ type: 'idle' });
     setLastClearedRecap(null);
-    lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
   }, [runKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activePlayer = players[activePlayerIndex] ?? players[0];
@@ -264,8 +290,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     setUsedAnswers([]);
     usedAnswersRef.current = [];
     setTowerFloors([]);
-    setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
-    lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+    resetFloorTimer();
     setInputValue('');
     setIsValidating(false);
     setIsTransitioning(false);
@@ -276,7 +301,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     setCasualtyNotice(null);
     setPhase('intro');
     setHandoffReadyUnlocked(true);
-  }, []);
+  }, [resetFloorTimer]);
 
   // Local predictive Floor 7 after Floor 6 + background AI prefetch strictly for Floors 8+
   useEffect(() => {
@@ -381,7 +406,8 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   const waitingForNextFloor =
     phase !== 'roulette' && phase !== 'intro' && !currentQuestion;
 
-  // Focus input on active turn
+  // Focus input on active turn (desktop fine-pointer devices only) or
+  // restore focus after a rejected submission once disabled clears in DOM
   useEffect(() => {
     if (
       phase === 'active' &&
@@ -390,7 +416,16 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
       !isTransitioning &&
       !isValidating
     ) {
-      inputRef.current?.focus();
+      const pendingRefocus = refocusAfterValidationRef.current;
+      if (pendingRefocus !== 'none') {
+        refocusAfterValidationRef.current = 'none';
+        if (pendingRefocus === 'select') {
+          inputRef.current?.select();
+        }
+        inputRef.current?.focus();
+        return;
+      }
+      focusAnswerInputIfDesktop(inputRef.current);
     }
   }, [
     phase,
@@ -401,9 +436,14 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     currentIndex,
   ]);
 
-  // Focus ready button on handoff
+  // Focus ready button on handoff (desktop fine-pointer devices only)
   useEffect(() => {
-    if (phase === 'handoff' && handoffReadyUnlocked && !isPaused) {
+    if (
+      phase === 'handoff' &&
+      handoffReadyUnlocked &&
+      !isPaused &&
+      !isCoarsePointerDevice()
+    ) {
       readyBtnRef.current?.focus();
     }
   }, [phase, handoffReadyUnlocked, isPaused]);
@@ -411,20 +451,19 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   const handleStartTurn = useCallback(() => {
     if (phase !== 'handoff' || !handoffReadyUnlocked || isPaused) return;
     soundEngine.play('turnSwap');
-    setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
-    lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+    resetFloorTimer();
     setFeedback({ type: 'idle' });
     setInputValue('');
     setPhase('active');
-  }, [phase, handoffReadyUnlocked, isPaused]);
+  }, [phase, handoffReadyUnlocked, isPaused, resetFloorTimer]);
 
   // Keyboard shortcuts: Escape pauses; Enter/Space starts turn from handoff
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (finishedRef.current || phase === 'intro') return;
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !isPaused) {
         event.preventDefault();
-        setIsPaused((prev) => !prev);
+        setIsPaused(true);
         return;
       }
       if (
@@ -581,72 +620,9 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     ]
   );
 
-  // Real-time 30s countdown timer (ONLY ticks while phase === 'active')
-  useEffect(() => {
-    if (
-      phase !== 'active' ||
-      waitingForNextFloor ||
-      isPaused ||
-      isValidating ||
-      isTransitioning ||
-      !currentQuestion ||
-      finishedRef.current
-    ) {
-      return;
-    }
-
-    let lastNow = performance.now();
-    const intervalId = window.setInterval(() => {
-      const now = performance.now();
-      const delta = Math.min(now - lastNow, 250);
-      lastNow = now;
-
-      setTimeLeftMs((prev) => {
-        const next = Math.max(0, prev - delta);
-        const nextSec = Math.ceil(next / 1000);
-
-        if (nextSec <= 7 && nextSec > 0 && nextSec < lastTickSecondRef.current) {
-          lastTickSecondRef.current = nextSec;
-          soundEngine.playCountdownTension(nextSec);
-        }
-
-        if (next <= 0) {
-          window.clearInterval(intervalId);
-        }
-        return next;
-      });
-    }, 80);
-
-    return () => window.clearInterval(intervalId);
-  }, [
-    phase,
-    waitingForNextFloor,
-    isPaused,
-    isValidating,
-    isTransitioning,
-    currentQuestion,
-  ]);
-
-  // Trigger life loss when timer hits 0
-  useEffect(() => {
-    if (
-      phase === 'active' &&
-      !waitingForNextFloor &&
-      !isTransitioning &&
-      !finishedRef.current &&
-      currentQuestion &&
-      timeLeftMs <= 0
-    ) {
-      resolveLifeLoss('timeout');
-    }
-  }, [
-    phase,
-    timeLeftMs,
-    waitingForNextFloor,
-    isTransitioning,
-    currentQuestion,
-    resolveLifeLoss,
-  ]);
+  const handleTimeout = useCallback(() => {
+    resolveLifeLoss('timeout');
+  }, [resolveLifeLoss]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -685,13 +661,14 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     if (finishedRef.current) return;
 
     if (verdict.connectionError) {
+      refocusAfterValidationRef.current = 'focus';
       setFeedback({ type: 'error', message: verdict.reason });
-      inputRef.current?.focus();
       return;
     }
 
     if (verdict.alreadyUsed) {
       soundEngine.play('duplicate');
+      refocusAfterValidationRef.current = 'select';
       const matchedRecord =
         usedAnswers.find(
           (u) =>
@@ -709,22 +686,21 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
 
       setFeedback({ type: 'duplicate', message: dupMessage });
       setShakeTrigger((n) => n + 1);
-      inputRef.current?.select();
-      inputRef.current?.focus();
       return;
     }
 
     if (!verdict.isValid) {
       soundEngine.play('incorrect');
+      refocusAfterValidationRef.current = 'select';
       setFeedback({ type: 'invalid', message: verdict.reason });
       setShakeTrigger((n) => n + 1);
-      inputRef.current?.select();
-      inputRef.current?.focus();
       return;
     }
 
+    refocusAfterValidationRef.current = 'none';
+
     // Valid answer! Seal for this tower, credit active player, rotate to next living player
-    const remainingSec = Math.ceil(timeLeftMs / 1000);
+    const remainingSec = Math.ceil(remainingMsRef.current / 1000);
     const timeUsedSec = Math.max(
       1,
       QUESTION_TIME_LIMIT_SECONDS - remainingSec
@@ -823,8 +799,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
       });
       setCurrentIndex((prev) => prev + 1);
       setActivePlayerIndex(nextIdx);
-      setTimeLeftMs(QUESTION_TIME_LIMIT_SECONDS * 1000);
-      lastTickSecondRef.current = QUESTION_TIME_LIMIT_SECONDS;
+      resetFloorTimer();
       setInputValue('');
       setFeedback({ type: 'idle' });
       setAscendingLevel(null);
@@ -872,12 +847,52 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     [usedAnswers]
   );
 
-  const secondsDisplay = Math.ceil(timeLeftMs / 1000);
-  const isUrgent =
+  const isTimerRunning =
     phase === 'active' &&
-    secondsDisplay <= 7 &&
+    !waitingForNextFloor &&
+    !isPaused &&
+    !isValidating &&
     !isTransitioning &&
-    !waitingForNextFloor;
+    Boolean(currentQuestion) &&
+    !finishedRef.current;
+
+  const suppressUrgent =
+    phase !== 'active' || isTransitioning || waitingForNextFloor;
+  const isUrgent = isTimerUrgent && !suppressUrgent;
+
+  const countdownHeaderLeft = useMemo(
+    () => (
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <PixelIcon name={activeSeat.iconName} size={18} />
+          <span
+            data-testid="survival-active-player-badge"
+            className={`font-pixel-title text-xs sm:text-sm px-text-shadow truncate ${activeSeat.textAccentClass}`}
+          >
+            {activeSeat.code} · {activePlayer.name.toUpperCase()}
+          </span>
+        </div>
+        <p className="mt-1 font-pixel-hud text-lg leading-none text-[#D8CCB6] uppercase">
+          PISO {activeFloorNumber} ·{' '}
+          {currentQuestion?.difficulty ??
+            getDifficultyForLevel(activeFloorNumber)}
+        </p>
+      </div>
+    ),
+    [
+      activeSeat.iconName,
+      activeSeat.textAccentClass,
+      activeSeat.code,
+      activePlayer.name,
+      activeFloorNumber,
+      currentQuestion?.difficulty,
+    ]
+  );
+
+  const isInputInvalid =
+    feedback.type === 'invalid' ||
+    feedback.type === 'duplicate' ||
+    feedback.type === 'error';
 
   const inputStateClass =
     feedback.type === 'invalid' ||
@@ -901,11 +916,11 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   }
 
   return (
-    <div className="relative min-h-screen w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="arena" dimLevel="deep" />
 
       {/* Top Survival HUD Bar */}
-      <div className="relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-2.5 sm:px-8">
+      <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-3.5 py-2 sm:px-8 sm:py-2.5">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
           <div className="min-w-0 flex items-center gap-2.5">
             {currentTopic ? (
@@ -942,7 +957,6 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
                 onToggleSound();
@@ -955,12 +969,8 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
 
             <button
               type="button"
-              tabIndex={-1}
               data-testid="survival-pause-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setIsPaused(true);
-              }}
+              onClick={() => setIsPaused(true)}
               aria-label="Pausar partida"
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
@@ -972,11 +982,11 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
         {/* Live 2-4 Players Lives Roster Strip */}
         <div
           data-testid="survival-roster-strip"
-          className={`mx-auto mt-2.5 grid max-w-6xl gap-2 ${
+          className={`mx-auto mt-2 grid max-w-6xl gap-1.5 sm:gap-2 ${
             players.length === 2
               ? 'grid-cols-2'
               : players.length === 3
-                ? 'grid-cols-1 sm:grid-cols-3'
+                ? 'grid-cols-2 sm:grid-cols-3'
                 : 'grid-cols-2 lg:grid-cols-4'
           }`}
         >
@@ -988,7 +998,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
               <div
                 key={p.id}
                 data-testid={`survival-player-card-${p.slot}`}
-                className={`flex items-center justify-between gap-2 border-2 px-3 py-1.5 ${
+                className={`flex items-center justify-between gap-1.5 sm:gap-2 border-2 px-2.5 py-1 sm:px-3 sm:py-1.5 ${
                   p.eliminated
                     ? 'border-[#394D70] bg-[#101426]/80 opacity-55'
                     : isCurrent
@@ -1041,10 +1051,19 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
             );
           })}
         </div>
-      </div>
+      </header>
 
       {/* Main Arena Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-5 sm:px-8 sm:py-7">
+      <main className="keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-3.5 py-3 sm:px-8 sm:py-6">
+        {phase !== 'roulette' && (
+          <p role="status" aria-live="polite" className="sr-only">
+            {phase === 'handoff'
+              ? `Pase de turno: ${activePlayer.name}, piso ${activeFloorNumber}.`
+              : currentQuestion
+                ? `Turno de ${activePlayer.name}, piso ${activeFloorNumber}, dificultad ${currentQuestion.difficulty}.`
+                : ''}
+          </p>
+        )}
         {phase === 'roulette' ? (
           <SurvivalRouletteStage
             roundNumber={roundNumber}
@@ -1056,27 +1075,29 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
             onTopicConfirmed={handleTopicConfirmed}
           />
         ) : (
-          <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
-            {/* Mobile Compact Horizontal Pagoda */}
-            <div className="lg:hidden">
-              <TowerVisual
-                tiers={towerTiers}
-                variant="horizontal"
-                gameMode="survival"
-                topicId={currentTopic?.id}
-                activePlayerColor={activeSeat.borderHex}
-                isUrgent={isUrgent}
-                totalCompletedCount={completedInTower}
-                ascendingLevel={ascendingLevel}
-              />
-            </div>
+          <div className="flex flex-col gap-3 sm:gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
+            {/* Mobile Compact Horizontal Pagoda (mounted only below lg breakpoint) */}
+            {!isDesktopLg && (
+              <div className="lg:hidden">
+                <TowerVisual
+                  tiers={towerTiers}
+                  variant="horizontal"
+                  gameMode="survival"
+                  topicId={currentTopic?.id}
+                  activePlayerColor={activeSeat.borderHex}
+                  isUrgent={isUrgent}
+                  totalCompletedCount={completedInTower}
+                  ascendingLevel={ascendingLevel}
+                />
+              </div>
+            )}
 
             {/* LEFT STAGE: Handoff OR Active Turn */}
             {phase === 'handoff' ? (
               <section
                 data-testid="survival-handoff-panel"
                 aria-label="Pase de turno"
-                className={`flex flex-col justify-between p-6 sm:p-8 ${activeSeat.panelClass}`}
+                className={`flex flex-col justify-between p-4 sm:p-7 ${activeSeat.panelClass}`}
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1139,7 +1160,10 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                       {activePlayer.name.toUpperCase()}
                     </h1>
 
-                    <div className="mt-3 flex items-center justify-center gap-1.5">
+                    <div
+                      className="mt-3 flex items-center justify-center gap-1.5"
+                      aria-label={`${activePlayer.lives} de ${activePlayer.maxLives} vidas restantes`}
+                    >
                       {Array.from({ length: activePlayer.maxLives }, (_, h) => (
                         <PixelIcon
                           key={h}
@@ -1170,7 +1194,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                     data-testid="survival-ready-btn"
                     disabled={!handoffReadyUnlocked}
                     onClick={handleStartTurn}
-                    className="rpg-btn rpg-btn-gold h-14 w-full max-w-md px-6 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-60"
+                    className="rpg-btn rpg-btn-gold min-h-[56px] w-full max-w-md px-6 py-2 font-pixel-title text-xs sm:text-sm tracking-wider disabled:opacity-60"
                   >
                     <PixelIcon name="play" size={18} tone="dark" />
                     LISTO, EMPEZAR TURNO
@@ -1183,78 +1207,23 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
             ) : (
               <section
                 aria-label="Turno activo de Supervivencia"
-                className={`flex flex-col p-5 sm:p-7 ${activeSeat.panelClass}`}
+                className={`flex flex-col p-3.5 sm:p-6 lg:p-7 ${activeSeat.panelClass}`}
               >
-                {/* Active Player Header + 30s Countdown */}
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <PixelIcon name={activeSeat.iconName} size={18} />
-                      <span
-                        data-testid="survival-active-player-badge"
-                        className={`font-pixel-title text-xs sm:text-sm px-text-shadow truncate ${activeSeat.textAccentClass}`}
-                      >
-                        {activeSeat.code} · {activePlayer.name.toUpperCase()}
-                      </span>
-                    </div>
-                    <p className="mt-1 font-pixel-hud text-lg leading-none text-[#D8CCB6] uppercase">
-                      PISO {activeFloorNumber} ·{' '}
-                      {currentQuestion?.difficulty ??
-                        getDifficultyForLevel(activeFloorNumber)}
-                    </p>
-                  </div>
-
-                  <div
-                    data-testid="countdown-timer"
-                    role="timer"
-                    aria-live="off"
-                    className={`rpg-inset flex items-center gap-2 px-3 py-1 font-pixel-hud text-3xl sm:text-4xl leading-none shrink-0 ${
-                      waitingForNextFloor
-                        ? 'text-[#8993A8]'
-                        : isUrgent
-                          ? 'animate-px-urgent border-[#D87872]'
-                          : activeSeat.textAccentClass
-                    }`}
-                  >
-                    <PixelIcon
-                      name="clock"
-                      size={20}
-                      className={isUrgent ? 'animate-px-float' : ''}
-                    />
-                    <span>{secondsDisplay}s</span>
-                  </div>
-                </div>
-
-                {/* 30-Segment Pixel Bar */}
-                <div
-                  aria-hidden="true"
-                  className="mt-3 grid gap-[2px] border-2 border-[#080B16] bg-[#101426] p-[3px]"
-                  style={{
-                    gridTemplateColumns: `repeat(${QUESTION_TIME_LIMIT_SECONDS}, minmax(0, 1fr))`,
-                  }}
-                >
-                  {TIMER_SEGMENTS.map((seg) => {
-                    const isFilled =
-                      seg <= secondsDisplay && !waitingForNextFloor;
-                    let segColor = 'bg-[#151B32]';
-                    if (isFilled) {
-                      if (isUrgent) {
-                        segColor = 'bg-[#D87872]';
-                      } else if (seg <= 7) {
-                        segColor = 'bg-[#F0C66A]';
-                      } else {
-                        segColor = activeSeat.barBgClass;
-                      }
-                    }
-                    return <span key={seg} className={`block h-2.5 ${segColor}`} />;
-                  })}
-                </div>
-
-                {isUrgent && (
-                  <p className="mt-2 text-right font-pixel-body text-xs sm:text-sm font-bold tracking-[0.12em] uppercase text-[#F2ACA6] animate-px-urgent">
-                    ¡ÚLTIMOS SEGUNDOS — CUIDA TU VIDA!
-                  </p>
-                )}
+                {/* Active Player Header + Isolated 30s Countdown */}
+                <LocalCountdownDisplay
+                  resetKey={timerResetKey}
+                  isRunning={isTimerRunning}
+                  isWaiting={waitingForNextFloor}
+                  suppressUrgent={suppressUrgent}
+                  remainingMsRef={remainingMsRef}
+                  onTimeout={handleTimeout}
+                  onUrgentChange={setIsTimerUrgent}
+                  headerLeft={countdownHeaderLeft}
+                  timerTextClass={activeSeat.textAccentClass}
+                  barTheme="custom"
+                  customBarBgClass={activeSeat.barBgClass}
+                  urgentMessage="¡ÚLTIMOS SEGUNDOS — CUIDA TU VIDA!"
+                />
 
                 {waitingForNextFloor ? (
                   <div className="my-12 flex flex-col items-center justify-center text-center">
@@ -1272,40 +1241,39 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                   </div>
                 ) : currentQuestion ? (
                   <>
-                    <div className="rpg-inset mt-5 mb-5 min-h-[112px] sm:min-h-[128px] flex items-center px-5 py-5">
+                    <div className="rpg-inset landscape-compact-question mt-3 mb-3.5 sm:mt-5 sm:mb-5 min-h-[76px] sm:min-h-[112px] lg:min-h-[128px] flex items-center px-3.5 py-3 sm:px-5 sm:py-5">
                       <h1
                         data-testid="question-prompt"
-                        className="font-pixel-body text-[21px] sm:text-[26px] font-bold leading-[1.42] text-[#FFFDF7]"
+                        className="font-pixel-body text-[18px] sm:text-[24px] lg:text-[26px] font-bold leading-[1.35] sm:leading-[1.42] text-[#FFFDF7]"
                       >
                         {currentQuestion.prompt}
                       </h1>
                     </div>
 
                     <form
+                      ref={formRef}
                       onSubmit={handleSubmit}
-                      key={shakeTrigger}
-                      className={
-                        feedback.type === 'invalid' ||
-                        feedback.type === 'duplicate'
-                          ? 'animate-shake'
-                          : ''
-                      }
+                      className={`keyboard-scroll-target ${isFormShaking ? 'animate-shake' : ''}`.trim()}
                     >
                       <label htmlFor="survival-answer-input" className="sr-only">
                         Respuesta de {activePlayer.name} para el piso{' '}
                         {currentQuestion.level}
                       </label>
-                      <div className="flex flex-col gap-3 sm:flex-row">
+                      <div className="flex flex-col gap-2.5 sm:gap-3 sm:flex-row">
                         <input
                           ref={inputRef}
                           id="survival-answer-input"
                           data-testid="survival-answer-input"
                           type="text"
+                          enterKeyHint="send"
                           autoComplete="off"
                           autoCorrect="off"
                           spellCheck={false}
                           disabled={isValidating || isTransitioning || isPaused}
+                          aria-invalid={isInputInvalid || undefined}
+                          aria-describedby="survival-feedback-banner"
                           value={inputValue}
+                          onFocus={ensureFormVisible}
                           onChange={(e) => {
                             setInputValue(e.target.value);
                             if (
@@ -1317,13 +1285,13 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                             }
                           }}
                           placeholder={`Respuesta de ${activePlayer.name}...`}
-                          className={`rpg-input min-h-[54px] flex-1 px-4 py-3 text-lg sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
+                          className={`rpg-input min-h-[50px] sm:min-h-[54px] flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
                         />
 
                         <button
                           type="submit"
                           disabled={isValidating || isTransitioning || isPaused}
-                          className="rpg-btn rpg-btn-gold min-h-[52px] px-5 py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0"
+                          className="rpg-btn rpg-btn-gold min-h-[48px] sm:min-h-[52px] px-5 py-2.5 sm:py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0"
                         >
                           {isValidating ? (
                             <>
@@ -1347,8 +1315,9 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
 
                     {/* Feedback Banner */}
                     <div
+                      id="survival-feedback-banner"
                       aria-live="polite"
-                      className="mt-4 min-h-[48px] flex items-center"
+                      className="mt-3 sm:mt-4 min-h-[44px] sm:min-h-[48px] flex items-center"
                     >
                       {feedback.type === 'accepted' && (
                         <div className="rpg-panel-green flex w-full items-center justify-between gap-3 px-4 py-2.5 text-sm sm:text-base">
@@ -1393,25 +1362,33 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                           <span>{feedback.message}</span>
                         </div>
                       )}
+
+                      {feedback.type === 'idle' && (
+                        <p className="font-pixel-body text-sm text-[#AEBAD0]">
+                          Responde antes de los 30s para pasar el turno. Si se agota el tiempo pierdes 1 vida y la ruleta sortea una nueva torre.
+                        </p>
+                      )}
                     </div>
                   </>
                 ) : null}
               </section>
             )}
 
-            {/* CENTER VERTICAL PAGODA */}
-            <div className="hidden lg:flex lg:justify-center">
-              <TowerVisual
-                tiers={towerTiers}
-                variant="vertical"
-                gameMode="survival"
-                topicId={currentTopic?.id}
-                activePlayerColor={activeSeat.borderHex}
-                isUrgent={isUrgent}
-                totalCompletedCount={completedInTower}
-                ascendingLevel={ascendingLevel}
-              />
-            </div>
+            {/* CENTER VERTICAL PAGODA (mounted only at lg+) */}
+            {isDesktopLg && (
+              <div className="hidden lg:flex lg:justify-center">
+                <TowerVisual
+                  tiers={towerTiers}
+                  variant="vertical"
+                  gameMode="survival"
+                  topicId={currentTopic?.id}
+                  activePlayerColor={activeSeat.borderHex}
+                  isUrgent={isUrgent}
+                  totalCompletedCount={completedInTower}
+                  ascendingLevel={ascendingLevel}
+                />
+              </div>
+            )}
 
             {/* RIGHT SHARED SEALED LEDGER FOR CURRENT TOWER */}
             <aside
@@ -1471,13 +1448,23 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
       {/* Pause Modal */}
       {isPaused && (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Partida en pausa"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B16]/80 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsPaused(false);
+          }}
+          className="modal-viewport-overlay fixed inset-x-0 z-50 flex items-start sm:items-center justify-center bg-[#080B16]/80 p-4 overflow-y-auto"
         >
-          <div className="rpg-panel w-full max-w-md p-6">
-            <h2 className="font-pixel-title text-base sm:text-lg text-[#F0C66A] px-text-shadow">
+          <div
+            ref={pauseDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="survival-pause-title"
+            tabIndex={-1}
+            className="rpg-panel my-auto w-full max-w-md p-5 sm:p-6"
+          >
+            <h2
+              id="survival-pause-title"
+              className="font-pixel-title text-base sm:text-lg text-[#F0C66A] px-text-shadow"
+            >
               SUPERVIVENCIA EN PAUSA
             </h2>
             <p className="mt-2 font-pixel-body text-sm text-[#D8CCB6]">
@@ -1489,23 +1476,11 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setIsPaused(false)}
-                className="rpg-btn rpg-btn-gold h-12 font-pixel-title text-xs tracking-wider"
+                className="rpg-btn rpg-btn-gold min-h-[48px] py-2 font-pixel-title text-xs tracking-wider"
               >
                 <PixelIcon name="play" size={16} tone="dark" />
                 CONTINUAR
               </button>
-
-              {phase !== 'roulette' && currentTopic && (
-                <button
-                  type="button"
-                  data-testid="survival-forfeit-btn"
-                  onClick={handleForfeitTurn}
-                  className="rpg-btn rpg-btn-red h-12 font-pixel-body text-sm font-bold"
-                >
-                  <PixelIcon name="heartEmpty" size={16} />
-                  Ceder turno de {activePlayer.name} (-1 vida)
-                </button>
-              )}
 
               <button
                 type="button"
@@ -1513,23 +1488,37 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                   setIsPaused(false);
                   onRestartMatch();
                 }}
-                className="rpg-btn rpg-btn-slate h-12 font-pixel-body text-sm font-bold"
+                className="rpg-btn rpg-btn-slate min-h-[44px] py-2 font-pixel-body text-sm font-bold"
               >
                 <PixelIcon name="restart" size={16} />
                 Reiniciar supervivencia
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPaused(false);
-                  onExitToSetup();
-                }}
-                className="rpg-btn rpg-btn-slate h-12 font-pixel-body text-sm font-bold"
-              >
-                <PixelIcon name="arrowLeft" size={16} />
-                Cambiar jugadores y vidas
-              </button>
+              <div className="mt-1 border-t-2 border-[#394D70] pt-3 flex flex-col gap-2.5">
+                {phase !== 'roulette' && currentTopic && (
+                  <button
+                    type="button"
+                    data-testid="survival-forfeit-btn"
+                    onClick={handleForfeitTurn}
+                    className="rpg-btn rpg-btn-red min-h-[44px] py-2 font-pixel-body text-sm font-bold"
+                  >
+                    <PixelIcon name="heartEmpty" size={16} />
+                    Ceder turno de {activePlayer.name} (-1 vida)
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPaused(false);
+                    onExitToSetup();
+                  }}
+                  className="rpg-btn rpg-btn-slate min-h-[44px] py-2 font-pixel-body text-sm font-bold"
+                >
+                  <PixelIcon name="arrowLeft" size={16} />
+                  Cambiar jugadores y vidas
+                </button>
+              </div>
             </div>
           </div>
         </div>

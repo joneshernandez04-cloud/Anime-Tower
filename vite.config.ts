@@ -34,6 +34,62 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'game-bank-franchises',
+                test: /src[\\/]game[\\/]data[\\/](franchiseQuestions|expandedFranchiseBank|trapUpgradesFranchises)/,
+                priority: 25,
+              },
+              {
+                name: 'game-bank-categories',
+                test: /src[\\/]game[\\/]data[\\/](categoryQuestions|expandedCategoryTraps|trapUpgradesCategories|infiniteDeepQuestions)/,
+                priority: 25,
+              },
+              {
+                name: 'game-engine',
+                test: /src[\\/](game[\\/](questionBank|infiniteEngine|data[\\/]helpers)|services[\\/]api)\.ts$/,
+                priority: 20,
+              },
+              {
+                name: 'shared-ui',
+                test: /src[\\/](components[\\/](TopicIntroCover|SurvivalRouletteStage|CountdownDisplay)\.tsx|pixel[\\/]TopicPixelIcons\.tsx|game[\\/](scoring|matcher|survivalEngine)\.ts|hooks[\\/](useShakeAnimation|useTwoStepConfirm|useFloorCountdown|useIsDesktopLg)\.ts|services[\\/]networkHealth\.ts)$/,
+                priority: 18,
+              },
+              {
+                name: 'setup-screens',
+                test: /src[\\/]components[\\/](ModeSelector|TopicSelector|TopicRouletteScreen|VersusSetupScreen|SurvivalSetupScreen)\.tsx$/,
+                priority: 15,
+              },
+              {
+                name: 'results-screens',
+                test: /src[\\/]components[\\/](ResultsScreen|VersusResultsScreen|SurvivalResultsScreen)\.tsx$/,
+                priority: 15,
+              },
+              {
+                name: 'modals',
+                test: /src[\\/]components[\\/]Modals\.tsx$/,
+                priority: 15,
+              },
+              {
+                name: 'avatar-store',
+                test: /src[\\/]components[\\/]AvatarStoreScreen\.tsx$/,
+                priority: 15,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

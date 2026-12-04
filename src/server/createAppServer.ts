@@ -1,0 +1,1057 @@
+import express from 'express';
+import http from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { APP_VERSION } from '../game/version.ts';
+import {
+  generateInfiniteNextQuestionsWithAI,
+  generateTowerQuestionsWithAI,
+  getGeminiHealthDiagnostics,
+  probeGeminiValidatorLive,
+  validateAnswerWithAI,
+} from './geminiService.ts';
+import { AuthRepository } from './db/authRepository.ts';
+import { EconomyRepository } from './db/economyRepository.ts';
+import { MatchRepository } from './db/matchRepository.ts';
+import { createDatabaseFromEnv } from './db/pool.ts';
+import { RankingRepository } from './db/rankingRepository.ts';
+import { RoomSnapshotRepository } from './db/roomSnapshotRepository.ts';
+import type { DbQueryExecutor } from './db/types.ts';
+import {
+  mountPersistenceRoutes,
+  type PersistenceRateLimitOverrides,
+} from './persistenceRoutes.ts';
+import {
+  isValidRoomCode,
+  normalizeRoomCode,
+  RoomManager,
+} from './roomManager.ts';
+import {
+  DEFAULT_SESSION_TTL_DAYS,
+  extractSessionTokenFromRequest,
+} from './security/authSecurity.ts';
+import {
+  applyRateLimitHeaders,
+  createRateLimitMiddleware,
+  MemoryRateLimiter,
+  type RateLimitConfig,
+  resolveExpressClientIp,
+  resolveRawClientIp,
+} from './security/rateLimiter.ts';
+import {
+  logServerError,
+  logServerWarn,
+  safeSecretEquals,
+} from './security/safeLogger.ts';
+import { createSecurityHeadersMiddleware } from './security/securityHeaders.ts';
+import {
+  parseAndValidateWsMessage,
+  validateAnswerRequestPayload,
+  validateGenerateQuestionsPayload,
+  validateInfiniteNextPayload,
+} from './security/validators.ts';
+import {
+  buildAllowedOriginsSet,
+  evaluateWsOrigin,
+} from './security/wsOriginPolicy.ts';
+
+export interface ServerSecurityOptions {
+  isProduction?: boolean;
+  allowedOrigins?: string[];
+  allowMissingWsOrigin?: boolean;
+  healthProbeToken?: string | null;
+  wsMaxConnectionsPerIp?: number;
+  wsMaxTotalConnections?: number;
+  wsMaxPayloadBytes?: number;
+  wsIdleUnattachedMs?: number;
+  wsMaxViolationsBeforeClose?: number;
+  rateLimits?: {
+    health?: RateLimitConfig;
+    healthProbe?: RateLimitConfig;
+    roomPreview?: RateLimitConfig;
+    generateQuestions?: RateLimitConfig;
+    infiniteNext?: RateLimitConfig;
+    validateAnswer?: RateLimitConfig;
+    wsHandshake?: RateLimitConfig;
+    wsMessagesPerSocket?: RateLimitConfig;
+    wsRoomCreatePerIp?: RateLimitConfig;
+    wsRoomJoinPerIp?: RateLimitConfig;
+    wsRoomRejoinPerIp?: RateLimitConfig;
+  } & PersistenceRateLimitOverrides;
+}
+
+export interface CreateAppServerOptions {
+  validateAnswer?: typeof validateAnswerWithAI;
+  generateTowerQuestions?: typeof generateTowerQuestionsWithAI;
+  generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
+  probeGemini?: typeof probeGeminiValidatorLive;
+  getHealthDiagnostics?: typeof getGeminiHealthDiagnostics;
+  roomManager?: RoomManager;
+  roomManagerOptions?: ConstructorParameters<typeof RoomManager>[0];
+  wsKeepAliveMs?: number;
+  security?: ServerSecurityOptions;
+  database?: DbQueryExecutor;
+  closeDatabaseOnShutdown?: boolean;
+  reconcileOrphanedRooms?: boolean;
+}
+
+export interface AnimeTowerServerInstance {
+  app: express.Express;
+  httpServer: http.Server;
+  roomWss: WebSocketServer;
+  roomManager: RoomManager;
+  database: DbQueryExecutor;
+  close: () => Promise<void>;
+}
+
+function rejectHttpUpgrade(
+  socket: Duplex,
+  statusCode: number,
+  statusText: string,
+  extraHeaders: Record<string, string> = {}
+): void {
+  try {
+    const headerLines = [
+      `HTTP/1.1 ${statusCode} ${statusText}`,
+      'Connection: close',
+      'Content-Type: text/plain; charset=utf-8',
+      ...Object.entries(extraHeaders).map(([k, v]) => `${k}: ${v}`),
+      '',
+      statusText,
+    ];
+    socket.write(headerLines.join('\r\n'));
+  } catch {
+    // ignore write failures on half-closed sockets
+  } finally {
+    socket.destroy();
+  }
+}
+
+function extractProbeToken(req: express.Request): string {
+  const customHeader = req.headers['x-health-probe-token'];
+  if (typeof customHeader === 'string' && customHeader.trim()) {
+    return customHeader.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && /^Bearer\s+/i.test(authHeader)) {
+    return authHeader.replace(/^Bearer\s+/i, '').trim();
+  }
+  return '';
+}
+
+function sendWsError(
+  ws: WebSocket,
+  code: string,
+  message: string
+): void {
+  if (ws.readyState !== 1) return;
+  try {
+    ws.send(JSON.stringify({ type: 'room:error', code, message }));
+  } catch {
+    // ignore closed sockets
+  }
+}
+
+/**
+ * Constructs the ANIME TOWER Express HTTP + WebSocket (/ws/rooms) server
+ * without binding a port or mounting Vite/static fallback middleware.
+ * Used both by production/dev `server.ts` and isolated HTTP/WebSocket tests.
+ */
+export function createAnimeTowerServer(
+  options: CreateAppServerOptions = {}
+): AnimeTowerServerInstance {
+  const app = express();
+  const httpServer = http.createServer(app);
+
+  const securityOpts = options.security ?? {};
+  const isProduction =
+    securityOpts.isProduction ?? process.env.NODE_ENV === 'production';
+
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(createSecurityHeadersMiddleware({ isProduction }));
+
+  // Differentiated in-memory HTTP rate limiters (single-instance process scope)
+  const rl = securityOpts.rateLimits ?? {};
+  const healthLimiter = new MemoryRateLimiter(
+    rl.health ?? { windowMs: 60_000, maxRequests: 120 }
+  );
+  const healthProbeLimiter = new MemoryRateLimiter(
+    rl.healthProbe ?? { windowMs: 60_000, maxRequests: 3 }
+  );
+  const roomPreviewLimiter = new MemoryRateLimiter(
+    rl.roomPreview ?? { windowMs: 60_000, maxRequests: 30 }
+  );
+  const generateQuestionsLimiter = new MemoryRateLimiter(
+    rl.generateQuestions ?? { windowMs: 60_000, maxRequests: 20 }
+  );
+  const infiniteNextLimiter = new MemoryRateLimiter(
+    rl.infiniteNext ?? { windowMs: 60_000, maxRequests: 15 }
+  );
+  const validateAnswerLimiter = new MemoryRateLimiter(
+    rl.validateAnswer ?? { windowMs: 60_000, maxRequests: 40 }
+  );
+  const wsHandshakeLimiter = new MemoryRateLimiter(
+    rl.wsHandshake ?? { windowMs: 60_000, maxRequests: 25 }
+  );
+  const wsRoomCreateLimiter = new MemoryRateLimiter(
+    rl.wsRoomCreatePerIp ?? { windowMs: 60_000, maxRequests: 6 }
+  );
+  const wsRoomJoinLimiter = new MemoryRateLimiter(
+    rl.wsRoomJoinPerIp ?? { windowMs: 60_000, maxRequests: 20 }
+  );
+  const wsRoomRejoinLimiter = new MemoryRateLimiter(
+    rl.wsRoomRejoinPerIp ?? { windowMs: 60_000, maxRequests: 20 }
+  );
+
+  const allSharedLimiters = [
+    healthLimiter,
+    healthProbeLimiter,
+    roomPreviewLimiter,
+    generateQuestionsLimiter,
+    infiniteNextLimiter,
+    validateAnswerLimiter,
+    wsHandshakeLimiter,
+    wsRoomCreateLimiter,
+    wsRoomJoinLimiter,
+    wsRoomRejoinLimiter,
+  ];
+
+  const allowedOrigins = buildAllowedOriginsSet(
+    process.env.ALLOWED_ORIGINS,
+    process.env.APP_URL,
+    securityOpts.allowedOrigins
+  );
+
+  const ownsDatabase = options.database === undefined;
+  const database = options.database ?? createDatabaseFromEnv();
+  const sessionTtlDaysEnv = Number(process.env.SESSION_TTL_DAYS);
+  const sessionTtlDays =
+    Number.isInteger(sessionTtlDaysEnv) && sessionTtlDaysEnv >= 1 && sessionTtlDaysEnv <= 90
+      ? sessionTtlDaysEnv
+      : DEFAULT_SESSION_TTL_DAYS;
+
+  const authRepo = new AuthRepository(database, sessionTtlDays);
+  const economyRepo = new EconomyRepository(database);
+  const matchRepo = new MatchRepository(database, economyRepo);
+  const rankingRepo = new RankingRepository(database);
+  const roomSnapshotRepo = new RoomSnapshotRepository(database);
+
+  let cachedDbHealth: { value: Awaited<ReturnType<DbQueryExecutor['ping']>>; expiresAt: number } | null = null;
+  const probeDatabaseHealthBounded = async (bypassCache: boolean) => {
+    if (!database.isConfigured()) {
+      return database.ping();
+    }
+    const now = Date.now();
+    if (!bypassCache && cachedDbHealth && cachedDbHealth.expiresAt > now) {
+      return cachedDbHealth.value;
+    }
+    const started = Date.now();
+    const result = await Promise.race([
+      database.ping().catch(() => ({
+        configured: true,
+        status: 'degraded' as const,
+        driver: database.driverName,
+        latencyMs: Date.now() - started,
+      })),
+      new Promise<Awaited<ReturnType<DbQueryExecutor['ping']>>>((resolve) => {
+        const timer = setTimeout(
+          () =>
+            resolve({
+              configured: true,
+              status: 'degraded',
+              driver: database.driverName,
+              latencyMs: Date.now() - started,
+            }),
+          2_000
+        );
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+    cachedDbHealth = { value: result, expiresAt: Date.now() + 10_000 };
+    return result;
+  };
+
+  if (database.isConfigured() && options.reconcileOrphanedRooms !== false) {
+    void roomSnapshotRepo.reconcileOrphanedRoomsOnStartup().catch((error) => {
+      logServerWarn('Startup room snapshot reconciliation skipped', error);
+    });
+  }
+
+  const validateAnswer = options.validateAnswer ?? validateAnswerWithAI;
+  const generateTowerQuestions =
+    options.generateTowerQuestions ?? generateTowerQuestionsWithAI;
+  const generateInfiniteNext =
+    options.generateInfiniteNext ?? generateInfiniteNextQuestionsWithAI;
+  const probeGemini = options.probeGemini ?? probeGeminiValidatorLive;
+  const getHealthDiagnostics =
+    options.getHealthDiagnostics ?? getGeminiHealthDiagnostics;
+
+  const persistenceHooks = database.isConfigured()
+    ? {
+        onSnapshot: (snapshot: Parameters<RoomSnapshotRepository['upsertSnapshot']>[0]) =>
+          roomSnapshotRepo.upsertSnapshot(snapshot),
+        onRoomClosed: (
+          roomCode: string,
+          status: 'expired' | 'finished',
+          reason?: string
+        ) => roomSnapshotRepo.markRoomStatus(roomCode, status, reason ?? null),
+        onMatchFinished: (input: Parameters<MatchRepository['recordServerVerifiedMatch']>[0]) =>
+          matchRepo.recordServerVerifiedMatch(input).then(() => undefined),
+      }
+    : undefined;
+
+  const roomManager =
+    options.roomManager ??
+    new RoomManager({
+      validateAnswer,
+      generateInfiniteNext,
+      persistenceHooks,
+      ...options.roomManagerOptions,
+    });
+
+  // Per-route strict JSON body limits
+  const generateJsonParser = express.json({ limit: '16kb', strict: true });
+  const infiniteNextJsonParser = express.json({ limit: '64kb', strict: true });
+  const validateAnswerJsonParser = express.json({ limit: '48kb', strict: true });
+
+  app.get('/api/health', async (req, res) => {
+    const clientIp = resolveExpressClientIp(req);
+    const wantsProbe =
+      req.query.probe === '1' || req.query.probe === 'true';
+
+    const decision = (wantsProbe ? healthProbeLimiter : healthLimiter).consume(
+      clientIp
+    );
+    applyRateLimitHeaders(res, decision);
+    if (!decision.allowed) {
+      res.status(429).json({
+        error: wantsProbe
+          ? 'Demasiadas sondas de diagnóstico. Espera un momento antes de reintentar.'
+          : 'Demasiadas solicitudes al endpoint de salud.',
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: decision.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const cleanKey = (process.env.GEMINI_API_KEY ?? '')
+      .trim()
+      .replace(/^["']+|["']+$/g, '')
+      .trim();
+    const geminiConfigured = Boolean(
+      cleanKey !== '' && cleanKey !== 'MY_GEMINI_API_KEY'
+    );
+
+    if (wantsProbe) {
+      const configuredProbeToken =
+        securityOpts.healthProbeToken !== undefined
+          ? securityOpts.healthProbeToken
+          : process.env.HEALTH_PROBE_TOKEN?.trim() || null;
+
+      if (configuredProbeToken) {
+        const providedToken = extractProbeToken(req);
+        if (!safeSecretEquals(configuredProbeToken, providedToken)) {
+          res.status(401).json({
+            error: 'Se requiere un token válido para ejecutar la sonda en vivo.',
+            code: 'UNAUTHORIZED_PROBE',
+          });
+          return;
+        }
+      }
+
+      const probe = await probeGemini();
+      const persistence = await probeDatabaseHealthBounded(true);
+      res.json({
+        status: 'ok',
+        version: APP_VERSION,
+        geminiConfigured,
+        probe,
+        ai: getHealthDiagnostics(),
+        persistence,
+      });
+      return;
+    }
+
+    const persistence = await probeDatabaseHealthBounded(false);
+    res.json({
+      status: 'ok',
+      version: APP_VERSION,
+      geminiConfigured,
+      ai: getHealthDiagnostics(),
+      persistence,
+    });
+  });
+
+  app.get(
+    '/api/rooms/:code',
+    createRateLimitMiddleware(roomPreviewLimiter, {
+      errorMessage:
+        'Demasiadas consultas de códigos de sala. Espera unos segundos.',
+    }),
+    async (req, res) => {
+      const code = normalizeRoomCode(req.params.code);
+      if (!isValidRoomCode(code)) {
+        res.status(400).json({ exists: false, code });
+        return;
+      }
+      const livePreview = roomManager.getRoomPreview(code);
+      if (livePreview.exists || !database.isConfigured()) {
+        res.json(livePreview);
+        return;
+      }
+
+      try {
+        const snapshot = await roomSnapshotRepo.getSnapshotByCode(code);
+        if (!snapshot) {
+          res.json(livePreview);
+          return;
+        }
+        const interrupted = snapshot.status === 'interrupted_by_restart';
+        const notice =
+          snapshot.interruptedReason ??
+          (interrupted
+            ? 'La sala fue interrumpida por un reinicio del servidor. Crea una sala nueva para continuar.'
+            : snapshot.status === 'finished'
+              ? 'Esta sala ya finalizó su partida y no está activa.'
+              : 'Esta sala expiró por inactividad.');
+
+        res.json({
+          exists: false,
+          code: snapshot.roomCode,
+          mode: snapshot.mode,
+          hostName: snapshot.hostLabel,
+          canJoin: false,
+          interrupted,
+          status: snapshot.status,
+          notice,
+        });
+      } catch (error) {
+        logServerWarn('/api/rooms/:code snapshot lookup failed', error);
+        res.json(livePreview);
+      }
+    }
+  );
+
+  app.post(
+    '/api/questions/generate',
+    createRateLimitMiddleware(generateQuestionsLimiter, {
+      errorMessage:
+        'Demasiadas solicitudes de generación de torre. Espera unos segundos.',
+    }),
+    generateJsonParser,
+    async (req, res) => {
+      try {
+        const validated = validateGenerateQuestionsPayload(req.body);
+        if (!validated.ok) {
+          res.status(validated.status).json({
+            error: validated.error,
+            code: validated.code,
+          });
+          return;
+        }
+
+        const result = await generateTowerQuestions(validated.value);
+        res.json(result);
+      } catch (error) {
+        logServerError('/api/questions/generate error', error);
+        res
+          .status(500)
+          .json({ error: 'No se pudieron generar las preguntas de la torre.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/questions/infinite-next',
+    createRateLimitMiddleware(infiniteNextLimiter, {
+      errorMessage:
+        'Demasiadas solicitudes de pisos infinitos. Espera unos segundos.',
+    }),
+    infiniteNextJsonParser,
+    async (req, res) => {
+      try {
+        const validated = validateInfiniteNextPayload(req.body);
+        if (!validated.ok) {
+          res.status(validated.status).json({
+            error: validated.error,
+            code: validated.code,
+          });
+          return;
+        }
+
+        const result = await generateInfiniteNext(validated.value);
+        res.json(result);
+      } catch (error) {
+        logServerError('/api/questions/infinite-next error', error);
+        res.status(500).json({
+          error: 'No se pudieron generar los siguientes pisos del modo infinito.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/answers/validate',
+    createRateLimitMiddleware(validateAnswerLimiter, {
+      errorMessage:
+        'Demasiados intentos de validación en poco tiempo. Espera unos segundos.',
+    }),
+    validateAnswerJsonParser,
+    async (req, res) => {
+      try {
+        const validated = validateAnswerRequestPayload(req.body);
+        if (!validated.ok) {
+          res.status(validated.status).json({
+            error: validated.error,
+            code: validated.code,
+          });
+          return;
+        }
+
+        const verdict = await validateAnswer(validated.value);
+        res.json(verdict);
+      } catch (error) {
+        logServerError('/api/answers/validate error', error);
+        res.status(500).json({
+          isValid: false,
+          canonicalAnswer: '',
+          canonicalId: '',
+          confidence: 0,
+          reason:
+            'Error de conexión con el servidor de validación. Inténtalo de nuevo sin penalización.',
+          alreadyUsed: false,
+          source: 'local',
+          connectionError: true,
+        });
+      }
+    }
+  );
+
+  // Persistence, accounts, match history, localStorage migration & verified rankings routes
+  const persistenceHandles = mountPersistenceRoutes({
+    app,
+    db: database,
+    authRepo,
+    matchRepo,
+    rankingRepo,
+    economyRepo,
+    allowedOrigins,
+    isProduction,
+    rateLimits: rl,
+  });
+  allSharedLimiters.push(...persistenceHandles.limiters);
+
+  // Return JSON 404 for unknown API routes instead of falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint no encontrado.' });
+  });
+
+  // Safe JSON error handler for malformed JSON bodies, payload-too-large, and unexpected API errors
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (!err) {
+        next();
+        return;
+      }
+      const typed = err as {
+        status?: number;
+        statusCode?: number;
+        type?: string;
+        name?: string;
+      };
+      if (
+        typed.type === 'entity.too.large' ||
+        typed.status === 413 ||
+        typed.statusCode === 413
+      ) {
+        res.status(413).json({
+          error: 'El cuerpo de la solicitud excede el tamaño máximo permitido.',
+          code: 'PAYLOAD_TOO_LARGE',
+        });
+        return;
+      }
+      if (
+        typed.type === 'entity.parse.failed' ||
+        (err instanceof SyntaxError &&
+          (typed.status === 400 || typed.statusCode === 400))
+      ) {
+        res.status(400).json({
+          error: 'JSON malformado en el cuerpo de la solicitud.',
+          code: 'INVALID_JSON',
+        });
+        return;
+      }
+      logServerError(`Unhandled HTTP error on ${req.method} ${req.path}`, err);
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      res.status(500).json({
+        error: 'Error interno del servidor.',
+        code: 'INTERNAL_ERROR',
+      });
+    }
+  );
+
+  /* ============================================================================
+     WEBSOCKET SERVER (/ws/rooms) WITH ORIGIN, CONNECTION, RATE & SCHEMA GUARDS
+     ============================================================================ */
+
+  const wsMaxConnectionsPerIp = Math.max(
+    1,
+    securityOpts.wsMaxConnectionsPerIp ?? 12
+  );
+  const wsMaxTotalConnections = Math.max(
+    wsMaxConnectionsPerIp,
+    securityOpts.wsMaxTotalConnections ?? 500
+  );
+  const wsMaxPayloadBytes = Math.max(
+    1024,
+    securityOpts.wsMaxPayloadBytes ?? 8 * 1024
+  );
+  const wsIdleUnattachedMs = Math.max(
+    1000,
+    securityOpts.wsIdleUnattachedMs ?? 60_000
+  );
+  const wsMaxViolationsBeforeClose = Math.max(
+    2,
+    securityOpts.wsMaxViolationsBeforeClose ?? 6
+  );
+  const wsMsgRateConfig: RateLimitConfig = rl.wsMessagesPerSocket ?? {
+    windowMs: 10_000,
+    maxRequests: 35,
+    maxEntries: 10,
+  };
+
+  const activeSocketsByIp = new Map<string, number>();
+  const socketMeta = new WeakMap<
+    WebSocket,
+    {
+      ip: string;
+      accountPlayerId: string | null;
+      isAlive: boolean;
+      cleanedUp: boolean;
+      violations: number;
+      msgLimiter: MemoryRateLimiter;
+      idleTimer: ReturnType<typeof setTimeout> | null;
+    }
+  >();
+
+  const roomWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: wsMaxPayloadBytes,
+  });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const parsed = new URL(request.url ?? '/', 'http://localhost');
+      if (parsed.pathname !== '/ws/rooms') {
+        return;
+      }
+
+      // 1. Origin allowlist enforcement
+      const originCheck = evaluateWsOrigin(request, allowedOrigins, {
+        isProduction,
+        allowMissingOrigin: securityOpts.allowMissingWsOrigin,
+      });
+      if (!originCheck.allowed) {
+        logServerWarn(
+          'WS upgrade rejected by Origin policy',
+          `${originCheck.reason} (origin=${originCheck.origin ?? 'none'})`
+        );
+        rejectHttpUpgrade(socket, 403, 'Forbidden');
+        return;
+      }
+
+      // 2. Handshake rate limit per IP
+      const clientIp = resolveRawClientIp(request, true);
+      const handshakeDecision = wsHandshakeLimiter.consume(clientIp);
+      if (!handshakeDecision.allowed) {
+        rejectHttpUpgrade(socket, 429, 'Too Many Requests', {
+          'Retry-After': String(handshakeDecision.retryAfterSeconds),
+        });
+        return;
+      }
+
+      // 3. Global & per-IP simultaneous connection limits
+      if (roomWss.clients.size >= wsMaxTotalConnections) {
+        rejectHttpUpgrade(socket, 503, 'Service Unavailable');
+        return;
+      }
+
+      const currentForIp = activeSocketsByIp.get(clientIp) ?? 0;
+      if (currentForIp >= wsMaxConnectionsPerIp) {
+        rejectHttpUpgrade(socket, 429, 'Too Many Requests', {
+          'Retry-After': '15',
+        });
+        return;
+      }
+
+      const completeUpgrade = (accountPlayerId: string | null) => {
+        if (socket.destroyed) return;
+        roomWss.handleUpgrade(request, socket, head, (ws) => {
+          // Re-check inside callback to guard against concurrent upgrade races
+          const latestForIp = activeSocketsByIp.get(clientIp) ?? 0;
+          if (latestForIp >= wsMaxConnectionsPerIp) {
+            ws.close(1008, 'Too many connections');
+            return;
+          }
+          activeSocketsByIp.set(clientIp, latestForIp + 1);
+          socketMeta.set(ws, {
+            ip: clientIp,
+            accountPlayerId,
+            isAlive: true,
+            cleanedUp: false,
+            violations: 0,
+            msgLimiter: new MemoryRateLimiter(wsMsgRateConfig),
+            idleTimer: null,
+          });
+          roomWss.emit('connection', ws, request);
+        });
+      };
+
+      const sessionToken = database.isConfigured()
+        ? extractSessionTokenFromRequest(request)
+        : null;
+
+      if (!sessionToken) {
+        completeUpgrade(null);
+        return;
+      }
+
+      // Resolve optional authenticated account from HttpOnly cookie with bounded timeout
+      // so DB latency or outage never blocks or breaks guest WebSocket connections.
+      void Promise.race([
+        authRepo
+          .resolveSession(sessionToken)
+          .then((player) => player?.id ?? null)
+          .catch(() => null),
+        new Promise<null>((resolve) => {
+          const t = setTimeout(() => resolve(null), 1500);
+          if (typeof t.unref === 'function') t.unref();
+        }),
+      ]).then((accountPlayerId) => {
+        completeUpgrade(accountPlayerId);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  roomWss.on('connection', (ws) => {
+    const meta = socketMeta.get(ws);
+    if (!meta) {
+      ws.close(1011, 'Missing connection metadata');
+      return;
+    }
+
+    const cleanupConnection = () => {
+      if (meta.cleanedUp) return;
+      meta.cleanedUp = true;
+      if (meta.idleTimer) {
+        clearTimeout(meta.idleTimer);
+        meta.idleTimer = null;
+      }
+      meta.msgLimiter.dispose();
+      const remaining = (activeSocketsByIp.get(meta.ip) ?? 1) - 1;
+      if (remaining <= 0) {
+        activeSocketsByIp.delete(meta.ip);
+      } else {
+        activeSocketsByIp.set(meta.ip, remaining);
+      }
+      roomManager.handleDisconnect(ws);
+    };
+
+    const scheduleIdleUnattachedCheck = () => {
+      if (meta.idleTimer) {
+        clearTimeout(meta.idleTimer);
+      }
+      meta.idleTimer = setTimeout(() => {
+        meta.idleTimer = null;
+        if (!meta.cleanedUp && !roomManager.isSocketInRoom(ws)) {
+          try {
+            ws.close(4008, 'Idle connection timeout');
+          } catch {
+            ws.terminate();
+          }
+        }
+      }, wsIdleUnattachedMs);
+      if (typeof meta.idleTimer.unref === 'function') {
+        meta.idleTimer.unref();
+      }
+    };
+
+    const recordViolation = (code: string, message: string) => {
+      meta.violations += 1;
+      sendWsError(ws, code, message);
+      if (meta.violations >= wsMaxViolationsBeforeClose) {
+        try {
+          ws.close(1008, 'Policy violation');
+        } catch {
+          ws.terminate();
+        }
+      }
+    };
+
+    scheduleIdleUnattachedCheck();
+
+    ws.on('pong', () => {
+      meta.isAlive = true;
+    });
+
+    ws.on('message', (raw) => {
+      meta.isAlive = true;
+
+      // Per-socket message flood protection
+      const msgDecision = meta.msgLimiter.consume('socket');
+      if (!msgDecision.allowed) {
+        recordViolation(
+          'RATE_LIMITED',
+          'Estás enviando demasiados mensajes. Espera un momento.'
+        );
+        return;
+      }
+
+      const text =
+        typeof raw === 'string'
+          ? raw
+          : Buffer.isBuffer(raw)
+            ? raw.toString('utf8')
+            : Array.isArray(raw)
+              ? Buffer.concat(raw).toString('utf8')
+              : Buffer.from(raw).toString('utf8');
+
+      const validated = parseAndValidateWsMessage(text);
+      if (!validated.ok) {
+        recordViolation(validated.code, validated.error);
+        return;
+      }
+
+      const msg = validated.value;
+      // Valid traffic refreshes the unattached idle check if not in a room yet
+      if (!roomManager.isSocketInRoom(ws)) {
+        scheduleIdleUnattachedCheck();
+      }
+
+      switch (msg.type) {
+        case 'ping':
+          if (ws.readyState === 1) {
+            ws.send(JSON.stringify({ type: 'pong', serverNow: Date.now() }));
+          }
+          break;
+        case 'room:create': {
+          const createDecision = wsRoomCreateLimiter.consume(meta.ip);
+          if (!createDecision.allowed) {
+            sendWsError(
+              ws,
+              'RATE_LIMITED',
+              'Has creado demasiadas salas seguidas. Espera un minuto.'
+            );
+            return;
+          }
+          roomManager.createRoom(
+            {
+              mode: msg.mode,
+              playerName: msg.playerName,
+              topicMode: msg.topicMode,
+              selectedTopicId: msg.selectedTopicId,
+              poolFilter: msg.poolFilter,
+              initialLives: msg.initialLives,
+              accountPlayerId: meta.accountPlayerId,
+            },
+            ws
+          );
+          break;
+        }
+        case 'room:join': {
+          const joinDecision = wsRoomJoinLimiter.consume(meta.ip);
+          if (!joinDecision.allowed) {
+            sendWsError(
+              ws,
+              'RATE_LIMITED',
+              'Demasiados intentos de unión a salas. Espera unos segundos.'
+            );
+            return;
+          }
+          roomManager.joinRoom(
+            {
+              code: msg.code,
+              playerName: msg.playerName,
+              accountPlayerId: meta.accountPlayerId,
+            },
+            ws
+          );
+          break;
+        }
+        case 'room:rejoin': {
+          const rejoinDecision = wsRoomRejoinLimiter.consume(meta.ip);
+          if (!rejoinDecision.allowed) {
+            sendWsError(
+              ws,
+              'RATE_LIMITED',
+              'Demasiados intentos de reconexión. Espera unos segundos.'
+            );
+            return;
+          }
+          const normalizedCode = normalizeRoomCode(msg.code);
+          const roomExistsLive = roomManager.getRoomPreview(normalizedCode).exists;
+          if (!roomExistsLive && database.isConfigured() && isValidRoomCode(normalizedCode)) {
+            void roomSnapshotRepo
+              .getSnapshotByCode(normalizedCode)
+              .then((snapshot) => {
+                if (snapshot && snapshot.status === 'interrupted_by_restart') {
+                  sendWsError(
+                    ws,
+                    'ROOM_INTERRUPTED',
+                    snapshot.interruptedReason ??
+                      'El servidor se reinició y la sala anterior caducó. Crea una nueva sala para volver a jugar.'
+                  );
+                } else if (snapshot && (snapshot.status === 'expired' || snapshot.status === 'finished')) {
+                  sendWsError(
+                    ws,
+                    'ROOM_EXPIRED',
+                    snapshot.interruptedReason ?? 'Esta sala ya finalizó o expiró.'
+                  );
+                } else {
+                  sendWsError(ws, 'NOT_FOUND', 'La sala ya no existe.');
+                }
+              })
+              .catch(() => {
+                sendWsError(ws, 'NOT_FOUND', 'La sala ya no existe.');
+              });
+            return;
+          }
+          const ok = roomManager.rejoinRoom(
+            {
+              code: msg.code,
+              playerId: msg.playerId,
+              playerToken: msg.playerToken,
+            },
+            ws
+          );
+          if (!ok) {
+            meta.violations += 1;
+            if (meta.violations >= wsMaxViolationsBeforeClose) {
+              try {
+                ws.close(1008, 'Policy violation');
+              } catch {
+                ws.terminate();
+              }
+            }
+          }
+          break;
+        }
+        case 'room:update-settings':
+          roomManager.updateSettings(msg, ws);
+          break;
+        case 'room:kick':
+          roomManager.kickPlayer(msg, ws);
+          break;
+        case 'room:start':
+          roomManager.startMatch(msg, ws);
+          break;
+        case 'room:submit-answer':
+          void roomManager.submitAnswer(msg, ws);
+          break;
+        case 'room:forfeit':
+          roomManager.forfeitTurn(msg, ws);
+          break;
+        case 'room:rematch':
+          roomManager.startMatch(msg, ws);
+          break;
+        case 'room:return-lobby':
+          roomManager.returnToLobby(msg, ws);
+          break;
+        case 'room:leave':
+          roomManager.leaveRoom(msg, ws);
+          scheduleIdleUnattachedCheck();
+          break;
+      }
+    });
+
+    ws.on('close', cleanupConnection);
+    ws.on('error', cleanupConnection);
+  });
+
+  // Keep WebSocket connections alive across Render / cloud reverse proxies
+  // and terminate unresponsive zombie sockets.
+  const keepAliveMs = options.wsKeepAliveMs ?? 25_000;
+  const wsKeepAliveTimer = setInterval(() => {
+    for (const client of roomWss.clients) {
+      const meta = socketMeta.get(client);
+      if (meta && !meta.isAlive) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      if (meta) {
+        meta.isAlive = false;
+      }
+      if (client.readyState === 1) {
+        try {
+          client.ping();
+        } catch {
+          // ignore broken sockets
+        }
+      }
+    }
+  }, keepAliveMs);
+  wsKeepAliveTimer.unref();
+
+  const close = (): Promise<void> =>
+    new Promise((resolve) => {
+      clearInterval(wsKeepAliveTimer);
+      for (const limiter of allSharedLimiters) {
+        limiter.dispose();
+      }
+      roomManager.dispose();
+      for (const client of roomWss.clients) {
+        const meta = socketMeta.get(client);
+        if (meta?.idleTimer) {
+          clearTimeout(meta.idleTimer);
+          meta.idleTimer = null;
+        }
+        meta?.msgLimiter.dispose();
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      activeSocketsByIp.clear();
+      const shouldCloseDb = options.closeDatabaseOnShutdown ?? ownsDatabase;
+      const finalize = () => {
+        if (shouldCloseDb) {
+          void database.close().finally(() => resolve());
+        } else {
+          resolve();
+        }
+      };
+
+      roomWss.close(() => {
+        if (httpServer.listening) {
+          httpServer.close(() => finalize());
+        } else {
+          finalize();
+        }
+      });
+    });
+
+  return {
+    app,
+    httpServer,
+    roomWss,
+    roomManager,
+    database,
+    close,
+  };
+}
