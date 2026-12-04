@@ -217,6 +217,8 @@ export function isBroadOrGeneralPrompt(prompt: string): boolean {
     /\bpersonaje famoso de\b/,
     /\banime famoso de\b/,
     /\banime popular de\b/,
+    /^nombra un(?:a)? personaje (?:presente |que estuvo )?(?:en |durante )/,
+    /^nombra un(?:a)? personaje con (?:una )?recompensa (?:superior|mayor|inferior|menor|de mas) a /,
     /^nombra un(?:a)? (?:tripulante|miembro) de (?:los )?(?:sombrero de paja|sombreros de paja|akatsuki|tropa fantasma|brigada fantasma|espada|cuerpo de exploracion|clase 1 a|hashira|pilares|gotei 13|toros negros)$/,
     /^nombra un(?:a)? (?:ninja|pirata|shinigami|saiyajin|cazador|hechicero|alquimista|heroe profesional|estudiante|villano) (?:de |del |en )(?:konoha|one piece|dragon ball|bleach|naruto|my hero academia|jujutsu kaisen|demon slayer|hunter x hunter|fullmetal alchemist|black clover|one punch man|haikyuu|blue lock|chainsaw man|frieren|attack on titan|jojo)$/,
   ];
@@ -225,7 +227,8 @@ export function isBroadOrGeneralPrompt(prompt: string): boolean {
     return true;
   }
 
-  // Check if the prompt has zero narrowing qualifiers and is just a short broad category prompt
+  // Check if the prompt has zero real set-bounding qualifiers and is just a short broad prompt.
+  // Broad context words (e.g. "durante", "presente en", "recompensa") are NOT sufficient by themselves.
   const hasNarrowQualifier =
     /\b(uno de los dos|una de las dos|uno de los tres|una de las tres|uno de los cuatro|una de las cuatro|dos |tres |cuatro |trio|duo|dupla|pareja|hermanos|gemelas|sannin|big three|dark trio|originales|fundadores|que haya|que pueda|que posea|que uso|que utiliz|que derroto|que murio|que fallecio|que enfrento|que compart|que recib|que desperto|que perdio|que lidero|que entreno|que jugo|que anoto|que marco|que aprobo|que paso|que obtuvo|que pertenecio|que fue|que se convirtio|que lucho|que peleo|que creo|que escribio|que produjo|que dirigio|que sirvio|que acompano|que sobrevivio|que protegio|que sacrifico|arco de|saga de|guerra de|examen|torneo|duelo|final de|primera mitad|temporada 1|parte [1-7]|etapa|excluyendo|sin contar|con el |con la )\b/.test(
       norm
@@ -273,6 +276,220 @@ export function countUnusedEscapes(
 
 const FACT_AUDIT_CONFIDENCE_THRESHOLD = 0.75;
 
+const POSITIVE_AUDIT_SUMMARY_RE =
+  /\b(la pregunta es valida|pregunta valida|pregunta correcta|es correcta|cumplen? con)\b/;
+const NEGATIVE_AUDIT_SUMMARY_RE =
+  /\b(no es|invalida|incorrecta|ambigua|demasiado general|generica|falsa|error|rechaz|prohibid|insuficiente)\b/;
+
+/**
+ * Validates a raw JSON audit item parsed from Gemini against required schema fields and types.
+ * Unknown extra properties on the raw payload are intentionally ignored and never propagated
+ * onto the returned FactAuditQuestionResult / FactAuditCandidateVerdict objects.
+ */
+export function validateFactAuditResult(
+  raw: unknown
+): { ok: true; value: FactAuditQuestionResult } | { ok: false; reason: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, reason: 'objeto de auditoría inválido' };
+  }
+  const obj = raw as Record<string, unknown>;
+
+  if (
+    typeof obj.level !== 'number' ||
+    !Number.isInteger(obj.level) ||
+    obj.level < 1
+  ) {
+    return { ok: false, reason: 'campo level inválido' };
+  }
+  if (typeof obj.isSolvable !== 'boolean') {
+    return { ok: false, reason: 'campo isSolvable faltante o inválido' };
+  }
+  if (typeof obj.isSingleCharacterSignatureTrap !== 'boolean') {
+    return {
+      ok: false,
+      reason: 'campo isSingleCharacterSignatureTrap faltante o inválido',
+    };
+  }
+  if (typeof obj.isAmbiguous !== 'boolean') {
+    return { ok: false, reason: 'campo isAmbiguous faltante o inválido' };
+  }
+  if (typeof obj.isBroadOrGeneral !== 'boolean') {
+    return { ok: false, reason: 'campo isBroadOrGeneral faltante o inválido' };
+  }
+  if (
+    typeof obj.totalCanonicalMatchesInCanon !== 'number' ||
+    !Number.isInteger(obj.totalCanonicalMatchesInCanon) ||
+    obj.totalCanonicalMatchesInCanon < 0
+  ) {
+    return {
+      ok: false,
+      reason: 'campo totalCanonicalMatchesInCanon faltante o inválido',
+    };
+  }
+  if (typeof obj.auditSummary !== 'string' || !obj.auditSummary.trim()) {
+    return { ok: false, reason: 'campo auditSummary faltante o vacío' };
+  }
+  if (!Array.isArray(obj.candidateVerdicts) || obj.candidateVerdicts.length === 0) {
+    return { ok: false, reason: 'campo candidateVerdicts faltante o vacío' };
+  }
+
+  const candidateVerdicts: FactAuditCandidateVerdict[] = [];
+  for (const item of obj.candidateVerdicts) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, reason: 'elemento inválido en candidateVerdicts' };
+    }
+    const v = item as Record<string, unknown>;
+    if (typeof v.canonicalName !== 'string' || !v.canonicalName.trim()) {
+      return { ok: false, reason: 'canonicalName inválido en candidateVerdicts' };
+    }
+    if (typeof v.satisfiesLiterally !== 'boolean') {
+      return { ok: false, reason: 'satisfiesLiterally inválido en candidateVerdicts' };
+    }
+    if (
+      typeof v.confidence !== 'number' ||
+      !Number.isFinite(v.confidence) ||
+      v.confidence < 0 ||
+      v.confidence > 1
+    ) {
+      return { ok: false, reason: 'confidence fuera de rango [0, 1] en candidateVerdicts' };
+    }
+    if (typeof v.canonReason !== 'string' || !v.canonReason.trim()) {
+      return { ok: false, reason: 'canonReason faltante o vacío en candidateVerdicts' };
+    }
+    candidateVerdicts.push({
+      canonicalName: v.canonicalName.trim(),
+      satisfiesLiterally: v.satisfiesLiterally,
+      confidence: v.confidence,
+      canonReason: v.canonReason.trim(),
+    });
+  }
+
+  return {
+    ok: true,
+    value: {
+      level: obj.level,
+      isSolvable: obj.isSolvable,
+      isSingleCharacterSignatureTrap: obj.isSingleCharacterSignatureTrap,
+      isAmbiguous: obj.isAmbiguous,
+      isBroadOrGeneral: obj.isBroadOrGeneral,
+      totalCanonicalMatchesInCanon: obj.totalCanonicalMatchesInCanon,
+      auditSummary: obj.auditSummary.trim(),
+      candidateVerdicts,
+    },
+  };
+}
+
+/**
+ * Detects contradictions between structured audit flags, canon counts, and textual explanations.
+ * Fail-closed: never auto-accepts a rejected question based on positive prose.
+ */
+export function detectFactAuditContradiction(
+  audit: FactAuditQuestionResult,
+  targetFloor: number
+): string | null {
+  const maxUnused = getMaxUnusedEscapesForFloor(targetFloor);
+  if (
+    audit.isBroadOrGeneral === true &&
+    typeof audit.totalCanonicalMatchesInCanon === 'number' &&
+    Number.isFinite(audit.totalCanonicalMatchesInCanon) &&
+    audit.totalCanonicalMatchesInCanon > 0 &&
+    maxUnused !== null &&
+    audit.totalCanonicalMatchesInCanon <= maxUnused
+  ) {
+    return `isBroadOrGeneral=true contradice totalCanonicalMatchesInCanon=${audit.totalCanonicalMatchesInCanon} para piso ${targetFloor}`;
+  }
+
+  const verifiedCount = (audit.candidateVerdicts ?? []).filter(
+    (v) =>
+      v &&
+      v.satisfiesLiterally === true &&
+      typeof v.confidence === 'number' &&
+      Number.isFinite(v.confidence) &&
+      v.confidence >= FACT_AUDIT_CONFIDENCE_THRESHOLD
+  ).length;
+
+  if (
+    audit.isSingleCharacterSignatureTrap === true &&
+    ((typeof audit.totalCanonicalMatchesInCanon === 'number' &&
+      audit.totalCanonicalMatchesInCanon > 1) ||
+      verifiedCount >= 2)
+  ) {
+    return 'isSingleCharacterSignatureTrap=true contradice múltiples respuestas canónicas válidas';
+  }
+
+  if (
+    audit.isSolvable === true &&
+    typeof audit.totalCanonicalMatchesInCanon === 'number' &&
+    audit.totalCanonicalMatchesInCanon === 0
+  ) {
+    return 'isSolvable=true contradice totalCanonicalMatchesInCanon=0';
+  }
+
+  const normSummary = normalizeAnswerText(audit.auditSummary ?? '');
+  if (
+    (audit.isBroadOrGeneral === true || !audit.isSolvable || audit.isAmbiguous === true) &&
+    normSummary &&
+    POSITIVE_AUDIT_SUMMARY_RE.test(normSummary) &&
+    !NEGATIVE_AUDIT_SUMMARY_RE.test(normSummary)
+  ) {
+    return `veredicto estructurado contradice auditSummary ("${audit.auditSummary}")`;
+  }
+
+  for (const verdict of audit.candidateVerdicts ?? []) {
+    if (
+      verdict &&
+      verdict.satisfiesLiterally === true &&
+      typeof verdict.confidence === 'number' &&
+      Number.isFinite(verdict.confidence) &&
+      verdict.confidence >= FACT_AUDIT_CONFIDENCE_THRESHOLD &&
+      isCandidateReasonContradictingAcceptance(verdict.canonReason ?? '')
+    ) {
+      return `veredicto de "${verdict.canonicalName}" (satisfiesLiterally=true) contradice su canonReason`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Clause-level check for whether a candidate's `canonReason` unambiguously asserts
+ * that the candidate is invalid/non-canonical, while ignoring safe negative phrases
+ * that deny a negative trait (e.g. "no es relleno", "no es inventado", "no existe otro").
+ */
+export function isCandidateReasonContradictingAcceptance(canonReason: string): boolean {
+  const norm = normalizeAnswerText(canonReason);
+  if (!norm) return false;
+
+  const clauses = norm
+    .split(/[.,;():]+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  for (const clause of clauses) {
+    // Strip safe negations of harmful traits before evaluating assertions of invalidity
+    const withoutSafeNegations = clause
+      .replace(
+        /\b(?:no es|no son|no fue|no fueron|sin)\s+(?:un |una |de )?(?:relleno|inventad[oa]s?|fals[oa]s?|incorrect[oa]s?|alucinad[oa]s?|no canonic[oa]s?)\b/g,
+        ' '
+      )
+      .replace(/\bno existe(?:n)? otr[oa]s?\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!withoutSafeNegations) continue;
+
+    if (
+      /\b(?:no cumple|no pertenece|no existe en el canon|no es canonic[oa]|no es canon|es relleno|es de relleno|personaje de relleno|es fals[oa]|es incorrect[oa]|respuesta inventada|personaje inventado|alucinacion)\b/.test(
+        withoutSafeNegations
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Deterministic fail-closed gate applied after the independent AI factual audit.
  * Strips every candidate that fails literal canonical verification and enforces:
@@ -301,8 +518,34 @@ export function pruneAndValidateCandidateAnswers(params: {
       ok: false,
       verifiedAnswers: [],
       unusedEscapeCount: 0,
-      prunedNames: proposedAnswers.map((a) => a.canonicalName),
+      prunedNames: [],
       rejectReason: 'sin resultado de auditoría factual independiente',
+    };
+  }
+
+  if (
+    typeof audit.isSolvable !== 'boolean' ||
+    typeof audit.isSingleCharacterSignatureTrap !== 'boolean' ||
+    typeof audit.isAmbiguous !== 'boolean' ||
+    !Array.isArray(audit.candidateVerdicts)
+  ) {
+    return {
+      ok: false,
+      verifiedAnswers: [],
+      unusedEscapeCount: 0,
+      prunedNames: [],
+      rejectReason: 'resultado de auditoría factual malformado o incompleto',
+    };
+  }
+
+  const contradiction = detectFactAuditContradiction(audit, targetFloor);
+  if (contradiction) {
+    return {
+      ok: false,
+      verifiedAnswers: [],
+      unusedEscapeCount: 0,
+      prunedNames: [],
+      rejectReason: `auditoría factual contradictoria o no confiable (${contradiction})`,
     };
   }
 
@@ -311,7 +554,7 @@ export function pruneAndValidateCandidateAnswers(params: {
       ok: false,
       verifiedAnswers: [],
       unusedEscapeCount: 0,
-      prunedNames: proposedAnswers.map((a) => a.canonicalName),
+      prunedNames: [],
       rejectReason: `pregunta rechazada por el auditor factual (${audit.auditSummary || 'ambigua o sin suficientes respuestas canónicas'})`,
     };
   }
@@ -321,7 +564,7 @@ export function pruneAndValidateCandidateAnswers(params: {
       ok: false,
       verifiedAnswers: [],
       unusedEscapeCount: 0,
-      prunedNames: proposedAnswers.map((a) => a.canonicalName),
+      prunedNames: [],
       rejectReason: `pregunta demasiado general prohibida desde el piso 7 (${audit.auditSummary || prompt})`,
     };
   }
@@ -331,14 +574,14 @@ export function pruneAndValidateCandidateAnswers(params: {
       ok: false,
       verifiedAnswers: [],
       unusedEscapeCount: 0,
-      prunedNames: proposedAnswers.map((a) => a.canonicalName),
+      prunedNames: [],
       rejectReason: `trampa de habilidad exclusiva de un solo personaje prohibida en piso ${targetFloor} (${audit.auditSummary || prompt})`,
     };
   }
 
   const verdictById = new Map<string, FactAuditCandidateVerdict>();
   const verdictByNorm = new Map<string, FactAuditCandidateVerdict>();
-  for (const verdict of audit.candidateVerdicts ?? []) {
+  for (const verdict of audit.candidateVerdicts) {
     if (!verdict || typeof verdict.canonicalName !== 'string') continue;
     const trimmed = verdict.canonicalName.trim();
     if (!trimmed) continue;
@@ -368,7 +611,10 @@ export function pruneAndValidateCandidateAnswers(params: {
     const passed =
       Boolean(directVerdict) &&
       directVerdict!.satisfiesLiterally === true &&
-      Number(directVerdict!.confidence ?? 0) >= FACT_AUDIT_CONFIDENCE_THRESHOLD;
+      typeof directVerdict!.confidence === 'number' &&
+      Number.isFinite(directVerdict!.confidence) &&
+      directVerdict!.confidence >= FACT_AUDIT_CONFIDENCE_THRESHOLD &&
+      !isCandidateReasonContradictingAcceptance(directVerdict!.canonReason ?? '');
 
     if (passed) {
       verifiedAnswers.push(candidate);

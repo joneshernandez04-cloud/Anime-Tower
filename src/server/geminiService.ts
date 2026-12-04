@@ -14,6 +14,7 @@ import {
   isNearDuplicatePrompt,
   pruneAndValidateCandidateAnswers,
   sanitizeInfinitePrompt,
+  validateFactAuditResult,
   validateInfinitePromptQuality,
 } from '../game/infiniteEngine.ts';
 import {
@@ -1072,6 +1073,67 @@ const VALID_DIFFICULTY_TAGS = new Set<QuestionDifficultyTag>([
   'extremo',
 ]);
 
+export function parseFactAuditResponse(rawText: string): {
+  audits: Map<number, FactAuditQuestionResult>;
+  malformedCount: number;
+} {
+  const audits = new Map<number, FactAuditQuestionResult>();
+  if (!rawText || !rawText.trim()) {
+    return { audits, malformedCount: 1 };
+  }
+
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(extractJsonObjectText(rawText));
+  } catch {
+    return { audits, malformedCount: 1 };
+  }
+
+  if (
+    !parsedRaw ||
+    typeof parsedRaw !== 'object' ||
+    Array.isArray(parsedRaw) ||
+    !Array.isArray((parsedRaw as { audits?: unknown }).audits)
+  ) {
+    return { audits, malformedCount: 1 };
+  }
+
+  let malformedCount = 0;
+  const seenLevels = new Set<number>();
+  const duplicateLevels = new Set<number>();
+
+  for (const item of (parsedRaw as { audits: unknown[] }).audits) {
+    const validated = validateFactAuditResult(item);
+    if (!validated.ok) {
+      malformedCount += 1;
+      console.warn(
+        `[ANIME TOWER] Malformed fact-audit entry ignored: ${validated.reason}`
+      );
+      continue;
+    }
+    const lvl = validated.value.level;
+    if (seenLevels.has(lvl)) {
+      malformedCount += 1;
+      duplicateLevels.add(lvl);
+      audits.delete(lvl);
+      console.warn(
+        `[ANIME TOWER] Duplicate fact-audit level ${lvl} rejected to prevent silent overwrite`
+      );
+      continue;
+    }
+    seenLevels.add(lvl);
+    audits.set(lvl, validated.value);
+  }
+
+  if (duplicateLevels.size > 0) {
+    for (const lvl of duplicateLevels) {
+      audits.delete(lvl);
+    }
+  }
+
+  return { audits, malformedCount };
+}
+
 async function auditInfiniteQuestionsFactually(
   ai: GoogleGenAI,
   params: {
@@ -1098,7 +1160,8 @@ async function auditInfiniteQuestionsFactually(
     '1. NO tienes ningún incentivo para aprobar preguntas ni respuestas. Ante la mínima duda o imprecisión, marca `satisfiesLiterally: false`.',
     '2. EVALÚA CADA CANDIDATO POR SEPARADO contra TODAS las palabras literales de `prompt`. Si un personaje NO cumple literalmente el enunciado exacto, marca `satisfiesLiterally: false`.',
     '3. DETECCIÓN DE PREGUNTAS GENERALES (`isBroadOrGeneral`):',
-    '   - Marca `isBroadOrGeneral: true` si la pregunta es abierta o genérica (ej. "Nombra un personaje de...", "Nombra un miembro de los Sombrero de Paja", "Nombra un villano", "Nombra un estudiante de la Clase 1-A") o si admite un grupo amplio en el canon.',
+    '   - Marca `isBroadOrGeneral: true` SOLO si la pregunta es abierta/genérica (ej. "Nombra un personaje de...", "Nombra un miembro de los Sombrero de Paja", "Nombra un villano", "Nombra un estudiante de la Clase 1-A") o si admite más de 4 respuestas canónicas en total en el canon.',
+    '   - Marca `isBroadOrGeneral: false` cuando la pregunta delimita un grupo cerrado y acotado de 2 a 4 personajes reales (ej. los 3 Almirantes presentes en Marineford, los Comandantes Dulces con recompensa superior a 900 millones, los genin originales del Equipo 7).',
     '4. CONTEO REAL DEL CANON (`totalCanonicalMatchesInCanon`):',
     '   - Estima el número REAL TOTAL de respuestas canónicas válidas que existen en TODA la obra/categoría para ese enunciado (NO cuentes solo los ejemplos en `proposedAnswers`, cuenta TODAS las entidades reales del canon que lo cumplen).',
     '   - Ejemplo: Si la pregunta dice "Nombra un capitán del Gotei 13" y solo propusieron 3 ejemplos, `totalCanonicalMatchesInCanon` debe ser 13 (o más), NO 3.',
@@ -1108,6 +1171,7 @@ async function auditInfiniteQuestionsFactually(
     '7. `isAmbiguous`: marca `true` si la premisa es contradictoria, confusa o contiene errores factuales del canon.',
     '8. Devuelve un objeto en `candidateVerdicts` para CADA nombre exacto de `proposedAnswers`, usando el MISMO `canonicalName` exacto recibido.',
     '9. Redacta `auditSummary` y cada `canonReason` en español conciso (máximo 18 palabras).',
+    '10. CONSISTENCIA ESTRICTA: tus booleanos (`isSolvable`, `isAmbiguous`, `isBroadOrGeneral`, `satisfiesLiterally`), `totalCanonicalMatchesInCanon` y tus textos (`auditSummary`, `canonReason`) DEBEN ser coherentes entre sí. Nunca escribas "pregunta válida/correcta" si marcaste `isBroadOrGeneral: true`, `isAmbiguous: true` o `isSolvable: false`.',
   ].join('\n');
 
   const auditPayload = JSON.stringify({
@@ -1122,12 +1186,12 @@ async function auditInfiniteQuestionsFactually(
       })),
     })),
     instruction:
-      'Audita factualmente cada pregunta y cada candidato en proposedAnswers. Evalúa isBroadOrGeneral y totalCanonicalMatchesInCanon con rigor total.',
+      'Audita factualmente cada pregunta y cada candidato en proposedAnswers. Evalúa isBroadOrGeneral y totalCanonicalMatchesInCanon con rigor y coherencia total.',
   });
 
   const requiresDeepThinking = candidates.some((c) => c.targetLevel >= 7);
 
-  const parsed = await runAcrossModels(
+  const parsedResult = await runAcrossModels(
     AUDIT_MODEL_ORDER,
     async (model, { disableThinking }) => {
       const thinkingConfig = disableThinking
@@ -1201,17 +1265,17 @@ async function auditInfiniteQuestionsFactually(
       if (!rawText.trim()) {
         throw new Error('JSON_PARSE: Empty model response on audit');
       }
-      return JSON.parse(extractJsonObjectText(rawText)) as {
-        audits?: FactAuditQuestionResult[];
-      };
+      const parsedAudit = parseFactAuditResponse(rawText);
+      if (parsedAudit.audits.size === 0) {
+        throw new Error('JSON_PARSE: Empty, duplicate, or malformed fact-audit payload');
+      }
+      return parsedAudit;
     },
     { timeoutMs: 16_000, aiForDiscovery: ai, preferPinnedFirst: false }
   );
 
-  for (const audit of parsed.audits ?? []) {
-    if (audit && typeof audit.level === 'number') {
-      results.set(audit.level, audit);
-    }
+  for (const [level, audit] of parsedResult.audits.entries()) {
+    results.set(level, audit);
   }
   return results;
 }
