@@ -95,7 +95,8 @@ export function loadMigrationFiles(
     const fullPath = path.join(migrationsDir, filename);
     const sql = fs.readFileSync(fullPath, 'utf8');
     const version = filename.split('_')[0];
-    const checksum = crypto.createHash('sha256').update(sql, 'utf8').digest('hex');
+    const normalizedSql = sql.replace(/\r\n/g, '\n');
+    const checksum = crypto.createHash('sha256').update(normalizedSql, 'utf8').digest('hex');
     return {
       version,
       name: filename,

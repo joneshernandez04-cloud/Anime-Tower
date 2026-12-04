@@ -15,3 +15,9 @@ services:
         value: "22"
       - key: GEMINI_API_KEY
         sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_URL
+        value: https://anime-tower.onrender.com
+      - key: ALLOWED_ORIGINS
+        value: https://anime-tower.onrender.com
