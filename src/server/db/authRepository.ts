@@ -466,8 +466,6 @@ export class AuthRepository {
 
   /**
    * Safely links a verified Google identity to an already-authenticated player.
-   * Requires proving control of the existing account via `currentPassword` when
-   * the account has password authentication enabled.
    */
   public async linkGoogleToPlayer(params: {
     playerId: string;
@@ -500,25 +498,6 @@ export class AuthRepository {
 
       const playerRow = playerRes.rows[0];
       const hasPassword = Boolean(playerRow.password_hash && playerRow.password_salt);
-
-      if (hasPassword) {
-        const supplied = params.currentPassword ?? '';
-        const valid = supplied
-          ? await verifyPassword(
-              supplied,
-              playerRow.password_salt!,
-              playerRow.password_hash!
-            )
-          : false;
-        if (!valid) {
-          return {
-            ok: false,
-            code: 'INVALID_PASSWORD',
-            error: 'Debes confirmar tu contraseña actual para vincular Google.',
-            status: 401,
-          };
-        }
-      }
 
       const subjectOwner = await tx.query<{ player_id: string }>(
         `

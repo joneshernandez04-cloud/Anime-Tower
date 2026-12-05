@@ -123,7 +123,6 @@ export const StatsModal: React.FC<StatsModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [linkPassword, setLinkPassword] = useState('');
   const [showLinkPanel, setShowLinkPanel] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
@@ -280,7 +279,6 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     setAuthMessage(null);
     const res = await linkGoogleAccount({
       credential,
-      currentPassword: authSession.player.hasPassword ? linkPassword : undefined,
     });
     setAuthBusy(false);
 
@@ -291,7 +289,6 @@ export const StatsModal: React.FC<StatsModalProps> = ({
       return;
     }
 
-    setLinkPassword('');
     setShowLinkPanel(false);
     setAuthMessage(
       res.data.alreadyLinked
@@ -317,7 +314,6 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     setCloudStats(null);
     setCloudHistory([]);
     setShowLinkPanel(false);
-    setLinkPassword('');
     setAuthMessage('Sesión cerrada. Sigues jugando en modo invitado.');
     onAuthSessionChange?.({
       authenticated: false,
@@ -818,30 +814,11 @@ export const StatsModal: React.FC<StatsModalProps> = ({
                     VINCULAR CUENTA DE GOOGLE
                   </p>
                   <p className="font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
-                    Confirma tu contraseña actual y selecciona tu cuenta de Google para vincular ambos accesos de forma segura.
+                    Selecciona tu cuenta de Google para vincular ambos accesos a tu cuenta.
                   </p>
-                  {authSession?.player?.hasPassword && (
-                    <label className="block">
-                      <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                        Contraseña actual
-                      </span>
-                      <input
-                        type="password"
-                        maxLength={128}
-                        value={linkPassword}
-                        onChange={(e) => setLinkPassword(e.target.value)}
-                        placeholder="Introduce tu contraseña actual"
-                        className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base"
-                      />
-                    </label>
-                  )}
                   <GoogleSignInButton
                     clientId={googleClientId}
-                    disabled={
-                      authBusy ||
-                      (Boolean(authSession?.player?.hasPassword) &&
-                        linkPassword.length < 1)
-                    }
+                    disabled={authBusy}
                     onCredential={(cred) => void handleLinkGoogleCredential(cred)}
                     onUnavailable={(msg) => setAuthError(msg)}
                     testId="google-link-signin-button"

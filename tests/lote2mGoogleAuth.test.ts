@@ -393,25 +393,7 @@ describe('Lote 2M — Coexistencia de métodos de acceso, vinculación segura, e
     const unlinkedJson = (await unlinkedGoogleRes.json()) as { code: string };
     expect(unlinkedJson.code).toBe('ACCOUNT_LINK_REQUIRED');
 
-    // Vinculación con contraseña incorrecta -> 401 (caso 7)
-    const badLink = await fetch(`${baseUrl}/api/auth/google/link`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Cookie: zoroCookie,
-        Origin: baseUrl,
-      },
-      body: JSON.stringify({
-        credential: makeToken({
-          sub: 'sub_zoro_google_01',
-          email: 'zoro@example.com',
-        }),
-        currentPassword: 'WrongPassword!',
-      }),
-    });
-    expect(badLink.status).toBe(401);
-
-    // Vinculación segura demostrando control con contraseña correcta (caso 7)
+    // Vinculación directa con sesión activa sin requerir contraseña actual
     const goodLink = await fetch(`${baseUrl}/api/auth/google/link`, {
       method: 'POST',
       headers: {
@@ -424,7 +406,6 @@ describe('Lote 2M — Coexistencia de métodos de acceso, vinculación segura, e
           sub: 'sub_zoro_google_01',
           email: 'zoro@example.com',
         }),
-        currentPassword: 'SantoryuPassword123!',
       }),
     });
     expect(goodLink.status).toBe(200);
