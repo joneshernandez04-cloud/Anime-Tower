@@ -1,21 +1,22 @@
-import luffyMetadata from '../assets/avatars/luffy_strawhat/metadata.json';
-import luffyPortraitUrl from '../assets/avatars/luffy_strawhat/portrait.png';
-import luffySpritesheetUrl from '../assets/avatars/luffy_strawhat/spritesheet.png';
-import zoroMetadata from '../assets/avatars/zoro_santoryu/metadata.json';
-import zoroPortraitUrl from '../assets/avatars/zoro_santoryu/portrait.png';
-import zoroSpritesheetUrl from '../assets/avatars/zoro_santoryu/spritesheet.png';
-import narutoMetadata from '../assets/avatars/naruto_uzumaki/metadata.json';
-import narutoPortraitUrl from '../assets/avatars/naruto_uzumaki/portrait.png';
-import narutoSpritesheetUrl from '../assets/avatars/naruto_uzumaki/spritesheet.png';
-import sasukeMetadata from '../assets/avatars/sasuke_uchiha/metadata.json';
-import sasukePortraitUrl from '../assets/avatars/sasuke_uchiha/portrait.png';
-import sasukeSpritesheetUrl from '../assets/avatars/sasuke_uchiha/spritesheet.png';
-import gokuMetadata from '../assets/avatars/goku_saiyan/metadata.json';
-import gokuPortraitUrl from '../assets/avatars/goku_saiyan/portrait.png';
-import gokuSpritesheetUrl from '../assets/avatars/goku_saiyan/spritesheet.png';
-import vegetaMetadata from '../assets/avatars/vegeta_prince/metadata.json';
-import vegetaPortraitUrl from '../assets/avatars/vegeta_prince/portrait.png';
-import vegetaSpritesheetUrl from '../assets/avatars/vegeta_prince/spritesheet.png';
+import luffyMetadata from '../assets/avatars/luffy_strawhat/metadata.json' with { type: 'json' };
+import zoroMetadata from '../assets/avatars/zoro_santoryu/metadata.json' with { type: 'json' };
+import narutoMetadata from '../assets/avatars/naruto_uzumaki/metadata.json' with { type: 'json' };
+import sasukeMetadata from '../assets/avatars/sasuke_uchiha/metadata.json' with { type: 'json' };
+import gokuMetadata from '../assets/avatars/goku_saiyan/metadata.json' with { type: 'json' };
+import vegetaMetadata from '../assets/avatars/vegeta_prince/metadata.json' with { type: 'json' };
+
+const luffyPortraitUrl = new URL('../assets/avatars/luffy_strawhat/portrait.png', import.meta.url).href;
+const luffySpritesheetUrl = new URL('../assets/avatars/luffy_strawhat/spritesheet.png', import.meta.url).href;
+const zoroPortraitUrl = new URL('../assets/avatars/zoro_santoryu/portrait.png', import.meta.url).href;
+const zoroSpritesheetUrl = new URL('../assets/avatars/zoro_santoryu/spritesheet.png', import.meta.url).href;
+const narutoPortraitUrl = new URL('../assets/avatars/naruto_uzumaki/portrait.png', import.meta.url).href;
+const narutoSpritesheetUrl = new URL('../assets/avatars/naruto_uzumaki/spritesheet.png', import.meta.url).href;
+const sasukePortraitUrl = new URL('../assets/avatars/sasuke_uchiha/portrait.png', import.meta.url).href;
+const sasukeSpritesheetUrl = new URL('../assets/avatars/sasuke_uchiha/spritesheet.png', import.meta.url).href;
+const gokuPortraitUrl = new URL('../assets/avatars/goku_saiyan/portrait.png', import.meta.url).href;
+const gokuSpritesheetUrl = new URL('../assets/avatars/goku_saiyan/spritesheet.png', import.meta.url).href;
+const vegetaPortraitUrl = new URL('../assets/avatars/vegeta_prince/portrait.png', import.meta.url).href;
+const vegetaSpritesheetUrl = new URL('../assets/avatars/vegeta_prince/spritesheet.png', import.meta.url).href;
 
 export type AvatarAnimationName = 'idle' | 'climb' | 'land' | 'victory';
 
