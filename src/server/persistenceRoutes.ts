@@ -3,6 +3,7 @@ import { getTopicById } from '../game/catalog.ts';
 import type { AuthRepository } from './db/authRepository.ts';
 import { EconomyRepository } from './db/economyRepository.ts';
 import type { MatchRepository } from './db/matchRepository.ts';
+import { ProgressionRepository } from './db/progressionRepository.ts';
 import type { RankingRepository } from './db/rankingRepository.ts';
 import {
   DatabaseConflictError,
@@ -43,6 +44,8 @@ export interface PersistenceRateLimitOverrides {
   economyRead?: RateLimitConfig;
   avatarPurchase?: RateLimitConfig;
   avatarEquip?: RateLimitConfig;
+  progressionRead?: RateLimitConfig;
+  missionClaim?: RateLimitConfig;
 }
 
 export interface MountPersistenceRoutesOptions {
@@ -52,6 +55,7 @@ export interface MountPersistenceRoutesOptions {
   matchRepo: MatchRepository;
   rankingRepo: RankingRepository;
   economyRepo?: EconomyRepository;
+  progressionRepo?: ProgressionRepository;
   allowedOrigins: Set<string>;
   isProduction: boolean;
   rateLimits?: PersistenceRateLimitOverrides;
@@ -112,6 +116,7 @@ export function mountPersistenceRoutes(
     matchRepo,
     rankingRepo,
     economyRepo = new EconomyRepository(db),
+    progressionRepo = new ProgressionRepository(db, economyRepo),
     allowedOrigins,
     isProduction,
     rateLimits = {},
@@ -147,6 +152,12 @@ export function mountPersistenceRoutes(
   const avatarEquipLimiter = new MemoryRateLimiter(
     rateLimits.avatarEquip ?? { windowMs: 60_000, maxRequests: 30 }
   );
+  const progressionReadLimiter = new MemoryRateLimiter(
+    rateLimits.progressionRead ?? { windowMs: 60_000, maxRequests: 60 }
+  );
+  const missionClaimLimiter = new MemoryRateLimiter(
+    rateLimits.missionClaim ?? { windowMs: 60_000, maxRequests: 20 }
+  );
 
   const limiters = [
     authRegisterLimiter,
@@ -159,6 +170,8 @@ export function mountPersistenceRoutes(
     economyReadLimiter,
     avatarPurchaseLimiter,
     avatarEquipLimiter,
+    progressionReadLimiter,
+    missionClaimLimiter,
   ];
 
   const noStoreMiddleware: express.RequestHandler = (_req, res, next) => {
@@ -764,6 +777,12 @@ export function mountPersistenceRoutes(
           return;
         }
 
+        try {
+          await progressionRepo.getPlayerProgressionState(player.id);
+        } catch (syncErr) {
+          logServerError('/api/avatars/purchase progression sync warning', syncErr);
+        }
+
         res.status(201).json(outcome);
       } catch (error) {
         handlePersistenceError('/api/avatars/purchase error', error, res);
@@ -822,6 +841,100 @@ export function mountPersistenceRoutes(
         res.json(outcome);
       } catch (error) {
         handlePersistenceError('/api/avatars/active error', error, res);
+      }
+    }
+  );
+
+  /* -------------------- MISSIONS & ACHIEVEMENTS PROGRESSION (LOTE 2L) -------------------- */
+
+  app.get(
+    '/api/progression/state',
+    noStoreMiddleware,
+    createRateLimitMiddleware(progressionReadLimiter, {
+      errorMessage: 'Demasiadas consultas de misiones y logros. Espera unos segundos.',
+    }),
+    async (req, res) => {
+      if (!db.isConfigured()) {
+        res.status(503).json({
+          error: 'La persistencia de misiones y logros requiere PostgreSQL configurado.',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+
+      try {
+        const player = await resolveAuthenticatedPlayer(req);
+        if (!player) {
+          res.status(401).json({
+            error: 'Inicia sesión para consultar tus misiones y logros sincronizados.',
+            code: 'UNAUTHENTICATED',
+          });
+          return;
+        }
+
+        const state = await progressionRepo.getPlayerProgressionState(player.id);
+        res.json(state);
+      } catch (error) {
+        handlePersistenceError('/api/progression/state error', error, res);
+      }
+    }
+  );
+
+  app.post(
+    '/api/progression/missions/:missionId/claim',
+    noStoreMiddleware,
+    createRateLimitMiddleware(missionClaimLimiter, {
+      errorMessage: 'Demasiados intentos de reclamar recompensas seguidos. Espera unos segundos.',
+    }),
+    csrfGuard,
+    async (req, res) => {
+      if (!db.isConfigured()) {
+        res.status(503).json({
+          error: 'Reclamar recompensas en cuenta requiere PostgreSQL configurado.',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+
+      try {
+        const player = await resolveAuthenticatedPlayer(req);
+        if (!player) {
+          res.status(401).json({
+            error: 'Inicia sesión para reclamar recompensas de misiones en tu cuenta.',
+            code: 'UNAUTHENTICATED',
+          });
+          return;
+        }
+
+        const rawMissionId =
+          typeof req.params.missionId === 'string'
+            ? req.params.missionId.trim()
+            : '';
+
+        if (!rawMissionId || !/^[a-z0-9_]{3,64}$/.test(rawMissionId)) {
+          res.status(400).json({
+            ok: false,
+            duplicate: false,
+            code: 'UNKNOWN_MISSION',
+            error: 'El identificador de misión tiene un formato inválido.',
+          });
+          return;
+        }
+
+        const outcome = await progressionRepo.claimMissionReward(
+          player.id,
+          rawMissionId
+        );
+
+        if (!outcome.ok) {
+          const status = outcome.code === 'UNKNOWN_MISSION' ? 400 : 409;
+          res.status(status).json(outcome);
+          return;
+        }
+
+        res.status(200).json(outcome);
+      } catch (error) {
+        handlePersistenceError('/api/progression/missions/claim error', error, res);
       }
     }
   );

@@ -76,6 +76,21 @@ function getLoopFrameIndex(
     1,
     spec?.frameCount ?? CLASSIC_ANIMATION_META[animation].frameCount
   );
+  if (spec?.frameDurationsMs && spec.frameDurationsMs.length >= frameCount) {
+    let total = 0;
+    for (let i = 0; i < frameCount; i += 1) {
+      total += spec.frameDurationsMs[i];
+    }
+    if (total > 0) {
+      const t = ((localElapsedMs % total) + total) % total;
+      let acc = 0;
+      for (let i = 0; i < frameCount; i += 1) {
+        acc += spec.frameDurationsMs[i];
+        if (t < acc) return i;
+      }
+      return frameCount - 1;
+    }
+  }
   const fps = Math.max(1, spec?.fps ?? CLASSIC_ANIMATION_META[animation].fps);
   const frameDurationMs = 1000 / fps;
   return Math.floor(Math.max(0, localElapsedMs) / frameDurationMs) % frameCount;
@@ -203,6 +218,10 @@ export function sampleAvatarPreviewDemoFrame(
       isChibi,
       reducedMotion,
       hasElasticTether,
+      climbFootLiftNativePx:
+        avatar.spritesheet?.animations.climb.footLiftNativePx,
+      climbFrameCount: avatar.spritesheet?.animations.climb.frameCount,
+      landFrameCount: avatar.spritesheet?.animations.land.frameCount,
       spriteScale: stageAnchor.scale,
     });
 

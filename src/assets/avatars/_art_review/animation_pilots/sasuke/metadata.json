@@ -1,0 +1,205 @@
+{
+  "character": "sasuke",
+  "version": "v3.1-pilot-pass2",
+  "reference": "src/assets/avatars/_art_review/v3_1/sasuke_v3_1.png",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "sheetColumns": 8,
+  "sheetRows": 4,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frameCount": 6,
+      "fps": 7,
+      "durationMs": 1040,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/idle_01.png",
+          "durationMs": 240,
+          "description": "Calm composed stance (canonical V3.1 reference)"
+        },
+        {
+          "index": 1,
+          "file": "frames/idle_02.png",
+          "durationMs": 160,
+          "description": "Minimal inhale lift (-1px upper body), rope lags 1 frame"
+        },
+        {
+          "index": 2,
+          "file": "frames/idle_03.png",
+          "durationMs": 200,
+          "description": "Composed peak breath with subtle purple rope & bangs sway"
+        },
+        {
+          "index": 3,
+          "file": "frames/idle_04.png",
+          "durationMs": 160,
+          "description": "Controlled exhale settling, rope follow-through"
+        },
+        {
+          "index": 4,
+          "file": "frames/idle_05.png",
+          "durationMs": 90,
+          "description": "Natural 1-frame calm blink, rope centered"
+        },
+        {
+          "index": 5,
+          "file": "frames/idle_06.png",
+          "durationMs": 190,
+          "description": "Firm gaze restored, gentle rope settle into loop"
+        }
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "frameCount": 8,
+      "fps": 12,
+      "durationMs": 610,
+      "loop": false,
+      "footLiftNativePx": [
+        0,
+        4,
+        9,
+        14,
+        16,
+        5,
+        0,
+        0
+      ],
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/climb_01.png",
+          "durationMs": 85,
+          "description": "Compact ninja anticipation crouch on y=90, opaque chakra spark at heel"
+        },
+        {
+          "index": 1,
+          "file": "frames/climb_02.png",
+          "durationMs": 65,
+          "description": "Controlled ninja launch: right knee tuck, angled arms & opaque Chidori spark"
+        },
+        {
+          "index": 2,
+          "file": "frames/climb_03.png",
+          "durationMs": 65,
+          "description": "Fast ascent I: high tucked right knee, angled ninja arms & crisp electric trail"
+        },
+        {
+          "index": 3,
+          "file": "frames/climb_04.png",
+          "durationMs": 65,
+          "description": "Peak impulse height: alternating tucked left knee, switched guard & Chidori spark"
+        },
+        {
+          "index": 4,
+          "file": "frames/climb_05.png",
+          "durationMs": 75,
+          "description": "Controlled airborne apex: symmetrical compact knee tuck, fading spark"
+        },
+        {
+          "index": 5,
+          "file": "frames/climb_06.png",
+          "durationMs": 75,
+          "description": "Controlled descent bridging cleanly into landing, rope lifting slightly"
+        },
+        {
+          "index": 6,
+          "file": "frames/climb_07.png",
+          "durationMs": 70,
+          "description": "Silent shinobi step contact on y=90, clean controlled absorption"
+        },
+        {
+          "index": 7,
+          "file": "frames/climb_08.png",
+          "durationMs": 110,
+          "description": "Balanced ninja stabilization back to composed stance"
+        }
+      ]
+    },
+    "land": {
+      "row": 2,
+      "frameCount": 4,
+      "fps": 12,
+      "durationMs": 385,
+      "loop": false,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/land_01.png",
+          "durationMs": 70,
+          "description": "Controlled airborne drop, seamless skirt-to-thigh silhouette"
+        },
+        {
+          "index": 1,
+          "file": "frames/land_02.png",
+          "durationMs": 90,
+          "description": "Silent balanced landing bend locked on y=90 with subtle opaque ground whisper"
+        },
+        {
+          "index": 2,
+          "file": "frames/land_03.png",
+          "durationMs": 95,
+          "description": "Controlled upright recovery on y=90, purple rope settling"
+        },
+        {
+          "index": 3,
+          "file": "frames/land_04.png",
+          "durationMs": 130,
+          "description": "Composed grounded rest on baseline y=90"
+        }
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "frameCount": 6,
+      "fps": 8,
+      "durationMs": 1000,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/victory_01.png",
+          "durationMs": 160,
+          "description": "Serious confident pose entry: chin raised, right arm poised, initial opaque spark"
+        },
+        {
+          "index": 1,
+          "file": "frames/victory_02.png",
+          "durationMs": 140,
+          "description": "Firm shoulder/arm adjustment with connected opaque Chidori spark around fist"
+        },
+        {
+          "index": 2,
+          "file": "frames/victory_03.png",
+          "durationMs": 210,
+          "description": "Confident serious hold I, crisp opaque blue-white Chidori crackle (phase A)"
+        },
+        {
+          "index": 3,
+          "file": "frames/victory_04.png",
+          "durationMs": 190,
+          "description": "Confident serious hold II, calm breath with connected spark (phase B)"
+        },
+        {
+          "index": 4,
+          "file": "frames/victory_05.png",
+          "durationMs": 150,
+          "description": "Controlled poise ease, opaque spark tapering cleanly"
+        },
+        {
+          "index": 5,
+          "file": "frames/victory_06.png",
+          "durationMs": 150,
+          "description": "Clean loop bridge returning smoothly into victory_01"
+        }
+      ]
+    }
+  }
+}

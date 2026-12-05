@@ -1,0 +1,117 @@
+{
+  "avatarId": "goku_saiyan",
+  "displayName": "Son Goku",
+  "franchise": "Dragon Ball",
+  "artDirection": "Chibi JRPG V3.1 + Pixel Art retro 16-bit",
+  "licenseStatus": "internal_prototype_requires_license",
+  "licenseNotice": "Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier lanzamiento público.",
+  "version": "v3_1_pilot_p2",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "sheetWidth": 512,
+  "sheetHeight": 384,
+  "columns": 8,
+  "rows": 4,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "visualBodyHeight": 64,
+  "lightDirection": "top-left",
+  "transparentBackground": true,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 8,
+      "loop": true,
+      "durationMs": 835,
+      "frameDurationsMs": [
+        155,
+        140,
+        165,
+        85,
+        150,
+        140
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "startCol": 0,
+      "frameCount": 8,
+      "fps": 11,
+      "loop": false,
+      "durationMs": 705,
+      "frameDurationsMs": [
+        105,
+        70,
+        65,
+        75,
+        85,
+        95,
+        95,
+        115
+      ],
+      "footLiftNativePx": [
+        0,
+        6,
+        13,
+        16,
+        14,
+        9,
+        3,
+        0
+      ]
+    },
+    "land": {
+      "row": 2,
+      "startCol": 0,
+      "frameCount": 4,
+      "fps": 11,
+      "loop": false,
+      "durationMs": 385,
+      "frameDurationsMs": [
+        70,
+        105,
+        85,
+        125
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 9,
+      "loop": true,
+      "durationMs": 705,
+      "frameDurationsMs": [
+        115,
+        85,
+        150,
+        110,
+        135,
+        110
+      ]
+    }
+  },
+  "ascentProfile": {
+    "style": "ki-dash",
+    "label": "Vuelo Bukujutsu",
+    "anticipationMs": 200,
+    "travelMs": 540,
+    "landingMs": 250,
+    "easing": "cubic-bezier(0.37, 0, 0.63, 1)",
+    "vfx": {
+      "kind": "ki-aura",
+      "primaryColor": "#FACC15",
+      "secondaryColor": "#7DD3FC",
+      "layer": "behind",
+      "origin": "body-back"
+    }
+  },
+  "files": {
+    "spritesheet": "spritesheet.png",
+    "portrait": "portrait.png"
+  }
+}

@@ -10,7 +10,6 @@ import {
   getAvatarDisplayMetrics,
   isChibiSpritesheetAvatar,
   type AvatarAnimationName,
-  type AvatarAscentVfxSpec,
 } from '../game/avatarCatalog';
 import {
   isDocumentHidden,
@@ -27,6 +26,7 @@ import {
   type TowerPalette,
   type TowerWeatherKind,
 } from '../pixel/towerThemes';
+import { AvatarAscentTetherSvg, AvatarAscentVfx } from './AvatarAscentVfx';
 import { AvatarSprite } from './AvatarSprite';
 
 export interface TowerTierInfo {
@@ -178,6 +178,12 @@ export interface AscentTrajectoryInput {
   reducedMotion?: boolean;
   /** Enables the behind-sprite Gomu Gomu elastic arm anchored to the destination terrace */
   hasElasticTether?: boolean;
+  /** Optional per-avatar native-pixel upward foot lift in `climb[0..7]` (defaults to Luffy's table only when `hasElasticTether` is true) */
+  climbFootLiftNativePx?: readonly number[];
+  /** Optional climb frame count (supports 6-frame legacy and 8-frame V3.1 pilots) */
+  climbFrameCount?: number;
+  /** Optional land frame count (4-frame V3.1 pilots start touchdown at frame 1 squash) */
+  landFrameCount?: number;
   /** Sprite display scale (displayWidth / 64) used to compensate internal climb frame lift */
   spriteScale?: number;
 }
@@ -232,9 +238,11 @@ function easeClimbTravel(u: number): number {
 
 function getChibiClimbSpriteOffsetY(
   frameIndex: number,
-  spriteScale: number
+  spriteScale: number,
+  footLiftNativePx?: readonly number[]
 ): number {
-  const liftNative = LUFFY_CLIMB_FOOT_LIFT_NATIVE_PX[frameIndex] ?? 0;
+  if (!footLiftNativePx) return 0;
+  const liftNative = footLiftNativePx[frameIndex] ?? 0;
   return Math.round(liftNative * spriteScale * 100) / 100;
 }
 
@@ -407,8 +415,11 @@ export function sampleAscentFrame(
       frameIndex = u < 0.5 ? 0 : 1;
     }
 
+    const climbFootLift =
+      input.climbFootLiftNativePx ??
+      (hasElasticTether ? LUFFY_CLIMB_FOOT_LIFT_NATIVE_PX : undefined);
     const spriteOffsetY = input.isChibi
-      ? getChibiClimbSpriteOffsetY(frameIndex, spriteScale)
+      ? getChibiClimbSpriteOffsetY(frameIndex, spriteScale, climbFootLift)
       : 0;
 
     // Tether stays anchored to upper terrace lip and retracts smoothly as Luffy arrives
@@ -441,12 +452,19 @@ export function sampleAscentFrame(
   // Phase 6: Grounded touchdown & recovery animation (`land`) on destination terrace
   if (elapsed < totalMs) {
     const landU = (elapsed - travelEndMs) / landingMs;
+    const isFourFrameLand = (input.landFrameCount ?? 3) >= 4;
     const frameIndex = input.isChibi
-      ? landU < 0.34
-        ? 0
-        : landU < 0.68
+      ? isFourFrameLand
+        ? landU < 0.34
           ? 1
-          : 2
+          : landU < 0.68
+            ? 2
+            : 3
+        : landU < 0.34
+          ? 0
+          : landU < 0.68
+            ? 1
+            : 2
       : landU < 0.5
         ? 0
         : 1;
@@ -659,15 +677,6 @@ const CLIMBER_STUMBLE_FRAMES: readonly PixelMatrix[] = [
    DETERMINISTIC PIXEL VFX, FIREWORK & WEATHER PARTICLE LAYOUTS
    (Feet-origin behind-character bursts — NEVER overlapping face or torso)
    ============================================================================ */
-
-const FEET_ASCENT_VFX = [
-  { vx: '-16px', vy: '-6px', size: 4, delay: '0ms' },
-  { vx: '15px', vy: '-8px', size: 4, delay: '15ms' },
-  { vx: '-22px', vy: '2px', size: 3, delay: '35ms' },
-  { vx: '20px', vy: '1px', size: 3, delay: '25ms' },
-  { vx: '-10px', vy: '-16px', size: 3, delay: '45ms' },
-  { vx: '10px', vy: '-14px', size: 3, delay: '55ms' },
-] as const;
 
 const FAIL_PUFFS = [
   { sx: '-22px', sy: '-16px', size: 6, delay: '0ms' },
@@ -2068,52 +2077,6 @@ const WeatherOverlay: React.FC<{
 };
 
 /* ============================================================================
-   FEET-ORIGIN BEHIND-CHARACTER VFX (NEVER OVERLAPS FACE OR TORSO)
-   ============================================================================ */
-
-const CharacterFeetVfx: React.FC<{
-  burstKey: number;
-  vfx?: AvatarAscentVfxSpec;
-  anchorX: number;
-  anchorY: number;
-}> = ({ burstKey, vfx, anchorX, anchorY }) => {
-  if (burstKey <= 0 || !vfx) return null;
-
-  return (
-    <span
-      key={burstKey}
-      aria-hidden="true"
-      className="pointer-events-none absolute z-0"
-      style={{
-        left: `${anchorX}px`,
-        top: `${anchorY - 2}px`,
-      }}
-    >
-      {FEET_ASCENT_VFX.map((p, idx) => (
-        <span
-          key={idx}
-          className="absolute block animate-px-feet-vfx"
-          style={
-            {
-              left: '0px',
-              top: '0px',
-              width: `${p.size}px`,
-              height: `${p.size}px`,
-              backgroundColor:
-                idx % 2 === 0 ? vfx.primaryColor : vfx.secondaryColor,
-              boxShadow: '0 0 0 1px #080B16',
-              '--vx': p.vx,
-              '--vy': p.vy,
-              animationDelay: p.delay,
-            } as React.CSSProperties
-          }
-        />
-      ))}
-    </span>
-  );
-};
-
-/* ============================================================================
    UNIFIED CONTINUOUS-CLIMB SESSION TYPES
    ============================================================================ */
 
@@ -2135,6 +2098,9 @@ interface ActiveAscentSession {
   isChibi: boolean;
   reducedMotion: boolean;
   hasElasticTether: boolean;
+  climbFootLiftNativePx?: readonly number[];
+  climbFrameCount?: number;
+  landFrameCount?: number;
   spriteScale: number;
   landBurstFired: boolean;
 }
@@ -2620,6 +2586,12 @@ const TowerVisualInner: React.FC<TowerVisualProps> = ({
         reducedMotion,
         hasElasticTether:
           useChibiAvatar && ascentProfile.style === 'elastic-grapple',
+        climbFootLiftNativePx:
+          activeAvatarDef.spritesheet?.animations.climb.footLiftNativePx,
+        climbFrameCount:
+          activeAvatarDef.spritesheet?.animations.climb.frameCount,
+        landFrameCount:
+          activeAvatarDef.spritesheet?.animations.land.frameCount,
         spriteScale: latestMetricsRef.current.scale,
         landBurstFired: false,
       };
@@ -2651,6 +2623,9 @@ const TowerVisualInner: React.FC<TowerVisualProps> = ({
           isChibi: currentSession.isChibi,
           reducedMotion: currentSession.reducedMotion,
           hasElasticTether: currentSession.hasElasticTether,
+          climbFootLiftNativePx: currentSession.climbFootLiftNativePx,
+          climbFrameCount: currentSession.climbFrameCount,
+          landFrameCount: currentSession.landFrameCount,
           spriteScale: currentSession.spriteScale,
         });
 
@@ -2922,58 +2897,21 @@ const TowerVisualInner: React.FC<TowerVisualProps> = ({
           style={{ paddingTop: `${horizontalHeadroomPx}px` }}
         >
           {/* Behind-sprite Gomu Gomu elastic tether (strictly z-10 < climber z-20) */}
-          {!showcase && useChibiAvatar && ascentProfile.style === 'elastic-grapple' && (
-            <svg
-              ref={tetherSvgRef}
-              aria-hidden="true"
-              data-testid="tower-elastic-tether"
-              shapeRendering="crispEdges"
-              className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible"
-              style={{ opacity: 0 }}
-            >
-              <line
-                ref={tetherOutlineRef}
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="0"
-                stroke="#080B16"
-                strokeWidth="6"
-                strokeLinecap="square"
+          {!showcase &&
+            useChibiAvatar &&
+            (ascentProfile.vfx?.kind === 'rubber-snap' ||
+              ascentProfile.style === 'elastic-grapple') && (
+              <AvatarAscentTetherSvg
+                svgRef={tetherSvgRef}
+                outlineRef={tetherOutlineRef}
+                fillRef={tetherFillRef}
+                shadeRef={tetherShadeRef}
+                gripRef={tetherGripRef}
+                testId="tower-elastic-tether"
+                zIndexClass="z-10"
+                variant="tower"
               />
-              <line
-                ref={tetherFillRef}
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="0"
-                stroke="#F6C89E"
-                strokeWidth="3"
-                strokeLinecap="square"
-              />
-              <line
-                ref={tetherShadeRef}
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="0"
-                stroke="#C98C63"
-                strokeWidth="1"
-                strokeLinecap="square"
-              />
-              <rect
-                ref={tetherGripRef}
-                x="0"
-                y="0"
-                width="6"
-                height="4"
-                fill="#F6C89E"
-                stroke="#080B16"
-                strokeWidth="1"
-                style={{ opacity: 0 }}
-              />
-            </svg>
-          )}
+            )}
 
           {/* Dedicated imperative motion layer (ZERO React style.transform interference!) */}
           {!showcase && (
@@ -3009,13 +2947,13 @@ const TowerVisualInner: React.FC<TowerVisualProps> = ({
                     transform: 'translateX(-50%)',
                   }}
                 />
-                <CharacterFeetVfx
+                <AvatarAscentVfx
                   burstKey={climbBurstKey}
                   vfx={ascentProfile.vfx}
                   anchorX={horizontalMetrics.anchorX}
                   anchorY={horizontalMetrics.anchorY}
                 />
-                <CharacterFeetVfx
+                <AvatarAscentVfx
                   burstKey={landBurstKey}
                   vfx={
                     ascentProfile.vfx
@@ -3320,58 +3258,21 @@ const TowerVisualInner: React.FC<TowerVisualProps> = ({
         />
 
         {/* Behind-sprite Gomu Gomu Elastic Arm Tether (z-20: over floors z-10, strictly BEHIND Luffy z-30) */}
-        {!showcase && useChibiAvatar && ascentProfile.style === 'elastic-grapple' && (
-          <svg
-            ref={tetherSvgRef}
-            aria-hidden="true"
-            data-testid="tower-elastic-tether"
-            shapeRendering="crispEdges"
-            className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible"
-            style={{ opacity: 0 }}
-          >
-            <line
-              ref={tetherOutlineRef}
-              x1="0"
-              y1="0"
-              x2="0"
-              y2="0"
-              stroke="#080B16"
-              strokeWidth="6"
-              strokeLinecap="square"
+        {!showcase &&
+          useChibiAvatar &&
+          (ascentProfile.vfx?.kind === 'rubber-snap' ||
+            ascentProfile.style === 'elastic-grapple') && (
+            <AvatarAscentTetherSvg
+              svgRef={tetherSvgRef}
+              outlineRef={tetherOutlineRef}
+              fillRef={tetherFillRef}
+              shadeRef={tetherShadeRef}
+              gripRef={tetherGripRef}
+              testId="tower-elastic-tether"
+              zIndexClass="z-20"
+              variant="tower"
             />
-            <line
-              ref={tetherFillRef}
-              x1="0"
-              y1="0"
-              x2="0"
-              y2="0"
-              stroke="#F6C89E"
-              strokeWidth="3"
-              strokeLinecap="square"
-            />
-            <line
-              ref={tetherShadeRef}
-              x1="0"
-              y1="0"
-              x2="0"
-              y2="0"
-              stroke="#C98C63"
-              strokeWidth="1"
-              strokeLinecap="square"
-            />
-            <rect
-              ref={tetherGripRef}
-              x="0"
-              y="0"
-              width="6"
-              height="4"
-              fill="#F6C89E"
-              stroke="#080B16"
-              strokeWidth="1"
-              style={{ opacity: 0 }}
-            />
-          </svg>
-        )}
+          )}
 
         {/* Dedicated Imperative rAF Climber Overlay — ZERO React style.transform interference! */}
         {!showcase && (
@@ -3409,13 +3310,13 @@ const TowerVisualInner: React.FC<TowerVisualProps> = ({
               />
 
               {/* Feet-origin launch & landing VFX behind sprite (never over face/torso) */}
-              <CharacterFeetVfx
+              <AvatarAscentVfx
                 burstKey={climbBurstKey}
                 vfx={ascentProfile.vfx}
                 anchorX={verticalMetrics.anchorX}
                 anchorY={verticalMetrics.anchorY}
               />
-              <CharacterFeetVfx
+              <AvatarAscentVfx
                 burstKey={landBurstKey}
                 vfx={
                   ascentProfile.vfx

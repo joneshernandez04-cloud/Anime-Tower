@@ -114,6 +114,7 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
     expect(first.applied).toEqual([
       '001_initial_schema.sql',
       '002_economy_and_avatars.sql',
+      '003_missions_and_achievements.sql',
     ]);
     expect(first.skipped).toEqual([]);
 
@@ -123,6 +124,7 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
     expect(second.skipped).toEqual([
       '001_initial_schema.sql',
       '002_economy_and_avatars.sql',
+      '003_missions_and_achievements.sql',
     ]);
 
     // Verify all expected relational tables exist
@@ -136,7 +138,9 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
         'local_migrations',
         'match_participants',
         'matches',
+        'player_achievements',
         'player_avatars',
+        'player_missions',
         'player_sessions',
         'player_stats',
         'player_topic_stats',

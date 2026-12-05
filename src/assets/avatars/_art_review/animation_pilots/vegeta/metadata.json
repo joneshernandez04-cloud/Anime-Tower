@@ -1,0 +1,205 @@
+{
+  "character": "vegeta",
+  "version": "v3_1_pilot_p2",
+  "reference": "src/assets/avatars/_art_review/v3_1/vegeta_v3_1.png",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "sheetColumns": 8,
+  "sheetRows": 4,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frameCount": 6,
+      "fps": 8,
+      "durationMs": 1110,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/idle_01.png",
+          "durationMs": 220,
+          "description": "Proud arms-crossed neutral stance, feet anchored firmly at y=90."
+        },
+        {
+          "index": 1,
+          "file": "frames/idle_02.png",
+          "durationMs": 160,
+          "description": "Controlled inhale: upper chest rises 1px and golden pauldrons brace outward."
+        },
+        {
+          "index": 2,
+          "file": "frames/idle_03.png",
+          "durationMs": 260,
+          "description": "Inhale apex hold: moderated 1px chest & flame-hair lift with crisp silhouette."
+        },
+        {
+          "index": 3,
+          "file": "frames/idle_04.png",
+          "durationMs": 150,
+          "description": "Exhale settle: chest and pauldrons relax to rest while flame hair follows through."
+        },
+        {
+          "index": 4,
+          "file": "frames/idle_05.png",
+          "durationMs": 110,
+          "description": "Snappy 1-frame stern blink preserving furrowed brows and grounded posture."
+        },
+        {
+          "index": 5,
+          "file": "frames/idle_06.png",
+          "durationMs": 210,
+          "description": "Grounded proud hold bridging cleanly back into idle_01."
+        }
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "frameCount": 8,
+      "fps": 12,
+      "durationMs": 630,
+      "loop": false,
+      "footLiftNativePx": [
+        0,
+        4,
+        9,
+        13,
+        13,
+        11,
+        8,
+        6
+      ],
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/climb_01.png",
+          "durationMs": 110,
+          "description": "Anticipation coil: grounded crouch with clean Saiyan ki charging behind boots."
+        },
+        {
+          "index": 1,
+          "file": "frames/climb_02.png",
+          "durationMs": 70,
+          "description": "Ignition ki thrust: vertical launch with bright cyan-white & gold boot exhaust behind sprite."
+        },
+        {
+          "index": 2,
+          "file": "frames/climb_03.png",
+          "durationMs": 65,
+          "description": "High-speed ki propulsion: compact Saiyan flight stance with roaring blue-gold jet."
+        },
+        {
+          "index": 3,
+          "file": "frames/climb_04.png",
+          "durationMs": 65,
+          "description": "Peak ki ascent: full vibrant blue-gold Saiyan aura at max safe altitude (minY >= 4)."
+        },
+        {
+          "index": 4,
+          "file": "frames/climb_05.png",
+          "durationMs": 75,
+          "description": "Controlled apex hover: ki aura tightens while Vegeta maintains disciplined posture."
+        },
+        {
+          "index": 5,
+          "file": "frames/climb_06.png",
+          "durationMs": 80,
+          "description": "Controlled top brake: ki aura contracts as Vegeta initiates disciplined descent."
+        },
+        {
+          "index": 6,
+          "file": "frames/climb_07.png",
+          "durationMs": 80,
+          "description": "Mid descent: compact boot-thruster plume eases downward toward landing height."
+        },
+        {
+          "index": 7,
+          "file": "frames/climb_08.png",
+          "durationMs": 85,
+          "description": "Clean descent handoff at footLift=6, flowing seamlessly into land_01 (dy=-4)."
+        }
+      ]
+    },
+    "land": {
+      "row": 2,
+      "frameCount": 4,
+      "fps": 12,
+      "durationMs": 405,
+      "loop": false,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/land_01.png",
+          "durationMs": 65,
+          "description": "Firm airborne drop continuing seamlessly from climb_08 (dy=-4), boots braced."
+        },
+        {
+          "index": 1,
+          "file": "frames/land_02.png",
+          "durationMs": 115,
+          "description": "Authoritative impact: brief squash with shockwave & dust strictly behind boots (maxY<=91)."
+        },
+        {
+          "index": 2,
+          "file": "frames/land_03.png",
+          "durationMs": 95,
+          "description": "Commanding recovery: moderated 1px chest & pauldron rebound while dust disperses."
+        },
+        {
+          "index": 3,
+          "file": "frames/land_04.png",
+          "durationMs": 130,
+          "description": "Proud grounded settle at y=90, matching idle_01 cleanly."
+        }
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "frameCount": 6,
+      "fps": 9,
+      "durationMs": 960,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/victory_01.png",
+          "durationMs": 155,
+          "description": "Proud superiority pose: squared shoulders, raised chin, confident smirk, soft ki aura behind."
+        },
+        {
+          "index": 1,
+          "file": "frames/victory_02.png",
+          "durationMs": 135,
+          "description": "Ki surge rising strictly behind armor with haughty raised chin and readable Saiyan grin."
+        },
+        {
+          "index": 2,
+          "file": "frames/victory_03.png",
+          "durationMs": 215,
+          "description": "Victory apex hold: vibrant cyan-gold ki aura behind sprite, proud grin, squared pauldrons."
+        },
+        {
+          "index": 3,
+          "file": "frames/victory_04.png",
+          "durationMs": 160,
+          "description": "Secondary ki pulse: electric cyan flames wave upward behind hair and pauldrons."
+        },
+        {
+          "index": 4,
+          "file": "frames/victory_05.png",
+          "durationMs": 145,
+          "description": "Aura eases closer while Vegeta maintains superior raised-chin grin."
+        },
+        {
+          "index": 5,
+          "file": "frames/victory_06.png",
+          "durationMs": 150,
+          "description": "Seamless loop bridge returning smoothly into victory_01."
+        }
+      ]
+    }
+  }
+}

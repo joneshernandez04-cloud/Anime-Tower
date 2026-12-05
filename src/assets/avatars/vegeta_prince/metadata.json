@@ -1,0 +1,117 @@
+{
+  "avatarId": "vegeta_prince",
+  "displayName": "Vegeta",
+  "franchise": "Dragon Ball",
+  "artDirection": "Chibi JRPG V3.1 + Pixel Art retro 16-bit",
+  "licenseStatus": "internal_prototype_requires_license",
+  "licenseNotice": "Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier lanzamiento público.",
+  "version": "v3_1_pilot_p2",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "sheetWidth": 512,
+  "sheetHeight": 384,
+  "columns": 8,
+  "rows": 4,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "visualBodyHeight": 64,
+  "lightDirection": "top-left",
+  "transparentBackground": true,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 8,
+      "loop": true,
+      "durationMs": 1110,
+      "frameDurationsMs": [
+        220,
+        160,
+        260,
+        150,
+        110,
+        210
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "startCol": 0,
+      "frameCount": 8,
+      "fps": 12,
+      "loop": false,
+      "durationMs": 630,
+      "frameDurationsMs": [
+        110,
+        70,
+        65,
+        65,
+        75,
+        80,
+        80,
+        85
+      ],
+      "footLiftNativePx": [
+        0,
+        4,
+        9,
+        13,
+        13,
+        11,
+        8,
+        6
+      ]
+    },
+    "land": {
+      "row": 2,
+      "startCol": 0,
+      "frameCount": 4,
+      "fps": 12,
+      "loop": false,
+      "durationMs": 405,
+      "frameDurationsMs": [
+        65,
+        115,
+        95,
+        130
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 9,
+      "loop": true,
+      "durationMs": 960,
+      "frameDurationsMs": [
+        155,
+        135,
+        215,
+        160,
+        145,
+        150
+      ]
+    }
+  },
+  "ascentProfile": {
+    "style": "ki-dash",
+    "label": "Propulsión Saiyajin",
+    "anticipationMs": 190,
+    "travelMs": 510,
+    "landingMs": 240,
+    "easing": "cubic-bezier(0.25, 1, 0.5, 1)",
+    "vfx": {
+      "kind": "ki-aura",
+      "primaryColor": "#38BDF8",
+      "secondaryColor": "#FDE047",
+      "layer": "behind",
+      "origin": "body-back"
+    }
+  },
+  "files": {
+    "spritesheet": "spritesheet.png",
+    "portrait": "portrait.png"
+  }
+}

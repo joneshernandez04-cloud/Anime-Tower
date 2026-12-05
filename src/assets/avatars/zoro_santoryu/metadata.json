@@ -1,0 +1,117 @@
+{
+  "avatarId": "zoro_santoryu",
+  "displayName": "Roronoa Zoro",
+  "franchise": "One Piece",
+  "artDirection": "Chibi JRPG V3.1 + Pixel Art retro 16-bit",
+  "licenseStatus": "internal_prototype_requires_license",
+  "licenseNotice": "Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier lanzamiento público.",
+  "version": "3.1-pilot-2I-pass2",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "sheetWidth": 512,
+  "sheetHeight": 384,
+  "columns": 8,
+  "rows": 4,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "visualBodyHeight": 64,
+  "lightDirection": "top-left",
+  "transparentBackground": true,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 6,
+      "loop": true,
+      "durationMs": 1040,
+      "frameDurationsMs": [
+        220,
+        160,
+        240,
+        95,
+        175,
+        150
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "startCol": 0,
+      "frameCount": 8,
+      "fps": 12,
+      "loop": false,
+      "durationMs": 545,
+      "frameDurationsMs": [
+        70,
+        55,
+        55,
+        60,
+        75,
+        75,
+        65,
+        90
+      ],
+      "footLiftNativePx": [
+        0,
+        2,
+        7,
+        11,
+        17,
+        10,
+        4,
+        0
+      ]
+    },
+    "land": {
+      "row": 2,
+      "startCol": 0,
+      "frameCount": 4,
+      "fps": 12,
+      "loop": false,
+      "durationMs": 385,
+      "frameDurationsMs": [
+        60,
+        115,
+        80,
+        130
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 8,
+      "loop": true,
+      "durationMs": 880,
+      "frameDurationsMs": [
+        140,
+        120,
+        210,
+        150,
+        130,
+        130
+      ]
+    }
+  },
+  "ascentProfile": {
+    "style": "blade-dash",
+    "label": "Corte ascendente Santoryu",
+    "anticipationMs": 180,
+    "travelMs": 520,
+    "landingMs": 240,
+    "easing": "cubic-bezier(0.22, 1, 0.36, 1)",
+    "vfx": {
+      "kind": "blade-slash",
+      "primaryColor": "#6EE7B7",
+      "secondaryColor": "#ECFDF5",
+      "layer": "behind",
+      "origin": "body-back"
+    }
+  },
+  "files": {
+    "spritesheet": "spritesheet.png",
+    "portrait": "portrait.png"
+  }
+}

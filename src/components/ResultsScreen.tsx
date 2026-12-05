@@ -8,6 +8,11 @@ import {
   type EconomyNonGrantReason,
 } from '../game/economyRules';
 import { slugifyCanonicalId } from '../game/matcher';
+import {
+  getAchievementById,
+  getMissionById,
+  type ProgressionDelta,
+} from '../game/progressionCatalog';
 import type { GameSummary, TowerLevelStatus } from '../game/types';
 import { useIsSmUp } from '../hooks/useIsDesktopLg';
 import type { UnifiedMatchRewardResult } from '../hooks/usePlayerEconomy';
@@ -27,6 +32,8 @@ interface ResultsScreenProps {
   economyMode?: 'guest' | 'account';
   currentBalance?: number | null;
   onOpenAvatars?: () => void;
+  progressionDelta?: ProgressionDelta | null;
+  onOpenProgression?: () => void;
   soundEnabled?: boolean;
   onToggleSound?: () => void;
   onOpenSettings?: () => void;
@@ -61,6 +68,8 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   economyMode = 'guest',
   currentBalance = null,
   onOpenAvatars,
+  progressionDelta = null,
+  onOpenProgression,
   soundEnabled = true,
   onToggleSound,
   onOpenSettings,
@@ -585,6 +594,59 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
               )}
           </section>
         )}
+
+        {/* Discrete Mission & Achievement Unlock Callout */}
+        {progressionDelta &&
+          (progressionDelta.newlyCompletedMissionIds.length > 0 ||
+            progressionDelta.newlyUnlockedAchievementIds.length > 0) && (
+            <section
+              data-testid="results-progression-banner"
+              aria-label="Nuevas misiones y logros"
+              className="rpg-panel mt-5 border-[#4D8B7A] bg-[#112224]/95 px-5 py-4"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex items-center gap-2 font-pixel-title text-xs sm:text-sm text-[#9EF0D8]">
+                    <PixelIcon name="trophy" size={18} />
+                    <span>¡PROGRESO DESBLOQUEADO!</span>
+                  </div>
+
+                  {progressionDelta.newlyCompletedMissionIds.length > 0 && (
+                    <p className="font-pixel-body text-sm text-[#E5F7F0]">
+                      Misión completada:{' '}
+                      <strong className="text-[#F0C66A]">
+                        {progressionDelta.newlyCompletedMissionIds
+                          .map((id) => getMissionById(id)?.title ?? id)
+                          .join(', ')}
+                      </strong>
+                    </p>
+                  )}
+
+                  {progressionDelta.newlyUnlockedAchievementIds.length > 0 && (
+                    <p className="font-pixel-body text-sm text-[#E5F7F0]">
+                      Logro desbloqueado:{' '}
+                      <strong className="text-[#93C5FD]">
+                        {progressionDelta.newlyUnlockedAchievementIds
+                          .map((id) => getAchievementById(id)?.name ?? id)
+                          .join(', ')}
+                      </strong>
+                    </p>
+                  )}
+                </div>
+
+                {onOpenProgression && (
+                  <button
+                    type="button"
+                    data-testid="results-open-progression-btn"
+                    onClick={onOpenProgression}
+                    className="rpg-btn rpg-btn-gold min-h-[42px] shrink-0 px-4 py-2 font-pixel-title text-xs tracking-wider"
+                  >
+                    VER MISIONES Y LOGROS
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
 
         {/* Hero Trap-Regret Dialogue Callout */}
         {summary.primaryTrapRegret && (

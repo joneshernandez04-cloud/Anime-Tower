@@ -1,0 +1,205 @@
+{
+  "character": "naruto",
+  "version": "v3_1_pilot_p2",
+  "reference": "src/assets/avatars/_art_review/v3_1/naruto_v3_1.png",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "sheetColumns": 8,
+  "sheetRows": 4,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frameCount": 6,
+      "fps": 8,
+      "durationMs": 900,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/idle_01.png",
+          "durationMs": 200,
+          "description": "Neutral shinobi stance grounded at y=90, ribbons resting."
+        },
+        {
+          "index": 1,
+          "file": "frames/idle_02.png",
+          "durationMs": 140,
+          "description": "Inhale rise (-1px upper body), headband ribbons trailing slightly."
+        },
+        {
+          "index": 2,
+          "file": "frames/idle_03.png",
+          "durationMs": 170,
+          "description": "Inhale peak hold, shoulders energized outward, Konoha ribbons fluttering."
+        },
+        {
+          "index": 3,
+          "file": "frames/idle_04.png",
+          "durationMs": 140,
+          "description": "Exhale begins: torso settles while head and ribbons lag in follow-through."
+        },
+        {
+          "index": 4,
+          "file": "frames/idle_05.png",
+          "durationMs": 100,
+          "description": "Quick 1-frame ninja blink keeping whiskers and grin crisp, ribbons settling."
+        },
+        {
+          "index": 5,
+          "file": "frames/idle_06.png",
+          "durationMs": 150,
+          "description": "Eyes open, gentle ribbon settle bridging smoothly into idle_01."
+        }
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "frameCount": 8,
+      "fps": 12,
+      "durationMs": 630,
+      "loop": false,
+      "footLiftNativePx": [
+        0,
+        4,
+        9,
+        12,
+        16,
+        10,
+        6,
+        2
+      ],
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/climb_01.png",
+          "durationMs": 95,
+          "description": "Shinobi crouch anticipation with bent knees and chakra gathering at sandals."
+        },
+        {
+          "index": 1,
+          "file": "frames/climb_02.png",
+          "durationMs": 70,
+          "description": "Explosive chakra-step launch: right knee drives up, cyan-orange burst under sandal."
+        },
+        {
+          "index": 2,
+          "file": "frames/climb_03.png",
+          "durationMs": 65,
+          "description": "High-speed ninja ascent with swept-back arms, streaming ribbons, and chakra trail."
+        },
+        {
+          "index": 3,
+          "file": "frames/climb_04.png",
+          "durationMs": 80,
+          "description": "Mid-air alternating chakra-step boost: left knee high, right sandal kicks off chakra pulse."
+        },
+        {
+          "index": 4,
+          "file": "frames/climb_05.png",
+          "durationMs": 95,
+          "description": "Apex hang-time in compact ninja tuck, ribbons beginning to float up."
+        },
+        {
+          "index": 5,
+          "file": "frames/climb_06.png",
+          "durationMs": 75,
+          "description": "Arcing into descent: legs extend cleanly to spot landing, ribbons float high."
+        },
+        {
+          "index": 6,
+          "file": "frames/climb_07.png",
+          "durationMs": 70,
+          "description": "Controlled fast ninja descent with sandals angled toward platform."
+        },
+        {
+          "index": 7,
+          "file": "frames/climb_08.png",
+          "durationMs": 80,
+          "description": "Pre-landing ninja touch-down transition, bridging seamlessly into land."
+        }
+      ]
+    },
+    "land": {
+      "row": 2,
+      "frameCount": 4,
+      "fps": 12,
+      "durationMs": 400,
+      "loop": false,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/land_01.png",
+          "durationMs": 65,
+          "description": "Aerial drop approaching platform, limbs extended and ribbons trailing upward."
+        },
+        {
+          "index": 1,
+          "file": "frames/land_02.png",
+          "durationMs": 110,
+          "description": "Agile shinobi impact squash at y=90 with bent knees, balance arms, and subtle dust."
+        },
+        {
+          "index": 2,
+          "file": "frames/land_03.png",
+          "durationMs": 95,
+          "description": "Elastic rebound upward (-1px overshoot) with headband ribbons in follow-through."
+        },
+        {
+          "index": 3,
+          "file": "frames/land_04.png",
+          "durationMs": 130,
+          "description": "Clean return to neutral shinobi rest stance anchored at y=90."
+        }
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "frameCount": 6,
+      "fps": 10,
+      "durationMs": 660,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/victory_01.png",
+          "durationMs": 100,
+          "description": "Energetic celebration wind-up crouch with right fist cocked at shoulder."
+        },
+        {
+          "index": 1,
+          "file": "frames/victory_02.png",
+          "durationMs": 85,
+          "description": "Joyful victory hop (3px lift) with mid-hop knee bend thrusting right fist skyward."
+        },
+        {
+          "index": 2,
+          "file": "frames/victory_03.png",
+          "durationMs": 140,
+          "description": "Apex fist-pump celebration with radiant happy eyes (^ ^), flared ribbons, and sparkle."
+        },
+        {
+          "index": 3,
+          "file": "frames/victory_04.png",
+          "durationMs": 130,
+          "description": "Celebration peak hold with happy eyes, floating ribbons, and dual ninja sparkles."
+        },
+        {
+          "index": 4,
+          "file": "frames/victory_05.png",
+          "durationMs": 95,
+          "description": "Grounded touch-down at y=90 with fist still high in overlapping action."
+        },
+        {
+          "index": 5,
+          "file": "frames/victory_06.png",
+          "durationMs": 110,
+          "description": "Smooth transition lowering right fist halfway to bridge cleanly into victory_01."
+        }
+      ]
+    }
+  }
+}

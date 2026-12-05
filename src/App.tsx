@@ -14,6 +14,11 @@ const AvatarStoreScreen = lazy(() =>
     default: m.AvatarStoreScreen,
   }))
 );
+const ProgressionScreen = lazy(() =>
+  import('./components/ProgressionScreen').then((m) => ({
+    default: m.ProgressionScreen,
+  }))
+);
 const TopicSelector = lazy(() =>
   import('./components/TopicSelector').then((m) => ({ default: m.TopicSelector }))
 );
@@ -76,6 +81,11 @@ const HowToPlayModal = lazy(() =>
 const SettingsModal = lazy(() =>
   import('./components/Modals').then((m) => ({ default: m.SettingsModal }))
 );
+const LuffyPilotTowerDemo = lazy(() =>
+  import('./components/LuffyPilotTowerDemo').then((m) => ({
+    default: m.LuffyPilotTowerDemo,
+  }))
+);
 import { musicManager } from './audio/music-manager';
 import { getTopicById } from './game/catalog';
 import type { OnlineRoomMode } from './game/roomTypes';
@@ -115,6 +125,7 @@ import {
   usePlayerEconomy,
   type UnifiedMatchRewardResult,
 } from './hooks/usePlayerEconomy';
+import { usePlayerProgression } from './hooks/usePlayerProgression';
 import {
   fetchAuthSession,
   fetchCloudProfileStats,
@@ -134,6 +145,12 @@ function readRoomCodeFromLocation(): string {
   return normalized.length === 6 ? normalized : '';
 }
 
+function isLuffyPilotTowerDemoRequested(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('demo') === 'luffy-v3-1-tower';
+}
+
 export default function App() {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [stats, setStats] = useState<PlayerStats>(() => loadPlayerStats());
@@ -145,6 +162,8 @@ export default function App() {
   );
 
   const [avatarReturnScreen, setAvatarReturnScreen] =
+    useState<AppScreen>('title');
+  const [progressionReturnScreen, setProgressionReturnScreen] =
     useState<AppScreen>('title');
 
   const [onlineRoomCode, setOnlineRoomCode] = useState<string>(() =>
@@ -216,6 +235,12 @@ export default function App() {
   });
 
   const economy = usePlayerEconomy(authSession);
+  const progression = usePlayerProgression(authSession, {
+    onEconomyChanged: () => {
+      void economy.refreshEconomy();
+    },
+    unlockedAvatarsCount: economy.unlockedAvatarIds.length,
+  });
   const { activeAvatarId } = useAvatarSelection({
     activeAvatarId: economy.activeAvatarId,
     unlockedAvatarIds: economy.unlockedAvatarIds,
@@ -405,6 +430,12 @@ export default function App() {
     setScreen('avatars');
   }, []);
 
+  const handleOpenProgression = useCallback((returnTo: AppScreen = 'title') => {
+    soundEngine.play('select');
+    setProgressionReturnScreen(returnTo);
+    setScreen('progression');
+  }, []);
+
   const handleOpenOnlineRoom = useCallback(
     (
       mode: OnlineRoomMode = 'versus',
@@ -509,24 +540,28 @@ export default function App() {
         `solo_${ownerPrefix}_${playedAtMs}_${runKey}`.slice(0, 96);
 
       activeMatchRewardKeyRef.current = idempotencyKey;
+      progression.clearLastDelta();
       setMatchRewardState({
         status: 'pending',
         matchKey: idempotencyKey,
         result: null,
       });
 
+      if (!isAccountSession) {
+        progression.recordGuestSoloMatch(finalSummary, idempotencyKey);
+      }
+
       void economy
         .recordSoloMatch(finalSummary, idempotencyKey)
         .then((rewardResult) => {
           if (activeMatchRewardKeyRef.current === idempotencyKey) {
-            if (
-              isAccountSession &&
-              rewardResult.ok &&
-              finalSummary.gameMode === 'infinite'
-            ) {
-              setAccountInfiniteBestFloor((prev) =>
-                Math.max(prev, finalSummary.maxLevelReached)
-              );
+            if (isAccountSession && rewardResult.ok) {
+              if (finalSummary.gameMode === 'infinite') {
+                setAccountInfiniteBestFloor((prev) =>
+                  Math.max(prev, finalSummary.maxLevelReached)
+                );
+              }
+              progression.notifyServerMatchRecorded(rewardResult.progressionDelta);
             }
             setMatchRewardState({
               status: 'resolved',
@@ -536,7 +571,7 @@ export default function App() {
           }
         });
     },
-    [authSession, economy, runKey]
+    [authSession, economy, progression, runKey]
   );
 
   const handleVersusFinish = useCallback(
@@ -589,6 +624,23 @@ export default function App() {
     'Equipo Azul'
   );
 
+  if (isLuffyPilotTowerDemoRequested()) {
+    return (
+      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+        <LazyRouteBoundary
+          resetKey="luffy-v3-1-tower-demo"
+          onFallbackToMenu={() => {
+            window.location.assign(window.location.pathname);
+          }}
+        >
+          <Suspense fallback={<ScreenLoadingFallback />}>
+            <LuffyPilotTowerDemo />
+          </Suspense>
+        </LazyRouteBoundary>
+      </div>
+    );
+  }
+
   return (
     <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
       {screen === 'title' && (
@@ -599,6 +651,8 @@ export default function App() {
             setScreen('select-mode');
           }}
           onOpenAvatars={() => handleOpenAvatars('title')}
+          onOpenProgression={() => handleOpenProgression('title')}
+          claimableMissionsCount={progression.summary.claimableMissions}
           onOpenOnlineRoom={() => handleOpenOnlineRoom('versus', '', 'title')}
           onOpenStats={() => {
             soundEngine.play('select');
@@ -637,7 +691,9 @@ export default function App() {
                     ? 'CONECTANDO SALA...'
                     : screen === 'avatars'
                       ? 'CARGANDO AVATARES...'
-                      : screen === 'playing' ||
+                      : screen === 'progression'
+                        ? 'CARGANDO MISIONES Y LOGROS...'
+                        : screen === 'playing' ||
                           screen === 'versus-playing' ||
                           screen === 'survival-playing'
                         ? 'PREPARANDO TORRE...'
@@ -690,6 +746,33 @@ export default function App() {
                 }}
                 soundEnabled={headerAudioActive}
                 onToggleSound={handleToggleSound}
+              />
+            )}
+
+            {screen === 'progression' && (
+              <ProgressionScreen
+                mode={progression.mode}
+                syncStatus={progression.syncStatus}
+                syncError={progression.syncError}
+                balance={economy.balance}
+                missions={progression.missions}
+                achievements={progression.achievements}
+                summary={progression.summary}
+                onClaimMission={progression.claimMission}
+                onRefresh={() => {
+                  void progression.refresh();
+                }}
+                onOpenAvatars={() => handleOpenAvatars('progression')}
+                onBack={() => {
+                  soundEngine.play('select');
+                  setScreen(progressionReturnScreen);
+                }}
+                soundEnabled={headerAudioActive}
+                onToggleSound={handleToggleSound}
+                onOpenSettings={() => {
+                  soundEngine.play('select');
+                  setActiveModal('settings');
+                }}
               />
             )}
 
@@ -881,6 +964,8 @@ export default function App() {
           economyMode={economy.mode}
           currentBalance={economy.balance}
           onOpenAvatars={() => handleOpenAvatars('results')}
+          progressionDelta={progression.lastDelta}
+          onOpenProgression={() => handleOpenProgression('results')}
           soundEnabled={headerAudioActive}
           onToggleSound={handleToggleSound}
           onOpenSettings={() => {

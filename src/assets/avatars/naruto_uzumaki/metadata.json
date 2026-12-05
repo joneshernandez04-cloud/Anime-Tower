@@ -1,0 +1,117 @@
+{
+  "avatarId": "naruto_uzumaki",
+  "displayName": "Naruto Uzumaki",
+  "franchise": "Naruto",
+  "artDirection": "Chibi JRPG V3.1 + Pixel Art retro 16-bit",
+  "licenseStatus": "internal_prototype_requires_license",
+  "licenseNotice": "Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier lanzamiento público.",
+  "version": "v3_1_pilot_p2",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "sheetWidth": 512,
+  "sheetHeight": 384,
+  "columns": 8,
+  "rows": 4,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "visualBodyHeight": 64,
+  "lightDirection": "top-left",
+  "transparentBackground": true,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 8,
+      "loop": true,
+      "durationMs": 900,
+      "frameDurationsMs": [
+        200,
+        140,
+        170,
+        140,
+        100,
+        150
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "startCol": 0,
+      "frameCount": 8,
+      "fps": 12,
+      "loop": false,
+      "durationMs": 630,
+      "frameDurationsMs": [
+        95,
+        70,
+        65,
+        80,
+        95,
+        75,
+        70,
+        80
+      ],
+      "footLiftNativePx": [
+        0,
+        4,
+        9,
+        12,
+        16,
+        10,
+        6,
+        2
+      ]
+    },
+    "land": {
+      "row": 2,
+      "startCol": 0,
+      "frameCount": 4,
+      "fps": 12,
+      "loop": false,
+      "durationMs": 400,
+      "frameDurationsMs": [
+        65,
+        110,
+        95,
+        130
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "startCol": 0,
+      "frameCount": 6,
+      "fps": 10,
+      "loop": true,
+      "durationMs": 660,
+      "frameDurationsMs": [
+        100,
+        85,
+        140,
+        130,
+        95,
+        110
+      ]
+    }
+  },
+  "ascentProfile": {
+    "style": "chakra-step",
+    "label": "Salto ninja de Chakra",
+    "anticipationMs": 190,
+    "travelMs": 540,
+    "landingMs": 250,
+    "easing": "cubic-bezier(0.34, 1.2, 0.64, 1)",
+    "vfx": {
+      "kind": "chakra-smoke",
+      "primaryColor": "#FDBA74",
+      "secondaryColor": "#38BDF8",
+      "layer": "behind",
+      "origin": "feet"
+    }
+  },
+  "files": {
+    "spritesheet": "spritesheet.png",
+    "portrait": "portrait.png"
+  }
+}

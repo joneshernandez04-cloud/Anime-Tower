@@ -143,10 +143,13 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
     );
     await db.query(`INSERT INTO player_stats (player_id) VALUES ($1)`, [legacyPlayerId]);
 
-    // Stage 2: run real migrations directory (001 skipped, 002 applied + backfill)
+    // Stage 2: run real migrations directory (001 skipped, 002+003 applied + backfill)
     const upgradePass = await runMigrations(db);
     expect(upgradePass.skipped).toEqual(['001_initial_schema.sql']);
-    expect(upgradePass.applied).toEqual(['002_economy_and_avatars.sql']);
+    expect(upgradePass.applied).toEqual([
+      '002_economy_and_avatars.sql',
+      '003_missions_and_achievements.sql',
+    ]);
 
     // Re-running migrations must be 100% idempotent
     const thirdPass = await runMigrations(db);
@@ -154,6 +157,7 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
     expect(thirdPass.skipped).toEqual([
       '001_initial_schema.sql',
       '002_economy_and_avatars.sql',
+      '003_missions_and_achievements.sql',
     ]);
 
     // Verify legacy account received wallet (balance 0, classic_climber) and default avatar automatically

@@ -1,0 +1,195 @@
+{
+  "character": "luffy",
+  "version": "3.1-pilot-2H-pass2",
+  "reference": "src/assets/avatars/_art_review/v3_1/luffy_v3_1.png",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "sheetColumns": 8,
+  "sheetRows": 4,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frameCount": 6,
+      "fps": 6,
+      "durationMs": 1000,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/idle_01.png",
+          "durationMs": 220,
+          "description": "Neutral idle stance at anchor {32,91}"
+        },
+        {
+          "index": 1,
+          "file": "frames/idle_02.png",
+          "durationMs": 160,
+          "description": "Inhale begin: head/torso rising, sash tail +1px right"
+        },
+        {
+          "index": 2,
+          "file": "frames/idle_03.png",
+          "durationMs": 220,
+          "description": "Inhale peak hold: upper body +1px up, clean shoulder join"
+        },
+        {
+          "index": 3,
+          "file": "frames/idle_04.png",
+          "durationMs": 85,
+          "description": "Quick 1-frame natural blink + exhale begin, hat trails"
+        },
+        {
+          "index": 4,
+          "file": "frames/idle_05.png",
+          "durationMs": 155,
+          "description": "Exhale settle: eyes open, sash follow-through -1px left"
+        },
+        {
+          "index": 5,
+          "file": "frames/idle_06.png",
+          "durationMs": 160,
+          "description": "Weight recovery back to neutral loop point"
+        }
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "frameCount": 8,
+      "fps": 12,
+      "durationMs": 667,
+      "loop": false,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/climb_01.png",
+          "durationMs": 100,
+          "description": "Anticipation crouch with bent knees before Gomu Gomu reach"
+        },
+        {
+          "index": 1,
+          "file": "frames/climb_02.png",
+          "durationMs": 70,
+          "description": "Gomu Gomu elastic right-arm shoot upward to y=7 with rubber taper"
+        },
+        {
+          "index": 2,
+          "file": "frames/climb_03.png",
+          "durationMs": 75,
+          "description": "Right hand anchored at top, left reaching, body pulling -4px"
+        },
+        {
+          "index": 3,
+          "file": "frames/climb_04.png",
+          "durationMs": 70,
+          "description": "Elastic upward pull (-8px) with vertical stretch and hat drag"
+        },
+        {
+          "index": 4,
+          "file": "frames/climb_05.png",
+          "durationMs": 90,
+          "description": "Peak climb tuck (-10px) with knees gathered"
+        },
+        {
+          "index": 5,
+          "file": "frames/climb_06.png",
+          "durationMs": 72,
+          "description": "Descent (-5px) with ankles connected cleanly to cuffs"
+        },
+        {
+          "index": 6,
+          "file": "frames/climb_07.png",
+          "durationMs": 105,
+          "description": "Touchdown squash at y=90 with bent knees and volume preservation"
+        },
+        {
+          "index": 7,
+          "file": "frames/climb_08.png",
+          "durationMs": 85,
+          "description": "Clean recovery to neutral anchor {32,91}"
+        }
+      ]
+    },
+    "land": {
+      "row": 2,
+      "frameCount": 4,
+      "fps": 12,
+      "durationMs": 333,
+      "loop": false,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/land_01.png",
+          "durationMs": 70,
+          "description": "Airborne fall pose (-4px): legs tucked, arms up from air drag"
+        },
+        {
+          "index": 1,
+          "file": "frames/land_02.png",
+          "durationMs": 115,
+          "description": "Heavy impact squash (+3px down, knees bent out, dust puffs)"
+        },
+        {
+          "index": 2,
+          "file": "frames/land_03.png",
+          "durationMs": 75,
+          "description": "Upward rebound (-1px body, hat -2px / sash +1px bounce)"
+        },
+        {
+          "index": 3,
+          "file": "frames/land_04.png",
+          "durationMs": 73,
+          "description": "Settled neutral posture at anchor {32,91}"
+        }
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "frameCount": 6,
+      "fps": 8,
+      "durationMs": 750,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/victory_01.png",
+          "durationMs": 110,
+          "description": "Celebration anticipation crouch (+2px) with bent knees"
+        },
+        {
+          "index": 1,
+          "file": "frames/victory_02.png",
+          "durationMs": 95,
+          "description": "Energetic leap (-4px) with both fists thrusting upward"
+        },
+        {
+          "index": 2,
+          "file": "frames/victory_03.png",
+          "durationMs": 160,
+          "description": "Apex triumph (-6px): double fist pump high, beaming ^ ^ grin"
+        },
+        {
+          "index": 3,
+          "file": "frames/victory_04.png",
+          "durationMs": 100,
+          "description": "Landing into heroic stance, curved right arm raised"
+        },
+        {
+          "index": 4,
+          "file": "frames/victory_05.png",
+          "durationMs": 175,
+          "description": "Heroic victory hold: dynamic curved fist pump, left on hip"
+        },
+        {
+          "index": 5,
+          "file": "frames/victory_06.png",
+          "durationMs": 110,
+          "description": "Right arm sweeps down smoothly to bridge loop back to victory_01"
+        }
+      ]
+    }
+  }
+}

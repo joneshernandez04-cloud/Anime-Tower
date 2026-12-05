@@ -1,0 +1,205 @@
+{
+  "character": "goku",
+  "version": "v3_1_pilot_p2",
+  "reference": "src/assets/avatars/_art_review/v3_1/goku_v3_1.png",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "sheetColumns": 8,
+  "sheetRows": 4,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frameCount": 6,
+      "fps": 8,
+      "durationMs": 835,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/idle_01.png",
+          "durationMs": 155,
+          "description": "Neutral martial arts guard stance grounded at y=90"
+        },
+        {
+          "index": 1,
+          "file": "frames/idle_02.png",
+          "durationMs": 140,
+          "description": "Inhale rise: torso and guard fists lift 1px, hair tips trail, belt sways"
+        },
+        {
+          "index": 2,
+          "file": "frames/idle_03.png",
+          "durationMs": 165,
+          "description": "Peak inhale hold: full martial guard lift, spiky hair apex"
+        },
+        {
+          "index": 3,
+          "file": "frames/idle_04.png",
+          "durationMs": 85,
+          "description": "Natural 1-frame blink while beginning exhale, confident smile preserved"
+        },
+        {
+          "index": 4,
+          "file": "frames/idle_05.png",
+          "durationMs": 150,
+          "description": "Exhale settle: torso settles +1px with subtle knee weight, belt sways left"
+        },
+        {
+          "index": 5,
+          "file": "frames/idle_06.png",
+          "durationMs": 140,
+          "description": "Recovery to neutral guard with subtle hair spike follow-through into idle_01"
+        }
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "frameCount": 8,
+      "fps": 11,
+      "durationMs": 705,
+      "loop": false,
+      "footLiftNativePx": [
+        0,
+        6,
+        13,
+        16,
+        14,
+        9,
+        3,
+        0
+      ],
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/climb_01.png",
+          "durationMs": 105,
+          "description": "Anticipation crouch charging ki with fists drawn tight and initial aura flames"
+        },
+        {
+          "index": 1,
+          "file": "frames/climb_02.png",
+          "durationMs": 70,
+          "description": "Ki liftoff burst: blue-white aura flares behind body and jets beneath boots"
+        },
+        {
+          "index": 2,
+          "file": "frames/climb_03.png",
+          "durationMs": 65,
+          "description": "High-speed ki ascent: full Bukujutsu flight pose with tucked knee and flaming ki aura"
+        },
+        {
+          "index": 3,
+          "file": "frames/climb_04.png",
+          "durationMs": 75,
+          "description": "Peak ki flight altitude with blazing aura trail and poised aerial martial form"
+        },
+        {
+          "index": 4,
+          "file": "frames/climb_05.png",
+          "durationMs": 85,
+          "description": "Cresting flight: ki aura tapers slightly as front leg begins extending for landing"
+        },
+        {
+          "index": 5,
+          "file": "frames/climb_06.png",
+          "durationMs": 95,
+          "description": "Controlled flight deceleration: body levels upright with trailing ki wisps"
+        },
+        {
+          "index": 6,
+          "file": "frames/climb_07.png",
+          "durationMs": 95,
+          "description": "Pre-touchdown hover 3px above platform with dissipating ki glow under boots"
+        },
+        {
+          "index": 7,
+          "file": "frames/climb_08.png",
+          "durationMs": 115,
+          "description": "Soft martial touchdown at y=90 with balanced micro-crouch and light dust wisps"
+        }
+      ]
+    },
+    "land": {
+      "row": 2,
+      "frameCount": 4,
+      "fps": 11,
+      "durationMs": 385,
+      "loop": false,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/land_01.png",
+          "durationMs": 70,
+          "description": "Controlled descent from flight with trailing ki wisps and hair lifted by air"
+        },
+        {
+          "index": 1,
+          "file": "frames/land_02.png",
+          "durationMs": 105,
+          "description": "Balanced martial touchdown at y=90: volume-preserving squash, wide knees, dust puffs"
+        },
+        {
+          "index": 2,
+          "file": "frames/land_03.png",
+          "durationMs": 85,
+          "description": "Brief martial rebound: torso springs -1px upward, fists snap into guard"
+        },
+        {
+          "index": 3,
+          "file": "frames/land_04.png",
+          "durationMs": 125,
+          "description": "Settled martial arts guard stance at y=90 matching idle_01"
+        }
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "frameCount": 6,
+      "fps": 9,
+      "durationMs": 705,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/victory_01.png",
+          "durationMs": 115,
+          "description": "Victory anticipation dip: knees coiled, broad grin, right fist primed to pump"
+        },
+        {
+          "index": 1,
+          "file": "frames/victory_02.png",
+          "durationMs": 85,
+          "description": "Fist pump launch: right fist thrusts skyward with golden sparkle and joyful grin"
+        },
+        {
+          "index": 2,
+          "file": "frames/victory_03.png",
+          "durationMs": 150,
+          "description": "Peak victory hold: raised fist at apex, joyful happy eyes, twin celebration sparkles"
+        },
+        {
+          "index": 3,
+          "file": "frames/victory_04.png",
+          "durationMs": 110,
+          "description": "Celebratory bounce dip: rhythmic follow-through on hair, fist, and belt sash"
+        },
+        {
+          "index": 4,
+          "file": "frames/victory_05.png",
+          "durationMs": 135,
+          "description": "Second cheer accent: fist pumps high again with belt counter-sway and sparkle"
+        },
+        {
+          "index": 5,
+          "file": "frames/victory_06.png",
+          "durationMs": 110,
+          "description": "Smooth loop bridge lowering right fist halfway back toward victory_01 coil"
+        }
+      ]
+    }
+  }
+}

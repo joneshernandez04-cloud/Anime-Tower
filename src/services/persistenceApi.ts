@@ -3,6 +3,13 @@ import type {
   EconomyTransactionKind,
   RewardBreakdownLine,
 } from '../game/economyRules';
+import type {
+  AchievementView,
+  MissionView,
+  ProgressionDelta,
+  ProgressionMetrics,
+  ProgressionSummary,
+} from '../game/progressionCatalog';
 import type { GameSummary } from '../game/types';
 import {
   inspectLocalStatsForMigration,
@@ -132,6 +139,27 @@ export interface CloudRecordMatchResponse {
   duplicate: boolean;
   verificationSource: 'unverified_client' | 'server_verified' | 'local_import';
   reward?: CloudMatchRewardOutcome;
+  progressionDelta?: ProgressionDelta;
+}
+
+export interface CloudProgressionState {
+  playerId: string;
+  missions: MissionView[];
+  achievements: AchievementView[];
+  metrics: ProgressionMetrics;
+  summary: ProgressionSummary;
+  updatedAt: string;
+}
+
+export interface CloudMissionClaimResponse {
+  ok: true;
+  duplicate: false;
+  missionId: string;
+  rewardFragments: number;
+  balanceAfter: number;
+  lifetimeEarned: number;
+  transaction: CloudEconomyTransaction;
+  progression: CloudProgressionState;
 }
 
 export interface CloudAvatarPurchaseResponse {
@@ -450,4 +478,26 @@ export async function setCloudActiveAvatar(
     method: 'PUT',
     body: JSON.stringify({ avatarId }),
   });
+}
+
+/* -------------------- MISSIONS & ACHIEVEMENTS PROGRESSION API (LOTE 2L) -------------------- */
+
+export async function fetchCloudProgressionState(): Promise<
+  ApiResult<CloudProgressionState>
+> {
+  return requestJson<CloudProgressionState>('/api/progression/state', {
+    method: 'GET',
+    cache: 'no-store',
+  });
+}
+
+export async function claimCloudMissionReward(
+  missionId: string
+): Promise<ApiResult<CloudMissionClaimResponse>> {
+  return requestJson<CloudMissionClaimResponse>(
+    `/api/progression/missions/${encodeURIComponent(missionId)}/claim`,
+    {
+      method: 'POST',
+    }
+  );
 }

@@ -3,10 +3,12 @@ import type {
   ValidatedClientMatchPayload,
   ValidatedLocalMigrationPayload,
 } from '../security/authSecurity.ts';
+import type { ProgressionDelta } from '../../game/progressionCatalog.ts';
 import type {
   EconomyRepository,
   PersistedMatchRewardOutcome,
 } from './economyRepository.ts';
+import type { ProgressionRepository } from './progressionRepository.ts';
 import {
   DatabaseConflictError,
   type DbQueryExecutor,
@@ -63,6 +65,7 @@ export interface RecordMatchResult {
   duplicate: boolean;
   verificationSource: VerificationSource;
   reward?: PersistedMatchRewardOutcome;
+  progressionDelta?: ProgressionDelta;
 }
 
 export interface LocalMigrationOutcome {
@@ -177,10 +180,16 @@ function mapStatsRow(row: StatsRow): PersistedPlayerStats {
 export class MatchRepository {
   private readonly db: DbQueryExecutor;
   private readonly economyRepo?: EconomyRepository;
+  private readonly progressionRepo?: ProgressionRepository;
 
-  constructor(db: DbQueryExecutor, economyRepo?: EconomyRepository) {
+  constructor(
+    db: DbQueryExecutor,
+    economyRepo?: EconomyRepository,
+    progressionRepo?: ProgressionRepository
+  ) {
     this.db = db;
     this.economyRepo = economyRepo;
+    this.progressionRepo = progressionRepo;
   }
 
   private async ensurePlayerStatsRow(
@@ -390,12 +399,25 @@ export class MatchRepository {
           })
         : undefined;
 
+      const safeNowMs =
+        options.nowMs !== undefined && Number.isFinite(options.nowMs)
+          ? options.nowMs
+          : Date.now();
+      const progressionSync = this.progressionRepo
+        ? await this.progressionRepo.syncPlayerProgressionInTx(
+            tx,
+            playerId,
+            new Date(safeNowMs).toISOString()
+          )
+        : undefined;
+
       return {
         matchId,
         idempotencyKey: input.idempotencyKey,
         duplicate: false,
         verificationSource: 'unverified_client',
         ...(reward ? { reward } : {}),
+        ...(progressionSync ? { progressionDelta: progressionSync.delta } : {}),
       };
     });
   }
@@ -549,6 +571,14 @@ export class MatchRepository {
               winInt,
             ]
           );
+
+          if (this.progressionRepo) {
+            await this.progressionRepo.syncPlayerProgressionInTx(
+              tx,
+              participant.playerId,
+              finishedAt
+            );
+          }
         }
       }
 

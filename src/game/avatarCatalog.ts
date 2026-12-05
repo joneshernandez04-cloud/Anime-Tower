@@ -1,3 +1,22 @@
+import luffyMetadata from '../assets/avatars/luffy_strawhat/metadata.json';
+import luffyPortraitUrl from '../assets/avatars/luffy_strawhat/portrait.png';
+import luffySpritesheetUrl from '../assets/avatars/luffy_strawhat/spritesheet.png';
+import zoroMetadata from '../assets/avatars/zoro_santoryu/metadata.json';
+import zoroPortraitUrl from '../assets/avatars/zoro_santoryu/portrait.png';
+import zoroSpritesheetUrl from '../assets/avatars/zoro_santoryu/spritesheet.png';
+import narutoMetadata from '../assets/avatars/naruto_uzumaki/metadata.json';
+import narutoPortraitUrl from '../assets/avatars/naruto_uzumaki/portrait.png';
+import narutoSpritesheetUrl from '../assets/avatars/naruto_uzumaki/spritesheet.png';
+import sasukeMetadata from '../assets/avatars/sasuke_uchiha/metadata.json';
+import sasukePortraitUrl from '../assets/avatars/sasuke_uchiha/portrait.png';
+import sasukeSpritesheetUrl from '../assets/avatars/sasuke_uchiha/spritesheet.png';
+import gokuMetadata from '../assets/avatars/goku_saiyan/metadata.json';
+import gokuPortraitUrl from '../assets/avatars/goku_saiyan/portrait.png';
+import gokuSpritesheetUrl from '../assets/avatars/goku_saiyan/spritesheet.png';
+import vegetaMetadata from '../assets/avatars/vegeta_prince/metadata.json';
+import vegetaPortraitUrl from '../assets/avatars/vegeta_prince/portrait.png';
+import vegetaSpritesheetUrl from '../assets/avatars/vegeta_prince/spritesheet.png';
+
 export type AvatarAnimationName = 'idle' | 'climb' | 'land' | 'victory';
 
 export type AvatarFranchiseId = 'original' | 'one-piece' | 'dragon-ball' | 'naruto';
@@ -16,12 +35,14 @@ export type AvatarLicenseStatus =
 export type AvatarAscentStyle =
   | 'standard-leap'
   | 'elastic-grapple'
+  | 'blade-dash'
   | 'ki-dash'
   | 'chakra-step';
 
 export type AvatarAscentVfxKind =
   | 'sparks'
   | 'rubber-snap'
+  | 'blade-slash'
   | 'dust-puff'
   | 'ki-aura'
   | 'chakra-smoke';
@@ -39,6 +60,10 @@ export interface AvatarAnimationSpec {
   loop: boolean;
   /** Optional total playback duration in ms (defaults to frameCount / fps * 1000) */
   durationMs?: number;
+  /** Optional per-frame durations in ms for weighted timing & snappy blinks */
+  frameDurationsMs?: readonly number[];
+  /** Optional per-frame native-pixel upward foot lift during climb */
+  footLiftNativePx?: readonly number[];
   /** Optional per-animation anchor override in native frame pixels */
   anchor?: AvatarPoint;
   /** Optional per-frame pixel offsets in native frame coordinates */
@@ -144,21 +169,48 @@ export const AVATAR_FRANCHISES: readonly AvatarFranchiseMeta[] = [
     id: 'one-piece',
     label: 'One Piece',
     accentHex: '#F2C44E',
-    plannedStageNote: 'Piloto activo en Fase 2.1',
   },
   {
     id: 'dragon-ball',
     label: 'Dragon Ball',
     accentHex: '#F97316',
-    plannedStageNote: 'Colección prevista en Fase 4',
   },
   {
     id: 'naruto',
     label: 'Naruto',
     accentHex: '#FACC15',
-    plannedStageNote: 'Colección prevista en Fase 4',
   },
 ];
+
+const PROTOTYPE_LICENSE_NOTICE =
+  'Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier distribución pública.';
+
+function buildSpritesheetSpec(
+  id: string,
+  spritesheetUrl: string,
+  portraitUrl: string,
+  meta: Omit<typeof luffyMetadata, 'editableSource'> & { editableSource?: string }
+): AvatarSpritesheetSpec {
+  return {
+    spritesheetUrl,
+    portraitUrl,
+    metadataUrl: `/src/assets/avatars/${id}/metadata.json`,
+    frameWidth: meta.frameWidth,
+    frameHeight: meta.frameHeight,
+    sheetWidth: meta.sheetWidth,
+    sheetHeight: meta.sheetHeight,
+    columns: meta.columns,
+    rows: meta.rows,
+    anchor: { x: meta.anchor.x, y: meta.anchor.y },
+    visualBodyHeight: meta.visualBodyHeight,
+    animations: {
+      idle: { ...meta.animations.idle },
+      climb: { ...meta.animations.climb },
+      land: { ...meta.animations.land },
+      victory: { ...meta.animations.victory },
+    },
+  };
+}
 
 export const AVATAR_CATALOG: readonly AvatarDefinition[] = [
   {
@@ -214,11 +266,10 @@ export const AVATAR_CATALOG: readonly AvatarDefinition[] = [
     accentHex: '#F2C44E',
     badgeHex: '#D92E3A',
     description:
-      'Personaje piloto de la línea Chibi JRPG 16-bit. Ejecuta su ascenso elástico Gomu Gomu entre plataformas con ciclos de reposo, escalada, aterrizaje y victoria en 64×96.',
+      'Estira sus brazos con el poder de la Gomu Gomu para impulsarse entre pisos y celebrar con su sombrero de paja.',
     associatedTopicId: 'one-piece',
     licenseStatus: 'internal_prototype_requires_license',
-    licenseNotice:
-      'Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier distribución pública.',
+    licenseNotice: PROTOTYPE_LICENSE_NOTICE,
     ascentProfile: {
       style: 'elastic-grapple',
       label: 'Impulso elástico Gomu Gomu',
@@ -241,53 +292,247 @@ export const AVATAR_CATALOG: readonly AvatarDefinition[] = [
       stageSpriteWidthPx: 64,
       climbDistancePx: 84,
     },
-    spritesheet: {
-      spritesheetUrl: '/src/assets/avatars/luffy_strawhat/spritesheet.png',
-      portraitUrl: '/src/assets/avatars/luffy_strawhat/portrait.png',
-      metadataUrl: '/src/assets/avatars/luffy_strawhat/metadata.json',
-      frameWidth: 64,
-      frameHeight: 96,
-      sheetWidth: 384,
-      sheetHeight: 384,
-      columns: 6,
-      rows: 4,
-      anchor: { x: 32, y: 91 },
-      visualBodyHeight: 64,
-      animations: {
-        idle: {
-          row: 0,
-          startCol: 0,
-          frameCount: 4,
-          fps: 4,
-          loop: true,
-          durationMs: 1000,
-        },
-        climb: {
-          row: 1,
-          startCol: 0,
-          frameCount: 6,
-          fps: 10,
-          loop: false,
-          durationMs: 660,
-        },
-        land: {
-          row: 2,
-          startCol: 0,
-          frameCount: 3,
-          fps: 12,
-          loop: false,
-          durationMs: 220,
-        },
-        victory: {
-          row: 3,
-          startCol: 0,
-          frameCount: 4,
-          fps: 6,
-          loop: true,
-          durationMs: 667,
-        },
+    spritesheet: buildSpritesheetSpec(
+      'luffy_strawhat',
+      luffySpritesheetUrl,
+      luffyPortraitUrl,
+      luffyMetadata
+    ),
+  },
+  {
+    id: 'zoro_santoryu',
+    name: 'Roronoa Zoro',
+    title: 'Cazador de Piratas',
+    franchiseId: 'one-piece',
+    franchiseLabel: 'One Piece',
+    rarity: 'epico',
+    price: 300,
+    unlockedByDefault: false,
+    pilotPreviewAvailable: true,
+    renderKind: 'spritesheet',
+    accentHex: '#34D399',
+    badgeHex: '#065F46',
+    description:
+      'Asciende con impulsos ágiles y firmes usando sus tres katanas como contrapeso en cada salto.',
+    associatedTopicId: 'one-piece',
+    licenseStatus: 'internal_prototype_requires_license',
+    licenseNotice: PROTOTYPE_LICENSE_NOTICE,
+    ascentProfile: {
+      style: 'blade-dash',
+      label: 'Corte ascendente Santoryu',
+      anticipationMs: 180,
+      travelMs: 520,
+      landingMs: 240,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      vfx: {
+        kind: 'blade-slash',
+        primaryColor: '#6EE7B7',
+        secondaryColor: '#ECFDF5',
+        layer: 'behind',
+        origin: 'body-back',
       },
     },
+    previewProfile: {
+      idleLeadMs: 400,
+      victoryDurationMs: 1200,
+      returnSettleMs: 340,
+      stageSpriteWidthPx: 64,
+      climbDistancePx: 84,
+    },
+    spritesheet: buildSpritesheetSpec(
+      'zoro_santoryu',
+      zoroSpritesheetUrl,
+      zoroPortraitUrl,
+      zoroMetadata
+    ),
+  },
+  {
+    id: 'naruto_uzumaki',
+    name: 'Naruto Uzumaki',
+    title: 'Ninja de Konoha',
+    franchiseId: 'naruto',
+    franchiseLabel: 'Naruto',
+    rarity: 'epico',
+    price: 300,
+    unlockedByDefault: false,
+    pilotPreviewAvailable: true,
+    renderKind: 'spritesheet',
+    accentHex: '#FB923C',
+    badgeHex: '#C2410C',
+    description:
+      'Sube la torre con saltos ninja cargados de chakra, estela veloz y una celebración llena de energía.',
+    associatedTopicId: 'naruto',
+    licenseStatus: 'internal_prototype_requires_license',
+    licenseNotice: PROTOTYPE_LICENSE_NOTICE,
+    ascentProfile: {
+      style: 'chakra-step',
+      label: 'Salto ninja de Chakra',
+      anticipationMs: 190,
+      travelMs: 540,
+      landingMs: 250,
+      easing: 'cubic-bezier(0.34, 1.2, 0.64, 1)',
+      vfx: {
+        kind: 'chakra-smoke',
+        primaryColor: '#FDBA74',
+        secondaryColor: '#38BDF8',
+        layer: 'behind',
+        origin: 'feet',
+      },
+    },
+    previewProfile: {
+      idleLeadMs: 400,
+      victoryDurationMs: 1200,
+      returnSettleMs: 340,
+      stageSpriteWidthPx: 64,
+      climbDistancePx: 84,
+    },
+    spritesheet: buildSpritesheetSpec(
+      'naruto_uzumaki',
+      narutoSpritesheetUrl,
+      narutoPortraitUrl,
+      narutoMetadata
+    ),
+  },
+  {
+    id: 'sasuke_uchiha',
+    name: 'Sasuke Uchiha',
+    title: 'Vengador Uchiha',
+    franchiseId: 'naruto',
+    franchiseLabel: 'Naruto',
+    rarity: 'epico',
+    price: 300,
+    unlockedByDefault: false,
+    pilotPreviewAvailable: true,
+    renderKind: 'spritesheet',
+    accentHex: '#60A5FA',
+    badgeHex: '#312E81',
+    description:
+      'Escala con desplazamientos precisos envueltos en destellos de Chidori y aterrizaje silencioso.',
+    associatedTopicId: 'naruto',
+    licenseStatus: 'internal_prototype_requires_license',
+    licenseNotice: PROTOTYPE_LICENSE_NOTICE,
+    ascentProfile: {
+      style: 'chakra-step',
+      label: 'Impulso relámpago Chidori',
+      anticipationMs: 160,
+      travelMs: 480,
+      landingMs: 220,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      vfx: {
+        kind: 'sparks',
+        primaryColor: '#38BDF8',
+        secondaryColor: '#E0F2FE',
+        layer: 'behind',
+        origin: 'body-back',
+      },
+    },
+    previewProfile: {
+      idleLeadMs: 400,
+      victoryDurationMs: 1200,
+      returnSettleMs: 340,
+      stageSpriteWidthPx: 64,
+      climbDistancePx: 84,
+    },
+    spritesheet: buildSpritesheetSpec(
+      'sasuke_uchiha',
+      sasukeSpritesheetUrl,
+      sasukePortraitUrl,
+      sasukeMetadata
+    ),
+  },
+  {
+    id: 'goku_saiyan',
+    name: 'Son Goku',
+    title: 'Guerrero Saiyajin',
+    franchiseId: 'dragon-ball',
+    franchiseLabel: 'Dragon Ball',
+    rarity: 'epico',
+    price: 300,
+    unlockedByDefault: false,
+    pilotPreviewAvailable: true,
+    renderKind: 'spritesheet',
+    accentHex: '#F97316',
+    badgeHex: '#1D4ED8',
+    description:
+      'Asciende volando mediante impulsos de ki (Bukujutsu) y celebra con energía.',
+    associatedTopicId: 'dragon-ball',
+    licenseStatus: 'internal_prototype_requires_license',
+    licenseNotice: PROTOTYPE_LICENSE_NOTICE,
+    ascentProfile: {
+      style: 'ki-dash',
+      label: 'Vuelo Bukujutsu',
+      anticipationMs: 200,
+      travelMs: 540,
+      landingMs: 250,
+      easing: 'cubic-bezier(0.37, 0, 0.63, 1)',
+      vfx: {
+        kind: 'ki-aura',
+        primaryColor: '#FACC15',
+        secondaryColor: '#7DD3FC',
+        layer: 'behind',
+        origin: 'body-back',
+      },
+    },
+    previewProfile: {
+      idleLeadMs: 400,
+      victoryDurationMs: 1200,
+      returnSettleMs: 340,
+      stageSpriteWidthPx: 64,
+      climbDistancePx: 84,
+    },
+    spritesheet: buildSpritesheetSpec(
+      'goku_saiyan',
+      gokuSpritesheetUrl,
+      gokuPortraitUrl,
+      gokuMetadata
+    ),
+  },
+  {
+    id: 'vegeta_prince',
+    name: 'Vegeta',
+    title: 'Príncipe de los Saiyajin',
+    franchiseId: 'dragon-ball',
+    franchiseLabel: 'Dragon Ball',
+    rarity: 'epico',
+    price: 300,
+    unlockedByDefault: false,
+    pilotPreviewAvailable: true,
+    renderKind: 'spritesheet',
+    accentHex: '#38BDF8',
+    badgeHex: '#1E3A8A',
+    description:
+      'Se eleva con propulsión compacta de ki, aterrizaje contundente y la postura orgullosa del príncipe Saiyajin.',
+    associatedTopicId: 'dragon-ball',
+    licenseStatus: 'internal_prototype_requires_license',
+    licenseNotice: PROTOTYPE_LICENSE_NOTICE,
+    ascentProfile: {
+      style: 'ki-dash',
+      label: 'Propulsión Saiyajin',
+      anticipationMs: 190,
+      travelMs: 510,
+      landingMs: 240,
+      easing: 'cubic-bezier(0.25, 1, 0.5, 1)',
+      vfx: {
+        kind: 'ki-aura',
+        primaryColor: '#38BDF8',
+        secondaryColor: '#FDE047',
+        layer: 'behind',
+        origin: 'body-back',
+      },
+    },
+    previewProfile: {
+      idleLeadMs: 400,
+      victoryDurationMs: 1200,
+      returnSettleMs: 340,
+      stageSpriteWidthPx: 64,
+      climbDistancePx: 84,
+    },
+    spritesheet: buildSpritesheetSpec(
+      'vegeta_prince',
+      vegetaSpritesheetUrl,
+      vegetaPortraitUrl,
+      vegetaMetadata
+    ),
   },
 ];
 

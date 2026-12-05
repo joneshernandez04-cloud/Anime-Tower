@@ -47,6 +47,7 @@ export interface GuestEconomyState {
   unlockedAvatarIds: string[];
   activeAvatarId: string;
   clearedClassicTopicIds: string[];
+  claimedMissionIds?: string[];
   infiniteBestFloor: number;
   rewardedMatchKeys: string[];
   rewardTimestampsMs: number[];
@@ -179,6 +180,7 @@ export function createInitialGuestEconomyState(
     unlockedAvatarIds: getDefaultUnlockedAvatarIds(),
     activeAvatarId: DEFAULT_AVATAR_ID,
     clearedClassicTopicIds: [],
+    claimedMissionIds: [],
     infiniteBestFloor: 0,
     rewardedMatchKeys: [],
     rewardTimestampsMs: [],
@@ -414,6 +416,19 @@ export function sanitizeGuestEconomyState(
       ? new Date(Date.parse(raw.updatedAt)).toISOString()
       : new Date(safeNow).toISOString();
 
+  const claimedMissionSet = new Set<string>();
+  if (Array.isArray(raw.claimedMissionIds)) {
+    for (const id of raw.claimedMissionIds) {
+      if (typeof id === 'string' && /^[a-z0-9_]{3,64}$/.test(id.trim())) {
+        claimedMissionSet.add(id.trim());
+      } else {
+        repaired = true;
+      }
+    }
+  } else if (raw.claimedMissionIds !== undefined) {
+    repaired = true;
+  }
+
   return {
     state: {
       version: GUEST_ECONOMY_SCHEMA_VERSION,
@@ -423,6 +438,7 @@ export function sanitizeGuestEconomyState(
       unlockedAvatarIds,
       activeAvatarId,
       clearedClassicTopicIds: Array.from(clearedSet),
+      claimedMissionIds: Array.from(claimedMissionSet),
       infiniteBestFloor,
       rewardedMatchKeys,
       rewardTimestampsMs: rewardTimestampsMs.slice(
@@ -841,4 +857,111 @@ export function getGuestActiveAvatarId(
 ): string {
   const state = loadGuestEconomyState(storageOverride);
   return resolveSafeActiveAvatarId(state.activeAvatarId, state.unlockedAvatarIds);
+}
+
+export type GuestMissionRewardOutcome =
+  | {
+      ok: true;
+      duplicate: false;
+      missionId: string;
+      rewardFragments: number;
+      balanceAfter: number;
+      transaction: EconomyTransactionRecord;
+      state: GuestEconomyState;
+    }
+  | {
+      ok: false;
+      duplicate: boolean;
+      code: 'INVALID_REWARD' | 'ALREADY_CLAIMED';
+      error: string;
+      state: GuestEconomyState;
+    };
+
+/**
+ * Credits a completed mission's Fragmentos de Torre reward into Guest Mode
+ * local storage with strict idempotency (`mission_reward:guest:<missionId>`).
+ */
+export function grantGuestMissionReward(
+  params: {
+    missionId: string;
+    missionTitle: string;
+    rewardFragments: number;
+  },
+  options?: {
+    storage?: Storage | null;
+    nowMs?: number;
+  }
+): GuestMissionRewardOutcome {
+  const nowMs =
+    options?.nowMs !== undefined && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const storage = options?.storage;
+  const current = loadGuestEconomyState(storage, nowMs);
+
+  const safeReward = Math.floor(params.rewardFragments);
+  if (!params.missionId || !Number.isFinite(safeReward) || safeReward <= 0) {
+    return {
+      ok: false,
+      duplicate: false,
+      code: 'INVALID_REWARD',
+      error: 'La recompensa de misión solicitada es inválida.',
+      state: current,
+    };
+  }
+
+  const idempotencyKey = `mission_reward:guest:${params.missionId}`;
+  const existingClaimedIds = current.claimedMissionIds ?? [];
+  const alreadyClaimed =
+    existingClaimedIds.includes(params.missionId) ||
+    current.transactions.some((tx) => tx.idempotencyKey === idempotencyKey);
+  if (alreadyClaimed) {
+    return {
+      ok: false,
+      duplicate: true,
+      code: 'ALREADY_CLAIMED',
+      error: `La recompensa de "${params.missionTitle}" ya fue reclamada.`,
+      state: current,
+    };
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const balanceAfter = current.balance + safeReward;
+  const transaction: EconomyTransactionRecord = {
+    id: createTransactionId('tx_mission'),
+    idempotencyKey,
+    kind: 'milestone_bonus',
+    delta: safeReward,
+    balanceAfter,
+    sourceRef: params.missionId,
+    description: `Misión completada: ${params.missionTitle} (+${safeReward} ${ECONOMY_CURRENCY_NAME})`,
+    trustLevel: 'guest_local',
+    createdAt: nowIso,
+  };
+
+  const nextState: GuestEconomyState = {
+    ...current,
+    balance: balanceAfter,
+    lifetimeEarned: current.lifetimeEarned + safeReward,
+    claimedMissionIds: Array.from(
+      new Set([...existingClaimedIds, params.missionId])
+    ),
+    transactions: [transaction, ...current.transactions].slice(
+      0,
+      ECONOMY_ANTI_ABUSE_LIMITS.maxGuestTransactionHistory
+    ),
+    updatedAt: nowIso,
+  };
+
+  saveGuestEconomyState(nextState, storage);
+
+  return {
+    ok: true,
+    duplicate: false,
+    missionId: params.missionId,
+    rewardFragments: safeReward,
+    balanceAfter,
+    transaction,
+    state: nextState,
+  };
 }

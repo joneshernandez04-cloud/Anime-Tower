@@ -280,34 +280,60 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
       return;
     }
 
-    const effectiveFps = Math.max(1, fpsOverride ?? animSpec.fps);
-    const intervalMs = Math.max(50, Math.round(1000 / effectiveFps));
-    let intervalId: number | null = null;
+    const frameDurations =
+      fpsOverride === undefined &&
+      animSpec.frameDurationsMs &&
+      animSpec.frameDurationsMs.length >= animSpec.frameCount
+        ? animSpec.frameDurationsMs
+        : null;
 
-    const startLoop = () => {
-      if (intervalId !== null || isDocumentHidden()) return;
-      intervalId = window.setInterval(() => {
-        setFrameIndex((prev) => {
-          const next = prev + 1;
-          if (next >= animSpec.frameCount) {
-            if (shouldLoop) {
-              return 0;
-            }
+    const effectiveFps = Math.max(1, fpsOverride ?? animSpec.fps);
+    const fixedIntervalMs = Math.max(50, Math.round(1000 / effectiveFps));
+    let timeoutId: number | null = null;
+    let currentFrame = 0;
+
+    const clearTimer = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (timeoutId !== null || isDocumentHidden()) return;
+      const delayMs = frameDurations
+        ? Math.max(30, frameDurations[currentFrame] ?? fixedIntervalMs)
+        : fixedIntervalMs;
+      timeoutId = window.setTimeout(() => {
+        timeoutId = null;
+        const next = currentFrame + 1;
+        if (next >= animSpec.frameCount) {
+          if (shouldLoop) {
+            currentFrame = 0;
+            setFrameIndex(0);
+            scheduleNext();
+          } else {
             if (!completedRef.current) {
               completedRef.current = true;
               onAnimationEndRef.current?.();
             }
-            return animSpec.frameCount - 1;
+            currentFrame = animSpec.frameCount - 1;
+            setFrameIndex(currentFrame);
           }
-          return next;
-        });
-      }, intervalMs);
+          return;
+        }
+        currentFrame = next;
+        setFrameIndex(next);
+        scheduleNext();
+      }, delayMs);
+    };
+
+    const startLoop = () => {
+      scheduleNext();
     };
 
     const stopLoop = () => {
-      if (intervalId === null) return;
-      window.clearInterval(intervalId);
-      intervalId = null;
+      clearTimer();
     };
 
     startLoop();

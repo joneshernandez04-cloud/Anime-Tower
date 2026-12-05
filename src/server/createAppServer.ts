@@ -14,6 +14,7 @@ import { AuthRepository } from './db/authRepository.ts';
 import { EconomyRepository } from './db/economyRepository.ts';
 import { MatchRepository } from './db/matchRepository.ts';
 import { createDatabaseFromEnv } from './db/pool.ts';
+import { ProgressionRepository } from './db/progressionRepository.ts';
 import { RankingRepository } from './db/rankingRepository.ts';
 import { RoomSnapshotRepository } from './db/roomSnapshotRepository.ts';
 import type { DbQueryExecutor } from './db/types.ts';
@@ -233,7 +234,8 @@ export function createAnimeTowerServer(
 
   const authRepo = new AuthRepository(database, sessionTtlDays);
   const economyRepo = new EconomyRepository(database);
-  const matchRepo = new MatchRepository(database, economyRepo);
+  const progressionRepo = new ProgressionRepository(database, economyRepo);
+  const matchRepo = new MatchRepository(database, economyRepo, progressionRepo);
   const rankingRepo = new RankingRepository(database);
   const roomSnapshotRepo = new RoomSnapshotRepository(database);
 
@@ -536,6 +538,7 @@ export function createAnimeTowerServer(
     matchRepo,
     rankingRepo,
     economyRepo,
+    progressionRepo,
     allowedOrigins,
     isProduction,
     rateLimits: rl,

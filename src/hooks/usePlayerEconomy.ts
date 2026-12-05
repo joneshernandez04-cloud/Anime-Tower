@@ -21,6 +21,7 @@ import {
   selectGuestActiveAvatar,
   type GuestEconomyState,
 } from '../game/guestEconomyStorage';
+import type { ProgressionDelta } from '../game/progressionCatalog';
 import type { GameSummary } from '../game/types';
 import {
   fetchCloudEconomyState,
@@ -79,6 +80,7 @@ export interface UnifiedMatchRewardResult {
   trustLevel: 'guest_local' | 'unverified_client';
   nonGrantReason?: EconomyNonGrantReason;
   transactionId: string | null;
+  progressionDelta?: ProgressionDelta;
   error?: string;
   errorCode?: string;
 }
@@ -753,6 +755,7 @@ export class PlayerEconomyController {
       trustLevel: 'unverified_client',
       nonGrantReason: cloudReward?.nonGrantReason,
       transactionId: cloudReward?.transactionId ?? null,
+      progressionDelta: res.data.progressionDelta,
     };
 
     if (needsFullHydration) {

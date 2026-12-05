@@ -14,6 +14,8 @@ interface TitleScreenProps {
   activeAvatarId?: string;
   onPlay: () => void;
   onOpenAvatars?: () => void;
+  onOpenProgression?: () => void;
+  claimableMissionsCount?: number;
   onOpenOnlineRoom: () => void;
   onOpenStats: () => void;
   onOpenHowToPlay: () => void;
@@ -37,6 +39,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   activeAvatarId,
   onPlay,
   onOpenAvatars,
+  onOpenProgression,
+  claimableMissionsCount = 0,
   onOpenOnlineRoom,
   onOpenStats,
   onOpenHowToPlay,
@@ -199,6 +203,29 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   alt=""
                 />
                 AVATARES · {activeAvatar.name.toUpperCase()}
+              </button>
+            )}
+
+            {onOpenProgression && (
+              <button
+                type="button"
+                data-testid="title-progression-btn"
+                onClick={onOpenProgression}
+                className="rpg-btn rpg-btn-slate min-h-[48px] w-full justify-between px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-[0.08em]"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <PixelIcon name="trophy" size={18} />
+                  MISIONES Y LOGROS
+                </span>
+                {claimableMissionsCount > 0 && (
+                  <span
+                    data-testid="title-progression-badge"
+                    className="border border-[#F0C66A] bg-[#2B2210] px-2 py-0.5 font-pixel-body text-[11px] font-bold text-[#FCE6A6]"
+                  >
+                    {claimableMissionsCount}{' '}
+                    {claimableMissionsCount === 1 ? 'LISTA' : 'LISTAS'}
+                  </span>
+                )}
               </button>
             )}
 

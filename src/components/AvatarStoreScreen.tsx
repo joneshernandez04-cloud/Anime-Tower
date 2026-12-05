@@ -14,7 +14,6 @@ import {
   getAvatarPreviewDurationMs,
   getAvatarsByFranchise,
   type AvatarAnimationName,
-  type AvatarAscentVfxSpec,
   type AvatarDefinition,
   type AvatarFranchiseFilter,
 } from '../game/avatarCatalog';
@@ -49,6 +48,7 @@ import type {
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { AvatarAscentTetherSvg, AvatarAscentVfx } from './AvatarAscentVfx';
 import { AvatarPortrait, AvatarSprite } from './AvatarSprite';
 import type { AscentTetherSample } from './TowerVisual';
 
@@ -115,14 +115,6 @@ const DEMO_LOWER_PLATFORM_Y_PX = 230;
 const DEMO_LOWER_PLATFORM_WIDTH_PX = 172;
 const DEMO_UPPER_PLATFORM_WIDTH_PX = 148;
 
-const DEMO_FEET_PARTICLES = [
-  { sx: '-18px', sy: '-10px', size: 4, delay: '0ms' },
-  { sx: '-10px', sy: '-16px', size: 5, delay: '25ms' },
-  { sx: '0px', sy: '-18px', size: 4, delay: '15ms' },
-  { sx: '10px', sy: '-16px', size: 5, delay: '30ms' },
-  { sx: '18px', sy: '-10px', size: 4, delay: '45ms' },
-] as const;
-
 const DEMO_VICTORY_SPARKLES = [
   { left: '24%', top: '34%', size: 5, delay: '0ms', fx: '-14px', fy: '-16px' },
   { left: '74%', top: '32%', size: 5, delay: '140ms', fx: '14px', fy: '-18px' },
@@ -150,44 +142,6 @@ interface DemoVisualState {
   frameIndex: number | undefined;
   activePlatform: 'lower' | 'upper';
 }
-
-const DemoFeetVfx: React.FC<{
-  burstKey: number;
-  vfx?: AvatarAscentVfxSpec;
-  anchorX: number;
-  anchorY: number;
-}> = ({ burstKey, vfx, anchorX, anchorY }) => {
-  if (!vfx || burstKey <= 0) return null;
-  return (
-    <span
-      key={`demo-vfx-${burstKey}`}
-      aria-hidden="true"
-      className="pointer-events-none absolute z-0"
-      style={{ left: `${anchorX}px`, top: `${anchorY - 3}px` }}
-    >
-      {DEMO_FEET_PARTICLES.map((p, idx) => (
-        <span
-          key={idx}
-          className="absolute block animate-px-feet-vfx"
-          style={
-            {
-              left: '0px',
-              top: '0px',
-              width: `${p.size}px`,
-              height: `${p.size}px`,
-              backgroundColor:
-                idx % 2 === 0 ? vfx.primaryColor : vfx.secondaryColor,
-              boxShadow: '0 0 0 1px #080B16',
-              '--sx': p.sx,
-              '--sy': p.sy,
-              animationDelay: p.delay,
-            } as React.CSSProperties
-          }
-        />
-      ))}
-    </span>
-  );
-};
 
 export interface AvatarStoreScreenProps {
   activeAvatarId: string;
@@ -376,7 +330,8 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
     DEMO_LOWER_PLATFORM_Y_PX - inspectedAvatar.previewProfile.climbDistancePx;
   const supportsElasticTether =
     inspectedAvatar.renderKind === 'spritesheet' &&
-    inspectedAvatar.ascentProfile.style === 'elastic-grapple';
+    (inspectedAvatar.ascentProfile.vfx?.kind === 'rubber-snap' ||
+      inspectedAvatar.ascentProfile.style === 'elastic-grapple');
 
   // Imperative DOM refs for smooth 60fps demo motion with zero React transform conflicts
   const climberNodeRef = useRef<HTMLDivElement | null>(null);
@@ -958,7 +913,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
       </header>
 
       {/* Main Avatar Collection Stage */}
-      <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 py-6 sm:px-8 sm:py-8">
+      <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 pt-6 pb-14 sm:px-8 sm:pt-8 sm:pb-14">
         {/* Heading + Wallet Strip + Tabs Row */}
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl">
@@ -1738,58 +1693,18 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                   </svg>
                 </div>
 
-                {/* Behind-sprite Elastic Tether Layer (generic: active for any elastic-grapple avatar) */}
+                {/* Behind-sprite Elastic Tether Layer (generic: active for rubber-snap / elastic-grapple avatars) */}
                 {supportsElasticTether && (
-                  <svg
-                    ref={tetherSvgRef}
-                    aria-hidden="true"
-                    data-testid="avatar-demo-elastic-tether"
-                    shapeRendering="crispEdges"
-                    className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible"
-                    style={{ opacity: 0 }}
-                  >
-                    <line
-                      ref={tetherOutlineRef}
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="0"
-                      stroke="#080B16"
-                      strokeWidth="8"
-                      strokeLinecap="square"
-                    />
-                    <line
-                      ref={tetherFillRef}
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="0"
-                      stroke="#F6C89E"
-                      strokeWidth="4"
-                      strokeLinecap="square"
-                    />
-                    <line
-                      ref={tetherShadeRef}
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="0"
-                      stroke="#C98C63"
-                      strokeWidth="1.5"
-                      strokeLinecap="square"
-                    />
-                    <rect
-                      ref={tetherGripRef}
-                      x="0"
-                      y="0"
-                      width="8"
-                      height="5"
-                      fill="#F6C89E"
-                      stroke="#080B16"
-                      strokeWidth="1.5"
-                      style={{ opacity: 0 }}
-                    />
-                  </svg>
+                  <AvatarAscentTetherSvg
+                    svgRef={tetherSvgRef}
+                    outlineRef={tetherOutlineRef}
+                    fillRef={tetherFillRef}
+                    shadeRef={tetherShadeRef}
+                    gripRef={tetherGripRef}
+                    testId="avatar-demo-elastic-tether"
+                    zIndexClass="z-20"
+                    variant="store"
+                  />
                 )}
 
                 {/* Dedicated Imperative rAF Character Layer (z-30 strictly above platforms & tether) */}
@@ -1822,13 +1737,14 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                     />
 
                     {/* Generic profile-driven launch & touchdown feet VFX (always behind sprite) */}
-                    <DemoFeetVfx
+                    <AvatarAscentVfx
                       burstKey={launchBurstKey}
                       vfx={inspectedAvatar.ascentProfile.vfx}
                       anchorX={stageAnchor.anchorX}
                       anchorY={stageAnchor.anchorY}
+                      yOffsetPx={-3}
                     />
-                    <DemoFeetVfx
+                    <AvatarAscentVfx
                       burstKey={landBurstKey}
                       vfx={
                         inspectedAvatar.ascentProfile.vfx
@@ -1841,6 +1757,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                       }
                       anchorX={stageAnchor.anchorX}
                       anchorY={stageAnchor.anchorY}
+                      yOffsetPx={-3}
                     />
 
                     {/* Real reusable AvatarSprite component */}
@@ -1964,18 +1881,6 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                   {inspectedAvatar.ascentProfile.label.toUpperCase()}
                 </span>
               </div>
-              {inspectedAvatar.spritesheet && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    SPRITESHEET {inspectedAvatar.spritesheet.sheetWidth}×
-                    {inspectedAvatar.spritesheet.sheetHeight}
-                  </span>
-                  <span>
-                    FRAME {inspectedAvatar.spritesheet.frameWidth}×
-                    {inspectedAvatar.spritesheet.frameHeight}
-                  </span>
-                </div>
-              )}
             </div>
 
             {/* Action Feedback Banner (purchase, insufficient funds, duplicate, equip, DB error) */}

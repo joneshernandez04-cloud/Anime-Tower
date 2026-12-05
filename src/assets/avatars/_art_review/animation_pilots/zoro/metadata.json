@@ -1,0 +1,205 @@
+{
+  "character": "zoro",
+  "version": "3.1-pilot-2I-pass2",
+  "reference": "src/assets/avatars/_art_review/v3_1/zoro_v3_1.png",
+  "frameWidth": 64,
+  "frameHeight": 96,
+  "anchor": {
+    "x": 32,
+    "y": 91
+  },
+  "sheetColumns": 8,
+  "sheetRows": 4,
+  "animations": {
+    "idle": {
+      "row": 0,
+      "frameCount": 6,
+      "fps": 6,
+      "durationMs": 1040,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/idle_01.png",
+          "durationMs": 220,
+          "description": "Neutral grounded swordsman stance (exact V3.1 reference)"
+        },
+        {
+          "index": 1,
+          "file": "frames/idle_02.png",
+          "durationMs": 160,
+          "description": "Firm inhale begin: chest and head lift 1px while katanas and sash trail"
+        },
+        {
+          "index": 2,
+          "file": "frames/idle_03.png",
+          "durationMs": 240,
+          "description": "Inhale hold: katanas and red sash follow through with subtle sway"
+        },
+        {
+          "index": 3,
+          "file": "frames/idle_04.png",
+          "durationMs": 95,
+          "description": "Natural 1-frame blink on open right eye (scarred eye untouched) as exhale starts"
+        },
+        {
+          "index": 4,
+          "file": "frames/idle_05.png",
+          "durationMs": 175,
+          "description": "Exhale settle: eyes open, katanas dip slightly with weight, coat hem settles"
+        },
+        {
+          "index": 5,
+          "file": "frames/idle_06.png",
+          "durationMs": 150,
+          "description": "Calm recovery easing smoothly back into idle_01"
+        }
+      ]
+    },
+    "climb": {
+      "row": 1,
+      "frameCount": 8,
+      "fps": 12,
+      "durationMs": 545,
+      "loop": false,
+      "footLiftNativePx": [
+        0,
+        2,
+        7,
+        11,
+        17,
+        10,
+        4,
+        0
+      ],
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/climb_01.png",
+          "durationMs": 70,
+          "description": "Coiled anticipation crouch: deep knee bend, katanas solid at hip, maxY=90"
+        },
+        {
+          "index": 1,
+          "file": "frames/climb_02.png",
+          "durationMs": 55,
+          "description": "Explosive launch: high left knee drive, solid katanas, crisp wind streaks behind"
+        },
+        {
+          "index": 2,
+          "file": "frames/climb_03.png",
+          "durationMs": 55,
+          "description": "Fast ascent impulse 1: strong right knee tuck, left leg trailing, crisp wind streaks"
+        },
+        {
+          "index": 3,
+          "file": "frames/climb_04.png",
+          "durationMs": 60,
+          "description": "High ascent impulse 2: alternating high left knee tuck, solid katanas, crisp wind arc"
+        },
+        {
+          "index": 4,
+          "file": "frames/climb_05.png",
+          "durationMs": 75,
+          "description": "Apex martial poise: both knees tucked cleanly high, subtle trailing wind wisps"
+        },
+        {
+          "index": 5,
+          "file": "frames/climb_06.png",
+          "durationMs": 75,
+          "description": "Controlled descent start: legs extend downward smoothly toward landing"
+        },
+        {
+          "index": 6,
+          "file": "frames/climb_07.png",
+          "durationMs": 65,
+          "description": "Landing approach: feet squarely aligned beneath center of mass"
+        },
+        {
+          "index": 7,
+          "file": "frames/climb_08.png",
+          "durationMs": 90,
+          "description": "Touchdown follow-through: boots planted firmly at y=90 with subtle knee absorb"
+        }
+      ]
+    },
+    "land": {
+      "row": 2,
+      "frameCount": 4,
+      "fps": 12,
+      "durationMs": 385,
+      "loop": false,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/land_01.png",
+          "durationMs": 60,
+          "description": "Controlled airborne fall: stretched descent, staggered ready boots, solid katanas"
+        },
+        {
+          "index": 1,
+          "file": "frames/land_02.png",
+          "durationMs": 115,
+          "description": "Firm stable landing: reinforced knee flexion, volume-preserving squash, discreet dust"
+        },
+        {
+          "index": 2,
+          "file": "frames/land_03.png",
+          "durationMs": 80,
+          "description": "Clean recovery rebound: knees straighten, torso lifts 1px into poised stance"
+        },
+        {
+          "index": 3,
+          "file": "frames/land_04.png",
+          "durationMs": 130,
+          "description": "Firm grounded swordsman stance at y=90"
+        }
+      ]
+    },
+    "victory": {
+      "row": 3,
+      "frameCount": 6,
+      "fps": 8,
+      "durationMs": 880,
+      "loop": true,
+      "frames": [
+        {
+          "index": 0,
+          "file": "frames/victory_01.png",
+          "durationMs": 140,
+          "description": "Proud stance start: chest lifted, right hand moving smoothly toward katana hilts"
+        },
+        {
+          "index": 1,
+          "file": "frames/victory_02.png",
+          "durationMs": 120,
+          "description": "Right hand rests firmly on katana hilt; metallic guard glint begins"
+        },
+        {
+          "index": 2,
+          "file": "frames/victory_03.png",
+          "durationMs": 210,
+          "description": "Heroic hold: chin raised proudly, bright gold-white glint on tsuba, coat billowing"
+        },
+        {
+          "index": 3,
+          "file": "frames/victory_04.png",
+          "durationMs": 150,
+          "description": "Glint softens to secondary sparkle while proud grip and coat breeze continue"
+        },
+        {
+          "index": 4,
+          "file": "frames/victory_05.png",
+          "durationMs": 130,
+          "description": "Hand eases slightly from full guard grip; coat and sash sway gently back"
+        },
+        {
+          "index": 5,
+          "file": "frames/victory_06.png",
+          "durationMs": 130,
+          "description": "Smooth loop bridge returning cleanly to victory_01 without snap"
+        }
+      ]
+    }
+  }
+}

@@ -2,14 +2,15 @@
   "avatarId": "luffy_strawhat",
   "displayName": "Monkey D. Luffy",
   "franchise": "One Piece",
-  "artDirection": "Chibi JRPG detallado + Pixel Art retro 16-bit",
+  "artDirection": "Chibi JRPG V3.1 + Pixel Art retro 16-bit",
   "licenseStatus": "internal_prototype_requires_license",
   "licenseNotice": "Prototipo interno no comercial generado desde cero. Requiere licencia oficial de los titulares de derechos antes de cualquier lanzamiento público.",
+  "version": "3.1-pilot-2H-pass2",
   "frameWidth": 64,
   "frameHeight": 96,
-  "sheetWidth": 384,
+  "sheetWidth": 512,
   "sheetHeight": 384,
-  "columns": 6,
+  "columns": 8,
   "rows": 4,
   "anchor": {
     "x": 32,
@@ -23,34 +24,76 @@
     "idle": {
       "row": 0,
       "startCol": 0,
-      "frameCount": 4,
-      "fps": 4,
+      "frameCount": 6,
+      "fps": 6,
       "loop": true,
-      "durationMs": 1000
+      "durationMs": 1000,
+      "frameDurationsMs": [
+        220,
+        160,
+        220,
+        85,
+        155,
+        160
+      ]
     },
     "climb": {
       "row": 1,
       "startCol": 0,
-      "frameCount": 6,
+      "frameCount": 8,
       "fps": 12,
       "loop": false,
-      "durationMs": 520
+      "durationMs": 667,
+      "frameDurationsMs": [
+        100,
+        70,
+        75,
+        70,
+        90,
+        72,
+        105,
+        85
+      ],
+      "footLiftNativePx": [
+        0,
+        0,
+        4,
+        9,
+        13,
+        5,
+        0,
+        0
+      ]
     },
     "land": {
       "row": 2,
       "startCol": 0,
-      "frameCount": 3,
-      "fps": 10,
+      "frameCount": 4,
+      "fps": 12,
       "loop": false,
-      "durationMs": 240
+      "durationMs": 333,
+      "frameDurationsMs": [
+        70,
+        115,
+        75,
+        73
+      ]
     },
     "victory": {
       "row": 3,
       "startCol": 0,
-      "frameCount": 4,
-      "fps": 6,
+      "frameCount": 6,
+      "fps": 8,
       "loop": true,
-      "durationMs": 667
+      "durationMs": 750,
+      "frameDurationsMs": [
+        110,
+        95,
+        160,
+        100,
+        175,
+        110
+      ]
     }
   },
   "ascentProfile": {
