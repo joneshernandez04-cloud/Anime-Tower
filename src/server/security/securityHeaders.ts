@@ -7,7 +7,10 @@ export interface SecurityHeadersOptions {
 function buildContentSecurityPolicy(isProduction: boolean): string {
   // Production uses strict 'self' for scripts; dev allows 'unsafe-inline' so
   // Vite's development module preamble continues working without console errors.
-  const scriptSrc = isProduction ? "script-src 'self'" : "script-src 'self' 'unsafe-inline'";
+  // Google Identity Services requires https://accounts.google.com in script-src, frame-src, and connect-src.
+  const scriptSrc = isProduction
+    ? "script-src 'self' https://accounts.google.com/gsi/client"
+    : "script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client";
 
   return [
     "default-src 'self'",
@@ -15,12 +18,13 @@ function buildContentSecurityPolicy(isProduction: boolean): string {
     "object-src 'none'",
     "form-action 'self'",
     scriptSrc,
-    // Google Fonts CSS + Tailwind/Motion inline animation styles
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    // Google Fonts CSS + Google Identity Services styles + Tailwind/Motion inline animation styles
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob:",
-    "connect-src 'self' ws: wss:",
+    "frame-src 'self' https://accounts.google.com",
+    "connect-src 'self' https://accounts.google.com ws: wss:",
   ].join('; ');
 }
 

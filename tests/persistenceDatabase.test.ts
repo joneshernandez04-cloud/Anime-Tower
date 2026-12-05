@@ -115,6 +115,7 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
       '001_initial_schema.sql',
       '002_economy_and_avatars.sql',
       '003_missions_and_achievements.sql',
+      '004_google_identity_auth.sql',
     ]);
     expect(first.skipped).toEqual([]);
 
@@ -125,6 +126,7 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
       '001_initial_schema.sql',
       '002_economy_and_avatars.sql',
       '003_missions_and_achievements.sql',
+      '004_google_identity_auth.sql',
     ]);
 
     // Verify all expected relational tables exist
@@ -140,6 +142,7 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
         'matches',
         'player_achievements',
         'player_avatars',
+        'player_identities',
         'player_missions',
         'player_sessions',
         'player_stats',

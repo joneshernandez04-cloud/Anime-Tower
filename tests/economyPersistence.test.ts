@@ -149,6 +149,7 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
     expect(upgradePass.applied).toEqual([
       '002_economy_and_avatars.sql',
       '003_missions_and_achievements.sql',
+      '004_google_identity_auth.sql',
     ]);
 
     // Re-running migrations must be 100% idempotent
@@ -158,6 +159,7 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
       '001_initial_schema.sql',
       '002_economy_and_avatars.sql',
       '003_missions_and_achievements.sql',
+      '004_google_identity_auth.sql',
     ]);
 
     // Verify legacy account received wallet (balance 0, classic_climber) and default avatar automatically

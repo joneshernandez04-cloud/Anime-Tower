@@ -70,6 +70,9 @@ export interface PlayerPublicProfile {
   id: string;
   username: string;
   displayName: string;
+  email?: string | null;
+  hasPassword?: boolean;
+  hasGoogleLinked?: boolean;
   role: 'player' | 'admin';
   createdAt: string;
   lastLoginAt: string | null;

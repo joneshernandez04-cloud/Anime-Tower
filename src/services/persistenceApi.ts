@@ -21,6 +21,9 @@ export interface AccountProfile {
   id: string;
   username: string;
   displayName: string;
+  email?: string | null;
+  hasPassword?: boolean;
+  hasGoogleLinked?: boolean;
   role: 'player' | 'admin';
   createdAt: string;
   lastLoginAt: string | null;
@@ -30,6 +33,8 @@ export interface AuthSessionState {
   authenticated: boolean;
   mode: 'guest' | 'account';
   persistenceEnabled: boolean;
+  googleAuthEnabled?: boolean;
+  googleClientId?: string | null;
   player: AccountProfile | null;
   error?: string;
 }
@@ -255,6 +260,7 @@ export async function fetchAuthSession(): Promise<AuthSessionState> {
 export async function registerAccount(params: {
   username: string;
   displayName?: string;
+  email?: string;
   password: string;
 }): Promise<ApiResult<{ authenticated: boolean; player: AccountProfile }>> {
   return requestJson('/api/auth/register', {
@@ -268,6 +274,37 @@ export async function loginAccount(params: {
   password: string;
 }): Promise<ApiResult<{ authenticated: boolean; player: AccountProfile }>> {
   return requestJson('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function authenticateWithGoogle(
+  credential: string
+): Promise<
+  ApiResult<{
+    authenticated: boolean;
+    isNewAccount?: boolean;
+    player: AccountProfile;
+  }>
+> {
+  return requestJson('/api/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ credential }),
+  });
+}
+
+export async function linkGoogleAccount(params: {
+  credential: string;
+  currentPassword?: string;
+}): Promise<
+  ApiResult<{
+    ok: true;
+    alreadyLinked: boolean;
+    player: AccountProfile;
+  }>
+> {
+  return requestJson('/api/auth/google/link', {
     method: 'POST',
     body: JSON.stringify(params),
   });

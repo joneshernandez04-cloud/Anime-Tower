@@ -6,9 +6,11 @@ import { useMobileKeyboardViewport } from '../hooks/useMobileKeyboardViewport';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import {
+  authenticateWithGoogle,
   fetchCloudMatchHistory,
   fetchCloudProfileStats,
   fetchCompetitiveRankings,
+  linkGoogleAccount,
   loginAccount,
   logoutAccount,
   migrateLocalStatsToAccount,
@@ -18,6 +20,7 @@ import {
   type CloudPlayerStats,
   type CompetitiveRankingRow,
 } from '../services/persistenceApi';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface ModalShellProps {
   title: string;
@@ -118,7 +121,10 @@ export const StatsModal: React.FC<StatsModalProps> = ({
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [linkPassword, setLinkPassword] = useState('');
+  const [showLinkPanel, setShowLinkPanel] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -138,6 +144,10 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 
   const isAuthenticated = Boolean(authSession?.authenticated && authSession.player);
   const persistenceEnabled = authSession?.persistenceEnabled ?? false;
+  const googleAuthEnabled = Boolean(
+    authSession?.googleAuthEnabled && authSession?.googleClientId
+  );
+  const googleClientId = authSession?.googleClientId ?? null;
 
   const refreshCloudProfile = async () => {
     const [statsRes, historyRes] = await Promise.all([
@@ -201,6 +211,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({
         ? await registerAccount({
             username: username.trim(),
             displayName: displayName.trim() || undefined,
+            email: email.trim() || undefined,
             password,
           })
         : await loginAccount({
@@ -224,9 +235,77 @@ export const StatsModal: React.FC<StatsModalProps> = ({
       authenticated: true,
       mode: 'account',
       persistenceEnabled: true,
+      googleAuthEnabled,
+      googleClientId,
       player: res.data.player,
     });
     await refreshCloudProfile();
+  };
+
+  const handleGoogleCredential = async (credential: string) => {
+    if (!persistenceEnabled || !googleAuthEnabled) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthMessage(null);
+    const res = await authenticateWithGoogle(credential);
+    setAuthBusy(false);
+
+    if (!res.ok || !res.data?.player) {
+      setAuthError(
+        res.error ?? 'No se pudo completar el acceso con Google.'
+      );
+      return;
+    }
+
+    setAuthMessage(
+      res.data.isNewAccount
+        ? `Cuenta @${res.data.player.username} creada con Google.`
+        : `Sesión iniciada con Google como ${res.data.player.displayName}.`
+    );
+    onAuthSessionChange?.({
+      authenticated: true,
+      mode: 'account',
+      persistenceEnabled: true,
+      googleAuthEnabled,
+      googleClientId,
+      player: res.data.player,
+    });
+    await refreshCloudProfile();
+  };
+
+  const handleLinkGoogleCredential = async (credential: string) => {
+    if (!persistenceEnabled || !googleAuthEnabled || !authSession?.player) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthMessage(null);
+    const res = await linkGoogleAccount({
+      credential,
+      currentPassword: authSession.player.hasPassword ? linkPassword : undefined,
+    });
+    setAuthBusy(false);
+
+    if (!res.ok || !res.data?.player) {
+      setAuthError(
+        res.error ?? 'No se pudo vincular tu cuenta de Google.'
+      );
+      return;
+    }
+
+    setLinkPassword('');
+    setShowLinkPanel(false);
+    setAuthMessage(
+      res.data.alreadyLinked
+        ? 'Tu cuenta de Google ya estaba vinculada.'
+        : 'Cuenta de Google vinculada correctamente.'
+    );
+    onAuthSessionChange?.({
+      authenticated: true,
+      mode: 'account',
+      persistenceEnabled: true,
+      googleAuthEnabled,
+      googleClientId,
+      player: res.data.player,
+    });
   };
 
   const handleLogout = async () => {
@@ -237,11 +316,15 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     setAuthBusy(false);
     setCloudStats(null);
     setCloudHistory([]);
+    setShowLinkPanel(false);
+    setLinkPassword('');
     setAuthMessage('Sesión cerrada. Sigues jugando en modo invitado.');
     onAuthSessionChange?.({
       authenticated: false,
       mode: 'guest',
       persistenceEnabled,
+      googleAuthEnabled,
+      googleClientId,
       player: null,
     });
   };
@@ -512,96 +595,169 @@ export const StatsModal: React.FC<StatsModalProps> = ({
           )}
 
           {!isAuthenticated ? (
-            <form onSubmit={handleAuthSubmit} className="rpg-inset p-4">
-              <fieldset
-                disabled={authBusy || !persistenceEnabled}
-                className="space-y-3 border-0 p-0 m-0 disabled:opacity-65"
-              >
-                <div className="flex flex-wrap gap-2">
+            <div className="space-y-4">
+              {/* Method 1: Google Identity Services */}
+              <div className="rpg-inset space-y-2.5 p-4">
+                <p className="font-pixel-title text-xs text-[#77D8D5]">
+                  ACCESO RÁPIDO CON GOOGLE
+                </p>
+                {persistenceEnabled && googleAuthEnabled ? (
+                  <GoogleSignInButton
+                    clientId={googleClientId}
+                    disabled={authBusy}
+                    onCredential={(cred) => void handleGoogleCredential(cred)}
+                    onUnavailable={(msg) => setAuthError(msg)}
+                  />
+                ) : (
                   <button
                     type="button"
-                    aria-pressed={authMode === 'login'}
-                    onClick={() => setAuthMode('login')}
-                    className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
-                      authMode === 'login' ? 'rpg-btn-gold' : 'rpg-btn-slate'
-                    }`}
+                    disabled
+                    data-testid="google-signin-button"
+                    className="rpg-btn rpg-btn-slate min-h-[44px] w-full justify-center px-4 py-2 text-xs opacity-65 cursor-not-allowed"
                   >
-                    INICIAR SESIÓN
+                    CONTINUAR CON GOOGLE
                   </button>
-                  <button
-                    type="button"
-                    aria-pressed={authMode === 'register'}
-                    onClick={() => setAuthMode('register')}
-                    className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
-                      authMode === 'register' ? 'rpg-btn-gold' : 'rpg-btn-slate'
-                    }`}
-                  >
-                    CREAR CUENTA
-                  </button>
-                </div>
+                )}
+                {!googleAuthEnabled && (
+                  <p className="font-pixel-body text-xs text-[#9BB0D4]">
+                    Acceso con Google no disponible por ahora; puedes usar tu contraseña o jugar como invitado.
+                  </p>
+                )}
+              </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                      Usuario (3-24 caracteres)
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      minLength={3}
-                      maxLength={24}
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="ej. shinobi_99"
-                      className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
-                    />
-                  </label>
+              {/* Method 2: Traditional Username/Email + Password */}
+              <form onSubmit={handleAuthSubmit} className="rpg-inset p-4">
+                <fieldset
+                  disabled={authBusy || !persistenceEnabled}
+                  className="space-y-3 border-0 p-0 m-0 disabled:opacity-65"
+                >
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={authMode === 'login'}
+                      onClick={() => setAuthMode('login')}
+                      className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+                        authMode === 'login' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+                      }`}
+                    >
+                      INICIAR SESIÓN
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={authMode === 'register'}
+                      onClick={() => setAuthMode('register')}
+                      className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
+                        authMode === 'register' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+                      }`}
+                    >
+                      CREAR CUENTA
+                    </button>
+                  </div>
+
+                  <div
+                    className={`grid grid-cols-1 gap-3 ${
+                      authMode === 'register' ? 'sm:grid-cols-2' : ''
+                    }`}
+                  >
+                    <label className="block">
+                      <span className="block font-pixel-body text-xs text-[#C4D0E5]">
+                        {authMode === 'login'
+                          ? 'Usuario o correo'
+                          : 'Usuario (3-24 caracteres)'}
+                      </span>
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={authMode === 'login' ? 120 : 24}
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder={
+                          authMode === 'login'
+                            ? 'ej. shinobi_99 o correo@ejemplo.com'
+                            : 'ej. shinobi_99'
+                        }
+                        className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
+                      />
+                    </label>
+
+                    {authMode === 'register' && (
+                      <label className="block">
+                        <span className="block font-pixel-body text-xs text-[#C4D0E5]">
+                          Nombre visible (opcional)
+                        </span>
+                        <input
+                          type="text"
+                          maxLength={24}
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          placeholder="ej. Itachi"
+                          className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                      </label>
+                    )}
+                  </div>
 
                   {authMode === 'register' && (
                     <label className="block">
                       <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                        Nombre visible (opcional)
+                        Correo electrónico (opcional)
                       </span>
                       <input
-                        type="text"
-                        maxLength={24}
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder="ej. Itachi"
+                        type="email"
+                        maxLength={120}
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="ej. jugador@ejemplo.com"
                         className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
                       />
                     </label>
                   )}
-                </div>
 
-                <label className="block">
-                  <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                    Contraseña (mín. 8 caracteres)
-                  </span>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    maxLength={128}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
-                  />
-                </label>
+                  <label className="block">
+                    <span className="block font-pixel-body text-xs text-[#C4D0E5]">
+                      Contraseña (mín. 8 caracteres)
+                    </span>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
+                    />
+                  </label>
 
+                  <button
+                    type="submit"
+                    disabled={authBusy || !persistenceEnabled}
+                    className="rpg-btn rpg-btn-gold min-h-[44px] px-4 py-2 text-xs disabled:opacity-50"
+                  >
+                    {authBusy
+                      ? 'PROCESANDO...'
+                      : authMode === 'register'
+                        ? 'CREAR CUENTA'
+                        : 'ENTRAR'}
+                  </button>
+                </fieldset>
+              </form>
+
+              {/* Method 3: Continue as Guest */}
+              <div className="rpg-inset flex flex-wrap items-center justify-between gap-3 p-4">
+                <p className="font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
+                  ¿Prefieres jugar sin cuenta? Tu progreso local sigue disponible en este navegador.
+                </p>
                 <button
-                  type="submit"
-                  disabled={authBusy || !persistenceEnabled}
-                  className="rpg-btn rpg-btn-gold min-h-[44px] px-4 py-2 text-xs disabled:opacity-50"
+                  type="button"
+                  data-testid="continue-as-guest-btn"
+                  onClick={onClose}
+                  className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 text-xs shrink-0"
                 >
-                  {authBusy
-                    ? 'PROCESANDO...'
-                    : authMode === 'register'
-                      ? 'CREAR CUENTA'
-                      : 'ENTRAR'}
+                  CONTINUAR COMO INVITADO
                 </button>
-              </fieldset>
-            </form>
+              </div>
+            </div>
           ) : (
             <div className="space-y-4">
               <div className="rpg-inset flex flex-wrap items-center justify-between gap-3 p-4">
@@ -615,16 +771,83 @@ export const StatsModal: React.FC<StatsModalProps> = ({
                   <p className="font-pixel-body text-xs text-[#C4D0E5]">
                     Sesión segura activa · Tus partidas online cuentan para el ranking verificado.
                   </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    {authSession?.player?.email && (
+                      <span className="font-pixel-body text-xs text-[#9BB0D4]">
+                        {authSession.player.email}
+                      </span>
+                    )}
+                    {authSession?.player?.hasGoogleLinked && (
+                      <span
+                        data-testid="google-linked-badge"
+                        className="border border-[#3E8E7E] bg-[#102624] px-2 py-0.5 font-pixel-body text-[11px] font-bold text-[#9EF0D8]"
+                      >
+                        GOOGLE VINCULADO
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  disabled={authBusy}
-                  className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 text-xs"
-                >
-                  CERRAR SESIÓN
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!authSession?.player?.hasGoogleLinked && googleAuthEnabled && (
+                    <button
+                      type="button"
+                      data-testid="open-link-google-btn"
+                      onClick={() => setShowLinkPanel((v) => !v)}
+                      className="rpg-btn rpg-btn-cyan min-h-[44px] px-3.5 py-2 text-xs"
+                    >
+                      VINCULAR GOOGLE
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    disabled={authBusy}
+                    className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 text-xs"
+                  >
+                    CERRAR SESIÓN
+                  </button>
+                </div>
               </div>
+
+              {showLinkPanel && !authSession?.player?.hasGoogleLinked && googleAuthEnabled && (
+                <div
+                  data-testid="link-google-panel"
+                  className="rpg-inset space-y-3 border border-[#4A80C4] p-4"
+                >
+                  <p className="font-pixel-title text-xs text-[#77D8D5]">
+                    VINCULAR CUENTA DE GOOGLE
+                  </p>
+                  <p className="font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
+                    Confirma tu contraseña actual y selecciona tu cuenta de Google para vincular ambos accesos de forma segura.
+                  </p>
+                  {authSession?.player?.hasPassword && (
+                    <label className="block">
+                      <span className="block font-pixel-body text-xs text-[#C4D0E5]">
+                        Contraseña actual
+                      </span>
+                      <input
+                        type="password"
+                        maxLength={128}
+                        value={linkPassword}
+                        onChange={(e) => setLinkPassword(e.target.value)}
+                        placeholder="Introduce tu contraseña actual"
+                        className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base"
+                      />
+                    </label>
+                  )}
+                  <GoogleSignInButton
+                    clientId={googleClientId}
+                    disabled={
+                      authBusy ||
+                      (Boolean(authSession?.player?.hasPassword) &&
+                        linkPassword.length < 1)
+                    }
+                    onCredential={(cred) => void handleLinkGoogleCredential(cred)}
+                    onUnavailable={(msg) => setAuthError(msg)}
+                    testId="google-link-signin-button"
+                  />
+                </div>
+              )}
 
               {localInspection && localInspection.hasMigratableData && (
                 <div className="rpg-panel-gold flex flex-wrap items-center justify-between gap-3 p-3.5">

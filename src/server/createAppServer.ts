@@ -23,6 +23,10 @@ import {
   type PersistenceRateLimitOverrides,
 } from './persistenceRoutes.ts';
 import {
+  createGoogleIdTokenVerifier,
+  type GoogleIdTokenVerifier,
+} from './security/googleAuth.ts';
+import {
   isValidRoomCode,
   normalizeRoomCode,
   RoomManager,
@@ -94,6 +98,8 @@ export interface CreateAppServerOptions {
   database?: DbQueryExecutor;
   closeDatabaseOnShutdown?: boolean;
   reconcileOrphanedRooms?: boolean;
+  googleClientId?: string | null;
+  verifyGoogleIdToken?: GoogleIdTokenVerifier;
 }
 
 export interface AnimeTowerServerInstance {
@@ -530,6 +536,15 @@ export function createAnimeTowerServer(
     }
   );
 
+  const googleClientId =
+    options.googleClientId !== undefined
+      ? (options.googleClientId?.trim() || null)
+      : (process.env.GOOGLE_CLIENT_ID?.trim() || null);
+  const verifyGoogleIdToken =
+    options.verifyGoogleIdToken ??
+    createGoogleIdTokenVerifier({ clientId: googleClientId }) ??
+    undefined;
+
   // Persistence, accounts, match history, localStorage migration & verified rankings routes
   const persistenceHandles = mountPersistenceRoutes({
     app,
@@ -542,6 +557,8 @@ export function createAnimeTowerServer(
     allowedOrigins,
     isProduction,
     rateLimits: rl,
+    googleClientId,
+    verifyGoogleIdToken,
   });
   allSharedLimiters.push(...persistenceHandles.limiters);
 

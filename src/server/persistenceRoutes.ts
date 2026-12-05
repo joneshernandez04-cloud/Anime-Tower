@@ -22,10 +22,17 @@ import {
   validateClientMatchPayload,
   validateEconomyStateQuery,
   validateEconomyTransactionsQuery,
+  validateGoogleAuthPayload,
+  validateGoogleLinkPayload,
   validateLocalMigrationPayload,
   validateLoginPayload,
   validateRegisterPayload,
 } from './security/authSecurity.ts';
+import {
+  createGoogleIdTokenVerifier,
+  GoogleTokenVerificationError,
+  type GoogleIdTokenVerifier,
+} from './security/googleAuth.ts';
 import {
   createRateLimitMiddleware,
   MemoryRateLimiter,
@@ -59,6 +66,8 @@ export interface MountPersistenceRoutesOptions {
   allowedOrigins: Set<string>;
   isProduction: boolean;
   rateLimits?: PersistenceRateLimitOverrides;
+  googleClientId?: string | null;
+  verifyGoogleIdToken?: GoogleIdTokenVerifier;
 }
 
 export interface MountedPersistenceHandles {
@@ -120,7 +129,10 @@ export function mountPersistenceRoutes(
     allowedOrigins,
     isProduction,
     rateLimits = {},
+    googleClientId = process.env.GOOGLE_CLIENT_ID?.trim() || null,
+    verifyGoogleIdToken = createGoogleIdTokenVerifier({ clientId: googleClientId }) ?? undefined,
   } = options;
+  const googleAuthEnabled = Boolean(googleClientId && verifyGoogleIdToken);
 
   const authRegisterLimiter = new MemoryRateLimiter(
     rateLimits.authRegister ?? { windowMs: 15 * 60_000, maxRequests: 8 }
@@ -206,6 +218,8 @@ export function mountPersistenceRoutes(
           authenticated: false,
           mode: 'guest',
           persistenceEnabled: false,
+          googleAuthEnabled: false,
+          googleClientId: null,
           player: null,
         });
         return;
@@ -217,6 +231,8 @@ export function mountPersistenceRoutes(
           authenticated: Boolean(player),
           mode: player ? 'account' : 'guest',
           persistenceEnabled: true,
+          googleAuthEnabled,
+          googleClientId: googleAuthEnabled ? googleClientId : null,
           player,
         });
       } catch (error) {
@@ -226,6 +242,8 @@ export function mountPersistenceRoutes(
             authenticated: false,
             mode: 'guest',
             persistenceEnabled: true,
+            googleAuthEnabled,
+            googleClientId: googleAuthEnabled ? googleClientId : null,
             player: null,
             error: 'La base de datos no está disponible temporalmente. El modo invitado sigue operativo.',
             code: error.code,
@@ -346,6 +364,146 @@ export function mountPersistenceRoutes(
         }
       }
       res.json({ authenticated: false, mode: 'guest' });
+    }
+  );
+
+  app.post(
+    '/api/auth/google',
+    noStoreMiddleware,
+    createRateLimitMiddleware(authLoginLimiter, {
+      errorMessage: 'Demasiados intentos de acceso con Google. Espera unos minutos.',
+    }),
+    csrfGuard,
+    authJsonParser,
+    async (req, res) => {
+      if (!db.isConfigured()) {
+        res.status(503).json({
+          error:
+            'El acceso con Google requiere PostgreSQL configurado. Puedes seguir jugando en modo invitado.',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+      if (!googleAuthEnabled || !verifyGoogleIdToken) {
+        res.status(503).json({
+          error: 'El acceso con Google no está configurado en este entorno.',
+          code: 'GOOGLE_AUTH_NOT_CONFIGURED',
+        });
+        return;
+      }
+
+      const validated = validateGoogleAuthPayload(req.body);
+      if (!validated.ok) {
+        res.status(validated.status).json({
+          error: validated.error,
+          code: validated.code,
+        });
+        return;
+      }
+
+      try {
+        const verified = await verifyGoogleIdToken(validated.value.credential);
+        const session = await authRepo.authenticateWithGoogle(verified);
+        setSessionCookie(
+          req,
+          res,
+          session.sessionToken,
+          session.ttlSeconds,
+          isProduction
+        );
+        res.status(session.isNewAccount ? 201 : 200).json({
+          authenticated: true,
+          mode: 'account',
+          isNewAccount: Boolean(session.isNewAccount),
+          player: session.player,
+          expiresAt: session.expiresAt,
+        });
+      } catch (error) {
+        if (error instanceof GoogleTokenVerificationError) {
+          res.status(error.statusCode).json({
+            error: error.message,
+            code: error.code,
+          });
+          return;
+        }
+        handlePersistenceError('/api/auth/google error', error, res);
+      }
+    }
+  );
+
+  app.post(
+    '/api/auth/google/link',
+    noStoreMiddleware,
+    createRateLimitMiddleware(authLoginLimiter, {
+      errorMessage: 'Demasiados intentos de vinculación con Google. Espera unos minutos.',
+    }),
+    csrfGuard,
+    authJsonParser,
+    async (req, res) => {
+      if (!db.isConfigured()) {
+        res.status(503).json({
+          error: 'La vinculación de cuenta requiere PostgreSQL configurado.',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+      if (!googleAuthEnabled || !verifyGoogleIdToken) {
+        res.status(503).json({
+          error: 'El acceso con Google no está configurado en este entorno.',
+          code: 'GOOGLE_AUTH_NOT_CONFIGURED',
+        });
+        return;
+      }
+
+      try {
+        const player = await resolveAuthenticatedPlayer(req);
+        if (!player) {
+          res.status(401).json({
+            error: 'Inicia sesión en tu cuenta antes de vincular Google.',
+            code: 'UNAUTHENTICATED',
+          });
+          return;
+        }
+
+        const validated = validateGoogleLinkPayload(req.body);
+        if (!validated.ok) {
+          res.status(validated.status).json({
+            error: validated.error,
+            code: validated.code,
+          });
+          return;
+        }
+
+        const verified = await verifyGoogleIdToken(validated.value.credential);
+        const outcome = await authRepo.linkGoogleToPlayer({
+          playerId: player.id,
+          verifiedUser: verified,
+          currentPassword: validated.value.currentPassword,
+        });
+
+        if (!outcome.ok) {
+          res.status(outcome.status).json({
+            error: outcome.error,
+            code: outcome.code,
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          alreadyLinked: outcome.alreadyLinked,
+          player: outcome.player,
+        });
+      } catch (error) {
+        if (error instanceof GoogleTokenVerificationError) {
+          res.status(error.statusCode).json({
+            error: error.message,
+            code: error.code,
+          });
+          return;
+        }
+        handlePersistenceError('/api/auth/google/link error', error, res);
+      }
     }
   );
 

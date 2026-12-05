@@ -255,11 +255,14 @@ function cleanText(raw: string, maxLen: number): string {
 }
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_-]{3,24}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface ValidatedRegisterPayload {
   username: string;
   usernameNormalized: string;
   displayName: string;
+  email: string | null;
+  emailNormalized: string | null;
   password: string;
 }
 
@@ -269,7 +272,7 @@ export function validateRegisterPayload(
   if (!isPlainObject(body)) {
     return { ok: false, status: 400, code: 'INVALID_BODY', error: 'Cuerpo JSON inválido.' };
   }
-  if (hasUnexpectedKey(body, new Set(['username', 'displayName', 'password']))) {
+  if (hasUnexpectedKey(body, new Set(['username', 'displayName', 'email', 'password']))) {
     return {
       ok: false,
       status: 400,
@@ -284,6 +287,29 @@ export function validateRegisterPayload(
       code: 'INVALID_USERNAME',
       error: 'El usuario debe tener entre 3 y 24 caracteres (letras, números, _ o -).',
     };
+  }
+  let email: string | null = null;
+  let emailNormalized: string | null = null;
+  if (body.email !== undefined && body.email !== null && String(body.email).trim() !== '') {
+    if (typeof body.email !== 'string') {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_EMAIL',
+        error: 'El correo electrónico no tiene un formato válido.',
+      };
+    }
+    const trimmedEmail = body.email.trim();
+    if (trimmedEmail.length > 120 || !EMAIL_REGEX.test(trimmedEmail)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_EMAIL',
+        error: 'El correo electrónico no tiene un formato válido.',
+      };
+    }
+    email = trimmedEmail;
+    emailNormalized = trimmedEmail.toLowerCase();
   }
   if (
     typeof body.password !== 'string' ||
@@ -326,6 +352,8 @@ export function validateRegisterPayload(
       username,
       usernameNormalized: username.toLowerCase(),
       displayName,
+      email,
+      emailNormalized,
       password: body.password,
     },
   };
@@ -350,11 +378,10 @@ export function validateLoginPayload(
       error: 'La solicitud contiene campos no permitidos.',
     };
   }
-  if (
-    typeof body.username !== 'string' ||
-    body.username.trim().length < 3 ||
-    body.username.trim().length > 24
-  ) {
+  const identifier = typeof body.username === 'string' ? body.username.trim() : '';
+  const isEmailIdentifier = identifier.includes('@') && EMAIL_REGEX.test(identifier) && identifier.length <= 120;
+  const isUsernameIdentifier = identifier.length >= 3 && identifier.length <= 24;
+  if (!isUsernameIdentifier && !isEmailIdentifier) {
     return {
       ok: false,
       status: 400,
@@ -378,8 +405,93 @@ export function validateLoginPayload(
   return {
     ok: true,
     value: {
-      usernameNormalized: body.username.trim().toLowerCase(),
+      usernameNormalized: identifier.toLowerCase(),
       password: body.password,
+    },
+  };
+}
+
+export interface ValidatedGoogleAuthPayload {
+  credential: string;
+}
+
+export function validateGoogleAuthPayload(
+  body: unknown
+): ValidationOutcome<ValidatedGoogleAuthPayload> {
+  if (!isPlainObject(body)) {
+    return { ok: false, status: 400, code: 'INVALID_BODY', error: 'Cuerpo JSON inválido.' };
+  }
+  if (hasUnexpectedKey(body, new Set(['credential']))) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'UNKNOWN_FIELD',
+      error: 'La solicitud contiene campos no permitidos.',
+    };
+  }
+  const credential = typeof body.credential === 'string' ? body.credential.trim() : '';
+  if (!credential || credential.length > 4096 || credential.split('.').length !== 3) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_GOOGLE_TOKEN',
+      error: 'La credencial de Google no es válida.',
+    };
+  }
+  return {
+    ok: true,
+    value: { credential },
+  };
+}
+
+export interface ValidatedGoogleLinkPayload {
+  credential: string;
+  currentPassword?: string;
+}
+
+export function validateGoogleLinkPayload(
+  body: unknown
+): ValidationOutcome<ValidatedGoogleLinkPayload> {
+  if (!isPlainObject(body)) {
+    return { ok: false, status: 400, code: 'INVALID_BODY', error: 'Cuerpo JSON inválido.' };
+  }
+  if (hasUnexpectedKey(body, new Set(['credential', 'currentPassword']))) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'UNKNOWN_FIELD',
+      error: 'La solicitud contiene campos no permitidos.',
+    };
+  }
+  const credential = typeof body.credential === 'string' ? body.credential.trim() : '';
+  if (!credential || credential.length > 4096 || credential.split('.').length !== 3) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_GOOGLE_TOKEN',
+      error: 'La credencial de Google no es válida.',
+    };
+  }
+  let currentPassword: string | undefined;
+  if (body.currentPassword !== undefined) {
+    if (
+      typeof body.currentPassword !== 'string' ||
+      body.currentPassword.length > 128
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_PASSWORD',
+        error: 'Contraseña actual inválida.',
+      };
+    }
+    currentPassword = body.currentPassword;
+  }
+  return {
+    ok: true,
+    value: {
+      credential,
+      ...(currentPassword !== undefined ? { currentPassword } : {}),
     },
   };
 }

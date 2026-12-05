@@ -47,7 +47,7 @@ describe('Seguridad HTTP — Cabeceras, Rate Limiting, Validación Estricta y Pr
     expect(devCsp).toContain("default-src 'self'");
     expect(devCsp).toContain('https://fonts.googleapis.com');
     expect(devCsp).toContain('https://fonts.gstatic.com');
-    expect(devCsp).toContain("connect-src 'self' ws: wss:");
+    expect(devCsp).toContain("connect-src 'self' https://accounts.google.com ws: wss:");
     expect(devCsp).not.toContain("frame-ancestors 'none'");
 
     // Entorno producción con HTTPS (via proxy Render x-forwarded-proto)
@@ -60,7 +60,7 @@ describe('Seguridad HTTP — Cabeceras, Rate Limiting, Validación Estricta y Pr
     });
     expect(prodHttpsRes.headers.get('strict-transport-security')).toContain('max-age=15552000');
     const prodCsp = prodHttpsRes.headers.get('content-security-policy') ?? '';
-    expect(prodCsp).toContain("script-src 'self';");
+    expect(prodCsp).toContain("script-src 'self' https://accounts.google.com/gsi/client;");
     expect(prodCsp).not.toContain("script-src 'self' 'unsafe-inline'");
   });
 
