@@ -131,6 +131,27 @@ describe('Lote 3C · P1 Focus visible, TopicIntroCover, ARIA states, reduced mot
         `${rouletteFile} must check prefers-reduced-motion: reduce`
       ).toContain('(prefers-reduced-motion: reduce)');
     }
+
+    for (const wheelFile of [
+      'src/components/TopicRouletteScreen.tsx',
+      'src/components/SurvivalRouletteStage.tsx',
+    ]) {
+      const src = readProjectFile(wheelFile);
+      expect(
+        src,
+        `${wheelFile} must not instant-snap on reduced motion`
+      ).not.toContain('if (reducedMotion)');
+      expect(
+        src,
+        `${wheelFile} must run a calmer reduced-motion spin`
+      ).toContain('reducedMotion ? 1 : 5');
+    }
+
+    const onlineSrc = readProjectFile('src/components/OnlineRoomScreen.tsx');
+    expect(
+      onlineSrc,
+      'src/components/OnlineRoomScreen.tsx must not instant-snap on reduced motion'
+    ).not.toContain('if (prefersReducedMotion)');
   });
 
   it('wires aria-invalid and aria-describedby on all 4 answer inputs and keeps timer aria-live="off"', () => {

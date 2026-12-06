@@ -301,11 +301,6 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReducedMotion) {
-      setRouletteDisplayIdx(candidates.length - 1);
-      soundEngine.play('rouletteWin');
-      return;
-    }
 
     let step = 0;
     let timerId: number | null = null;
@@ -327,12 +322,14 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       setRouletteDisplayIdx(step % Math.max(1, candidates.length - 1));
       soundEngine.play('rouletteTick');
       const progress = Math.min(1, elapsed / totalMs);
-      const nextDelay = Math.round(75 + Math.pow(progress, 2.2) * 290);
+      const nextDelay = prefersReducedMotion
+        ? Math.round(280 + progress * 220)
+        : Math.round(75 + Math.pow(progress, 2.2) * 290);
       timerId = window.setTimeout(tick, nextDelay);
     };
 
     setRouletteDisplayIdx(0);
-    timerId = window.setTimeout(tick, 90);
+    timerId = window.setTimeout(tick, prefersReducedMotion ? 260 : 90);
     return () => {
       if (timerId !== null) window.clearTimeout(timerId);
     };

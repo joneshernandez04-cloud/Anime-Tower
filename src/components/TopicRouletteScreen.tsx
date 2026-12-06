@@ -369,49 +369,26 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
 
     const reducedMotion =
       typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
-    if (reducedMotion) {
-      const finalRot = startRotation + deltaToTarget;
-      rotationRef.current = finalRot;
-      const canvas = canvasRef.current;
-      if (canvas) {
-        drawWheelCanvas(
-          canvas,
-          spinWedges,
-          finalRot,
-          winSlot,
-          false,
-          centerBadge
-        );
-      }
-      setPointerTopic(winner);
-      setInTensionPhase(false);
-      setSelectedTopic(winner);
-      setIsSpinning(false);
-      soundEngine.play('rouletteWin');
-      return;
-    }
-
-    // Exact 4.0-second visible spin with 5+ rotations and a smooth 2.15-power
-    // deceleration curve so the wheel keeps visibly crossing wedges all the way
-    // through the final 1.2s tension crawl (~4-5 wedges left at 2.8s).
-    const extraTurns = 5;
+    // Exact 4.0-second visible spin (or calm 1.8s spin under prefers-reduced-motion,
+    // never a 0ms instant snap) with smooth deceleration through the tension crawl.
+    const extraTurns = reducedMotion ? 1 : 5;
     const totalDelta = extraTurns * Math.PI * 2 + deltaToTarget;
-    const durationMs = 4000;
+    const durationMs = reducedMotion ? 1800 : 4000;
     const startTime = performance.now();
 
     let lastTickWedge = getWedgeIndexUnderPointer(startRotation);
     let tensionEntered = false;
 
     const step = (now: number) => {
-      const elapsed = now - startTime;
+      const elapsed = Math.max(0, now - startTime);
       const t = Math.min(1, elapsed / durationMs);
       const eased = 1 - Math.pow(1 - t, 2.15);
       const currentRot = startRotation + totalDelta * eased;
       rotationRef.current = currentRot;
 
-      const isNowTension = t >= 0.7;
+      const isNowTension = !reducedMotion && t >= 0.7;
       if (isNowTension && !tensionEntered) {
         tensionEntered = true;
         setInTensionPhase(true);
@@ -421,7 +398,9 @@ export const TopicRouletteScreen: React.FC<TopicRouletteScreenProps> = ({
       if (currentIdx !== lastTickWedge) {
         lastTickWedge = currentIdx;
         soundEngine.playRouletteTick(t);
-        triggerPointerKick(isNowTension);
+        if (!reducedMotion) {
+          triggerPointerKick(isNowTension);
+        }
         setPointerTopic(spinWedges[currentIdx]);
       }
 
