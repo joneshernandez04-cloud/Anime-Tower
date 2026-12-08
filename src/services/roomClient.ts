@@ -6,6 +6,7 @@ import type {
   OnlineTopicSelectionMode,
   ServerRoomMessage,
 } from '../game/roomTypes';
+import type { TowerId } from '../game/towerIds';
 import type { RoulettePoolFilter } from '../game/types';
 
 export interface RoomSessionCredentials {
@@ -25,6 +26,9 @@ export interface RoomClientListeners {
   onJoined: (creds: RoomSessionCredentials, state: OnlineRoomState, clockOffsetMs: number) => void;
   onError: (message: string, code?: string) => void;
   onKicked: (reason: string) => void;
+  onVersusAnswerFeedback?: (
+    feedback: Extract<ServerRoomMessage, { type: 'versus:answer-feedback' }>
+  ) => void;
   onReconnectingChange?: (reconnecting: boolean) => void;
   onWakeupStateChange?: (state: ServerWakeupState) => void;
 }
@@ -168,6 +172,9 @@ export class OnlineRoomClient {
           this.credentials = null;
           this.listeners.onKicked(msg.reason);
           break;
+        case 'versus:answer-feedback':
+          this.listeners.onVersusAnswerFeedback?.(msg);
+          break;
       }
     });
 
@@ -202,8 +209,10 @@ export class OnlineRoomClient {
   public createRoom(params: {
     mode: OnlineRoomMode;
     playerName: string;
+    avatarId?: string;
     topicMode?: OnlineTopicSelectionMode;
     selectedTopicId?: string;
+    selectedTowerId?: TowerId;
     poolFilter?: RoulettePoolFilter;
     initialLives?: number;
   }): void {
@@ -212,10 +221,15 @@ export class OnlineRoomClient {
     this.send({ type: 'room:create', ...params });
   }
 
-  public joinRoom(code: string, playerName: string): void {
+  public joinRoom(code: string, playerName: string, avatarId?: string): void {
     this.credentials = null;
     this.pendingQueue = [];
-    this.send({ type: 'room:join', code, playerName });
+    this.send({ type: 'room:join', code, playerName, ...(avatarId ? { avatarId } : {}) });
+  }
+
+  public selectAvatar(avatarId: string): void {
+    if (!this.credentials) return;
+    this.send({ type: 'room:select-avatar', ...this.credentials, avatarId });
   }
 
   public cancelPendingConnect(): void {
@@ -241,6 +255,7 @@ export class OnlineRoomClient {
     mode?: OnlineRoomMode;
     topicMode?: OnlineTopicSelectionMode;
     selectedTopicId?: string;
+    selectedTowerId?: TowerId;
     poolFilter?: RoulettePoolFilter;
     initialLives?: number;
   }): void {
@@ -279,6 +294,33 @@ export class OnlineRoomClient {
   public rematch(): void {
     if (!this.credentials) return;
     this.send({ type: 'room:rematch', ...this.credentials });
+  }
+
+  public submitVersusAnswer(roundId: number, answer: string): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'versus:submit-answer',
+      ...this.credentials,
+      roundId,
+      answer,
+    });
+  }
+
+  public spectateLeaveVersus(): void {
+    if (!this.credentials) return;
+    this.sendRaw({ type: 'versus:spectate-leave', ...this.credentials });
+    this.credentials = null;
+    this.pendingQueue = [];
+    this.clearWakeupWatch(true);
+  }
+
+  public voteVersusRematch(accept: boolean): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'versus:rematch-vote',
+      ...this.credentials,
+      accept,
+    });
   }
 
   public returnToLobby(): void {

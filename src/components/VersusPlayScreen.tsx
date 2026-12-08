@@ -46,14 +46,20 @@ import {
   validatePlayerAnswer,
 } from '../services/api';
 import { LocalCountdownDisplay } from './CountdownDisplay';
-import { TopicIntroCover } from './TopicIntroCover';
-import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+import { TowerCinematicIntro } from './tower/TowerCinematicIntro';
+import { TowerScene, type TowerSceneParticipant } from './tower/TowerScene';
+import {
+  TowerSealedAnswersWidget,
+  type SealedAnswerItem,
+} from './tower/TowerSealedAnswersWidget';
 
 interface VersusPlayScreenProps {
   topic: TopicDefinition;
   topicSource: VersusTopicSource;
   redName: string;
   blueName: string;
+  redAvatarId?: string;
+  blueAvatarId?: string;
   startingTeam: VersusTeam;
   settings: GameSettings;
   runKey: number;
@@ -87,6 +93,8 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
   topicSource,
   redName,
   blueName,
+  redAvatarId = 'classic_climber',
+  blueAvatarId = 'classic_climber',
   startingTeam,
   settings,
   runKey,
@@ -111,7 +119,9 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
   const [isValidating, setIsValidating] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [ascendingLevel, setAscendingLevel] = useState<number | null>(null);
+  const [isCardDismissedForAscent, setIsCardDismissedForAscent] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [confirmSurrenderOpen, setConfirmSurrenderOpen] = useState(false);
   const [shakeTrigger, setShakeTrigger] = useState(0);
   const isFormShaking = useShakeAnimation(shakeTrigger);
   const isDesktopLg = useIsDesktopLg();
@@ -130,12 +140,13 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const pauseDialogRef = useRef<HTMLDivElement | null>(null);
-  const { ensureFormVisible } = useMobileKeyboardViewport(formRef);
+  const { isKeyboardOpen, keyboardInset, ensureFormVisible } = useMobileKeyboardViewport(formRef);
   const refocusAfterValidationRef = useRef<'none' | 'focus' | 'select'>('none');
   const readyBtnRef = useRef<HTMLButtonElement | null>(null);
   const remainingMsRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS * 1000);
   const finishedRef = useRef(false);
   const transitionTimeoutRef = useRef<number | null>(null);
+  const ascentTimeoutRef = useRef<number | null>(null);
   const handoffDebounceRef = useRef<number | null>(null);
   const prefetchInFlightRef = useRef(false);
   const runSessionRef = useRef(0);
@@ -179,6 +190,9 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
     return () => {
       if (transitionTimeoutRef.current !== null) {
         window.clearTimeout(transitionTimeoutRef.current);
+      }
+      if (ascentTimeoutRef.current !== null) {
+        window.clearTimeout(ascentTimeoutRef.current);
       }
       if (handoffDebounceRef.current !== null) {
         window.clearTimeout(handoffDebounceRef.current);
@@ -463,6 +477,8 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
         topicSource,
         redName,
         blueName,
+        redAvatarId,
+        blueAvatarId,
         winnerTeam,
         loserTeam,
         finishReason,
@@ -482,9 +498,11 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
       onFinish(summary);
     },
     [
+      blueAvatarId,
       blueName,
       currentIndex,
       onFinish,
+      redAvatarId,
       redName,
       topic.id,
       topic.mode,
@@ -686,10 +704,10 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
     const nextOutcomes = [...outcomes, completedOutcome];
     setOutcomes(nextOutcomes);
     setIsTransitioning(true);
-    setAscendingLevel(currentQuestion.level);
+    setInputValue(verdict.canonicalAnswer);
     setFeedback({
       type: 'accepted',
-      message: `Sellada por ${getTeamName(activeTeam)}: ${verdict.canonicalAnswer}`,
+      message: verdict.canonicalAnswer,
       points: scoreBreakdown.totalPoints,
     });
     soundEngine.play('correct');
@@ -699,27 +717,32 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
     const nextTeam: VersusTeam = activeTeam === 'red' ? 'blue' : 'red';
 
     transitionTimeoutRef.current = window.setTimeout(() => {
-      soundEngine.play('levelUp');
-      setLastClearedRecap({
-        level: clearedLevel,
-        team: clearedBy,
-        answer: verdict.canonicalAnswer,
-        points: scoreBreakdown.totalPoints,
-      });
-      setCurrentIndex((prev) => prev + 1);
-      setActiveTeam(nextTeam);
-      resetFloorTimer();
-      setInputValue('');
-      setAttemptsOnLevel(0);
-      setFeedback({ type: 'idle' });
-      setAscendingLevel(null);
-      setIsTransitioning(false);
-      setPhase('handoff');
-      setHandoffReadyUnlocked(false);
-      handoffDebounceRef.current = window.setTimeout(() => {
-        setHandoffReadyUnlocked(true);
-      }, 260);
-    }, 780);
+      setIsCardDismissedForAscent(true);
+      setAscendingLevel(clearedLevel);
+      ascentTimeoutRef.current = window.setTimeout(() => {
+        soundEngine.play('levelUp');
+        setLastClearedRecap({
+          level: clearedLevel,
+          team: clearedBy,
+          answer: verdict.canonicalAnswer,
+          points: scoreBreakdown.totalPoints,
+        });
+        setCurrentIndex((prev) => prev + 1);
+        setActiveTeam(nextTeam);
+        resetFloorTimer();
+        setInputValue('');
+        setAttemptsOnLevel(0);
+        setFeedback({ type: 'idle' });
+        setAscendingLevel(null);
+        setIsCardDismissedForAscent(false);
+        setIsTransitioning(false);
+        setPhase('handoff');
+        setHandoffReadyUnlocked(false);
+        handoffDebounceRef.current = window.setTimeout(() => {
+          setHandoffReadyUnlocked(true);
+        }, 260);
+      }, 1050);
+    }, 950);
   };
 
   const handleForfeit = () => {
@@ -770,25 +793,6 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
   const activeFloorNumber = currentIndex + 1;
   const activeTrapTier = getInfiniteTrapTier(activeFloorNumber);
   const isRedTurn = activeTeam === 'red';
-
-  const towerTiers: TowerTierInfo[] = useMemo(() => {
-    const outcomeMap = new Map(outcomes.map((o) => [o.level, o]));
-    const windowStart = Math.max(1, activeFloorNumber - 4);
-    return Array.from({ length: TOTAL_TOWER_LEVELS }, (_, idx) => {
-      const level = windowStart + idx;
-      const done = outcomeMap.get(level);
-      let status: TowerLevelStatus = 'locked';
-      if (done?.status === 'completed') status = 'completed';
-      else if (done?.status === 'failed') status = 'failed';
-      else if (level === activeFloorNumber) status = 'active';
-      return {
-        level,
-        status,
-        answer: done?.acceptedAnswer,
-        team: done?.team ?? (level === activeFloorNumber ? activeTeam : undefined),
-      };
-    });
-  }, [outcomes, activeFloorNumber, activeTeam]);
 
   const displayedUsedAnswers = useMemo(
     () => [...usedAnswers].reverse(),
@@ -856,12 +860,53 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
         ? 'rpg-input-accepted'
         : '';
 
+  const versusLocalParticipants: TowerSceneParticipant[] = useMemo(
+    () => [
+      {
+        id: 'red',
+        name: redName,
+        avatarId: redAvatarId,
+        floor: activeTeam === 'red' && ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber,
+        ascendingFromFloor: activeTeam === 'red' ? ascendingLevel : null,
+        ascentTriggerKey: activeTeam === 'red' ? (ascendingLevel ?? 0) : 0,
+        isLocal: activeTeam === 'red',
+        accentHex: '#E15759',
+      },
+      {
+        id: 'blue',
+        name: blueName,
+        avatarId: blueAvatarId,
+        floor: activeTeam === 'blue' && ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber,
+        ascendingFromFloor: activeTeam === 'blue' ? ascendingLevel : null,
+        ascentTriggerKey: activeTeam === 'blue' ? (ascendingLevel ?? 0) : 0,
+        isLocal: activeTeam === 'blue',
+        accentHex: '#39B9D0',
+      },
+    ],
+    [redName, blueName, redAvatarId, blueAvatarId, activeTeam, ascendingLevel, activeFloorNumber]
+  );
+
+  const versusSealedItems: SealedAnswerItem[] = useMemo(
+    () =>
+      usedAnswers.map((item) => ({
+        key: `${item.level}-${item.canonicalId}`,
+        canonicalName: item.canonicalName,
+        floor: item.level,
+        tagLabel: item.team === 'red' ? 'ROJO' : 'AZUL',
+        tagColorHex: item.team === 'red' ? '#F2ACA6' : '#77D8D5',
+      })),
+    [usedAnswers]
+  );
+
   if (phase === 'intro') {
     return (
-      <TopicIntroCover
+      <TowerCinematicIntro
+        topicId={topic.id}
         topic={topic}
+        mode="infinite"
         modeLabel="Duelo Versus"
         source={topicSource}
+        participants={versusLocalParticipants.map((p) => ({ ...p, floor: 1, ascendingFromFloor: null }))}
         starterNote={`Empieza: ${getTeamName(startingTeam)}`}
         onComplete={() => setPhase('handoff')}
       />
@@ -869,8 +914,22 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
   }
 
   return (
-    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
-      <PixelSceneBackdrop variant="arena" dimLevel="deep" />
+    <div className="app-screen-shell relative h-[100dvh] w-full overflow-hidden bg-[#101426] text-[#F2E8D5] flex flex-col">
+      {/* Shared Monumental 2-Lane TowerScene (Always mounted & independent of mobile virtual keyboard!) */}
+      <div className="absolute inset-0 z-0">
+        <TowerScene
+          topicId={topic.id}
+          mode="infinite"
+          participants={versusLocalParticipants}
+          focusFloor={ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber}
+          cameraMode="zoom"
+          layout="stage"
+          showBackdrop
+          dimmed={!isCardDismissedForAscent}
+          isUrgent={isUrgent}
+          testId="versus-local-tower-scene"
+        />
+      </div>
 
       {/* Top Versus HUD Bar */}
       <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-3.5 py-2 sm:px-8 sm:py-2.5">
@@ -945,7 +1004,14 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
       </header>
 
       {/* Main Versus Arena */}
-      <main className="keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-3.5 py-3 sm:px-8 sm:py-6">
+      <main
+        className="keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-3.5 py-3 sm:px-8 sm:py-6"
+        style={
+          !isDesktopLg && isKeyboardOpen
+            ? { paddingBottom: `${Math.max(16, keyboardInset + 10)}px` }
+            : undefined
+        }
+      >
         <p role="status" aria-live="polite" className="sr-only">
           {phase === 'handoff'
             ? `Pase de turno: ${getTeamName(activeTeam)}, piso ${activeFloorNumber}.`
@@ -953,22 +1019,8 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
               ? `Turno de ${getTeamName(activeTeam)}, piso ${activeFloorNumber}, dificultad ${currentQuestion.difficulty}.`
               : ''}
         </p>
-        <div className="flex flex-col gap-3 sm:gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
-          {/* Mobile Compact Horizontal Pagoda (mounted only below lg breakpoint) */}
-          {!isDesktopLg && (
-            <div className="lg:hidden">
-              <TowerVisual
-                tiers={towerTiers}
-                variant="horizontal"
-                gameMode="versus"
-                topicId={topic.id}
-                activeTeam={activeTeam}
-                isUrgent={isUrgent}
-                totalCompletedCount={completedTotal}
-                ascendingLevel={ascendingLevel}
-              />
-            </div>
-          )}
+        {!isCardDismissedForAscent && (
+        <div className="flex w-full flex-col gap-3 sm:gap-4 lg:flex-row lg:items-end lg:justify-between">
 
           {/* LEFT PROTAGONIST STAGE: Either Turn Handoff Interstitial OR Active Turn */}
           {phase === 'handoff' ? (
@@ -1147,12 +1199,14 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
                         ref={inputRef}
                         id="versus-answer-input"
                         data-testid="versus-answer-input"
+                        data-correct={feedback.type === 'accepted' ? 'true' : 'false'}
                         type="text"
                         enterKeyHint="send"
                         autoComplete="off"
                         autoCorrect="off"
                         spellCheck={false}
-                        disabled={isValidating || isTransitioning || isPaused}
+                        readOnly={feedback.type === 'accepted'}
+                        disabled={isValidating || (isTransitioning && feedback.type !== 'accepted') || isPaused}
                         aria-invalid={isInputInvalid || undefined}
                         aria-describedby="versus-feedback-banner"
                         value={inputValue}
@@ -1168,7 +1222,11 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
                           }
                         }}
                         placeholder={`Respuesta de ${getTeamName(activeTeam)}...`}
-                        className={`rpg-input min-h-[50px] sm:min-h-[54px] flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
+                        className={`min-h-[48px] sm:min-h-[52px] flex-1 px-3.5 sm:px-4 py-2.5 text-base sm:text-lg font-semibold transition-colors duration-200 disabled:opacity-60 ${
+                          feedback.type === 'accepted'
+                            ? 'border-2 border-[#166534] bg-[#86EFAC] font-bold text-[#080B16] shadow-[inset_2px_2px_0_rgba(255,255,255,0.45)]'
+                            : `rpg-input ${inputStateClass}`
+                        }`}
                       />
 
                       <button
@@ -1194,26 +1252,35 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
                         )}
                       </button>
                     </div>
+                    <div className="mt-1.5 flex justify-end">
+                      <button
+                        type="button"
+                        data-testid="versus-local-surrender-btn"
+                        disabled={isValidating || isTransitioning || isPaused}
+                        onClick={() => setConfirmSurrenderOpen(true)}
+                        className="px-1 py-0.5 font-pixel-title text-[11px] uppercase tracking-wider text-[#F2ACA6] transition-colors hover:text-[#FF7A7A] disabled:opacity-40"
+                      >
+                        Rendirse
+                      </button>
+                    </div>
                   </form>
 
-                  {/* Feedback Banner */}
-                  <div
-                    id="versus-feedback-banner"
-                    aria-live="polite"
-                    className="mt-3 sm:mt-4 min-h-[44px] sm:min-h-[48px] flex items-center"
-                  >
-                    {feedback.type === 'accepted' && (
-                      <div className="rpg-panel-green flex w-full items-center justify-between gap-3 px-4 py-2.5 text-sm sm:text-base">
-                        <span className="flex items-center gap-2.5 font-bold text-[#F2E8D5]">
-                          <PixelIcon name="check" size={18} />
-                          {feedback.message}
-                        </span>
-                        <span className="flex items-center gap-1 font-pixel-hud text-2xl leading-none text-[#F0C66A] whitespace-nowrap">
-                          <PixelIcon name="arrowUp" size={16} />+
-                          {feedback.points} PTS
-                        </span>
-                      </div>
-                    )}
+                  {/* Mobile Compact Selladas Toggle + Error/Duplicate Feedback ONLY (accepted shows exclusively in green input!) */}
+                  {!isDesktopLg && (
+                    <div className="mt-2 flex justify-end">
+                      <TowerSealedAnswersWidget
+                        items={versusSealedItems}
+                        variant="mobile"
+                        isKeyboardOpen={isKeyboardOpen}
+                      />
+                    </div>
+                  )}
+                  {feedback.type !== 'idle' && feedback.type !== 'accepted' && (
+                    <div
+                      id="versus-feedback-banner"
+                      aria-live="polite"
+                      className="mt-2.5 flex items-center"
+                    >
 
                     {feedback.type === 'invalid' && (
                       <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#F2ACA6]">
@@ -1245,87 +1312,25 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
                         <span>{feedback.message}</span>
                       </div>
                     )}
-
-                    {feedback.type === 'idle' && (
-                      <p className="font-pixel-body text-sm leading-relaxed text-[#E6DEC9]">
-                        Sella una respuesta válida para pasar la presión al rival. Ningún equipo puede repetir respuestas ya selladas.
-                      </p>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </>
               ) : null}
             </section>
           )}
 
-          {/* CENTER SPINE (Desktop): Shared Color-Coded Pagoda Tower (mounted only at lg+) */}
+          {/* DESKTOP RIGHT PANEL: Shared RESPUESTAS SELLADAS */}
           {isDesktopLg && (
-            <div className="hidden lg:flex lg:justify-center">
-              <TowerVisual
-                tiers={towerTiers}
-                variant="vertical"
-                gameMode="versus"
-                topicId={topic.id}
-                activeTeam={activeTeam}
-                isUrgent={isUrgent}
-                totalCompletedCount={completedTotal}
-                ascendingLevel={ascendingLevel}
+            <div data-testid="versus-used-answers-list">
+              <TowerSealedAnswersWidget
+                items={versusSealedItems}
+                variant="desktop"
+                emptyLabel="Aún no hay respuestas selladas. Todo lo que acierte Rojo o Azul quedará bloqueado aquí."
               />
             </div>
           )}
-
-          {/* RIGHT LEDGER: Shared Sealed Answers Scroll with Explicit Team Tags */}
-          <section
-            aria-label="Respuestas selladas compartidas"
-            className="rpg-panel-dark p-4 sm:p-5"
-          >
-            <div className="flex items-center justify-between border-b-2 border-[#394D70] pb-2.5">
-              <h2 className="font-pixel-title text-xs tracking-wider text-[#F0C66A] px-text-shadow">
-                SELLADAS
-              </h2>
-              <span className="font-pixel-hud text-xl leading-none text-[#77D8D5]">
-                {usedAnswers.length} BLOQ.
-              </span>
-            </div>
-
-            {usedAnswers.length === 0 ? (
-              <p className="mt-4 font-pixel-body text-sm leading-relaxed text-[#C4D0E5]">
-                Aún no hay respuestas selladas. Todo lo que acierte Rojo o Azul quedará bloqueado aquí para ambos equipos.
-              </p>
-            ) : (
-              <ul
-                data-testid="versus-used-answers-list"
-                className="mt-3.5 max-h-[360px] space-y-2 overflow-y-auto pr-1"
-              >
-                {displayedUsedAnswers.map((item) => {
-                  const itemRed = item.team === 'red';
-                  return (
-                    <li
-                      key={`${item.level}-${item.canonicalId}`}
-                      className="rpg-inset flex items-center justify-between gap-2 px-2.5 py-2 text-sm"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-pixel-hud text-lg leading-none text-[#F0C66A] shrink-0">
-                          P{item.level}
-                        </span>
-                        <span
-                          className={`font-pixel-hud text-base leading-none shrink-0 ${
-                            itemRed ? 'text-[#F2ACA6]' : 'text-[#77D8D5]'
-                          }`}
-                        >
-                          {itemRed ? 'ROJO' : 'AZUL'}
-                        </span>
-                        <span className="truncate font-pixel-body text-sm font-semibold text-[#F2E8D5]">
-                          {item.canonicalName}
-                        </span>
-                      </div>
-                      <PixelIcon name="lock" size={14} />
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
         </div>
+        )}
       </main>
 
       {/* Versus Pause Modal */}
@@ -1409,6 +1414,45 @@ export const VersusPlayScreen: React.FC<VersusPlayScreenProps> = ({
                   Salir a equipos
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmSurrenderOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar rendición"
+          data-testid="versus-local-surrender-confirm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B16]/80 px-4"
+        >
+          <div className="rpg-panel max-w-md border-[#E15759] bg-[#151B32] p-5 text-center">
+            <h2 className="font-pixel-title text-sm text-[#F2ACA6]">
+              ¿SEGURO QUE QUIERES RENDIRTE?
+            </h2>
+            <p className="mt-2.5 font-pixel-body text-sm text-[#D8CCB6]">
+              Si {getTeamName(activeTeam)} se rinde ahora, perderá el duelo de inmediato.
+            </p>
+            <div className="mt-4 flex justify-center gap-3">
+              <button
+                type="button"
+                data-testid="versus-local-surrender-cancel-btn"
+                onClick={() => setConfirmSurrenderOpen(false)}
+                className="rpg-btn rpg-btn-slate px-4 py-2 font-pixel-title text-xs"
+              >
+                CANCELAR
+              </button>
+              <button
+                type="button"
+                data-testid="versus-local-surrender-confirm-btn"
+                onClick={() => {
+                  setConfirmSurrenderOpen(false);
+                  handleForfeit();
+                }}
+                className="rpg-btn rpg-btn-danger px-4 py-2 font-pixel-title text-xs"
+              >
+                SÍ, RENDIRSE
+              </button>
             </div>
           </div>
         </div>

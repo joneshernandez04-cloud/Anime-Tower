@@ -1,5 +1,11 @@
+import { isValidAvatarId } from '../../game/avatarCatalog.ts';
 import { getTopicById } from '../../game/catalog.ts';
-import type { ClientRoomMessage, OnlineRoomMode, OnlineTopicSelectionMode } from '../../game/roomTypes.ts';
+import { isValidTowerId, type TowerId } from '../../game/towerIds.ts';
+import type {
+  ClientRoomMessage,
+  OnlineRoomMode,
+  OnlineTopicSelectionMode,
+} from '../../game/roomTypes.ts';
 import type {
   DifficultyLabel,
   InfiniteTrapTier,
@@ -938,12 +944,21 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
     'type',
     'mode',
     'playerName',
+    'avatarId',
     'topicMode',
     'selectedTopicId',
+    'selectedTowerId',
     'poolFilter',
     'initialLives',
   ]),
-  'room:join': new Set(['type', 'code', 'playerName']),
+  'room:join': new Set(['type', 'code', 'playerName', 'avatarId']),
+  'room:select-avatar': new Set([
+    'type',
+    'code',
+    'playerId',
+    'playerToken',
+    'avatarId',
+  ]),
   'room:rejoin': new Set(['type', 'code', 'playerId', 'playerToken']),
   'room:update-settings': new Set([
     'type',
@@ -953,6 +968,7 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
     'mode',
     'topicMode',
     'selectedTopicId',
+    'selectedTowerId',
     'poolFilter',
     'initialLives',
   ]),
@@ -975,6 +991,22 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
   'room:rematch': new Set(['type', 'code', 'playerId', 'playerToken']),
   'room:return-lobby': new Set(['type', 'code', 'playerId', 'playerToken']),
   'room:leave': new Set(['type', 'code', 'playerId', 'playerToken']),
+  'versus:submit-answer': new Set([
+    'type',
+    'code',
+    'playerId',
+    'playerToken',
+    'roundId',
+    'answer',
+  ]),
+  'versus:spectate-leave': new Set(['type', 'code', 'playerId', 'playerToken']),
+  'versus:rematch-vote': new Set([
+    'type',
+    'code',
+    'playerId',
+    'playerToken',
+    'accept',
+  ]),
 };
 
 function isBoundedString(
@@ -1128,14 +1160,38 @@ export function parseAndValidateWsMessage(
           error: 'Número de vidas iniciales inválido.',
         };
       }
+      if (
+        parsed.selectedTowerId !== undefined &&
+        !isValidTowerId(parsed.selectedTowerId)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_TOWER_ID',
+          error: 'Torre seleccionada inválida.',
+        };
+      }
+      if (
+        parsed.avatarId !== undefined &&
+        (!isBoundedString(parsed.avatarId, 1, 64) || !isValidAvatarId(parsed.avatarId))
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Avatar seleccionado inválido.',
+        };
+      }
       return {
         ok: true,
         value: {
           type: 'room:create',
           mode: parsed.mode as OnlineRoomMode,
           playerName: parsed.playerName,
+          avatarId: parsed.avatarId as string | undefined,
           topicMode: parsed.topicMode as OnlineTopicSelectionMode | undefined,
           selectedTopicId: parsed.selectedTopicId as string | undefined,
+          selectedTowerId: parsed.selectedTowerId as TowerId | undefined,
           poolFilter: parsed.poolFilter as RoulettePoolFilter | undefined,
           initialLives: parsed.initialLives as number | undefined,
         },
@@ -1154,12 +1210,45 @@ export function parseAndValidateWsMessage(
           error: 'Datos para unirse a la sala inválidos.',
         };
       }
+      if (
+        parsed.avatarId !== undefined &&
+        (!isBoundedString(parsed.avatarId, 1, 64) || !isValidAvatarId(parsed.avatarId))
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Avatar seleccionado inválido.',
+        };
+      }
       return {
         ok: true,
         value: {
           type: 'room:join',
           code: parsed.code,
           playerName: parsed.playerName,
+          avatarId: parsed.avatarId as string | undefined,
+        },
+      };
+    }
+
+    case 'room:select-avatar': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (!isBoundedString(parsed.avatarId, 1, 64) || !isValidAvatarId(parsed.avatarId)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Avatar seleccionado inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'room:select-avatar',
+          ...auth.value,
+          avatarId: parsed.avatarId,
         },
       };
     }
@@ -1169,7 +1258,8 @@ export function parseAndValidateWsMessage(
     case 'room:forfeit':
     case 'room:rematch':
     case 'room:return-lobby':
-    case 'room:leave': {
+    case 'room:leave':
+    case 'versus:spectate-leave': {
       const auth = validateRoomAuthFields(parsed);
       if (!auth.ok) return auth;
       return {
@@ -1177,6 +1267,65 @@ export function parseAndValidateWsMessage(
         value: {
           type: msgType,
           ...auth.value,
+        },
+      };
+    }
+
+    case 'versus:submit-answer': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (
+        typeof parsed.roundId !== 'number' ||
+        !Number.isInteger(parsed.roundId) ||
+        parsed.roundId < 1 ||
+        parsed.roundId > 10_000
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Identificador de ronda inválido.',
+        };
+      }
+      if (
+        !isBoundedString(parsed.answer, 1, 140) ||
+        sanitizeText(parsed.answer, 140).length === 0
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Respuesta inválida o demasiado larga.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'versus:submit-answer',
+          ...auth.value,
+          roundId: parsed.roundId,
+          answer: sanitizeText(parsed.answer, 140),
+        },
+      };
+    }
+
+    case 'versus:rematch-vote': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (typeof parsed.accept !== 'boolean') {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Voto de revancha inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'versus:rematch-vote',
+          ...auth.value,
+          accept: parsed.accept,
         },
       };
     }
@@ -1265,6 +1414,17 @@ export function parseAndValidateWsMessage(
         };
       }
       if (
+        parsed.selectedTowerId !== undefined &&
+        !isValidTowerId(parsed.selectedTowerId)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_TOWER_ID',
+          error: 'Torre seleccionada inválida.',
+        };
+      }
+      if (
         parsed.poolFilter !== undefined &&
         (typeof parsed.poolFilter !== 'string' ||
           !VALID_POOL_FILTERS.has(parsed.poolFilter as RoulettePoolFilter))
@@ -1298,6 +1458,7 @@ export function parseAndValidateWsMessage(
           mode: parsed.mode as OnlineRoomMode | undefined,
           topicMode: parsed.topicMode as OnlineTopicSelectionMode | undefined,
           selectedTopicId: parsed.selectedTopicId as string | undefined,
+          selectedTowerId: parsed.selectedTowerId as TowerId | undefined,
           poolFilter: parsed.poolFilter as RoulettePoolFilter | undefined,
           initialLives: parsed.initialLives as number | undefined,
         },

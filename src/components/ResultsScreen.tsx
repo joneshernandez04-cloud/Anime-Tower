@@ -13,15 +13,14 @@ import {
   getMissionById,
   type ProgressionDelta,
 } from '../game/progressionCatalog';
-import type { GameSummary, TowerLevelStatus } from '../game/types';
-import { useIsSmUp } from '../hooks/useIsDesktopLg';
+import type { GameSummary } from '../game/types';
 import type { UnifiedMatchRewardResult } from '../hooks/usePlayerEconomy';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { AvatarSprite } from './AvatarSprite';
-import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+import { TowerScene } from './tower/TowerScene';
 
 interface ResultsScreenProps {
   summary: GameSummary;
@@ -77,7 +76,6 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   onChangeTopic,
   onBackToMenu,
 }) => {
-  const isSmUp = useIsSmUp();
   const isInfinite = summary.gameMode === 'infinite';
   const floorPrefix = isInfinite ? 'P' : 'N';
   const floorWord = isInfinite ? 'piso' : 'nivel';
@@ -111,35 +109,14 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
         ? currentBalance
         : null;
 
-  const tiers: TowerTierInfo[] = (() => {
-    const mapped = summary.outcomes.map((o) => {
-      let status: TowerLevelStatus = 'locked';
-      if (o.status === 'completed') status = 'completed';
-      else if (o.status === 'failed') status = 'failed';
-      return {
-        level: o.level,
-        status,
-        answer: o.acceptedAnswer,
-      };
-    });
-
-    if (!isInfinite) {
-      return mapped;
-    }
-
-    const highest = mapped.reduce((m, t) => Math.max(m, t.level), 1);
-    const windowStart = Math.max(1, highest - 6);
-    const byLevel = new Map(mapped.map((t) => [t.level, t]));
-    return Array.from({ length: 7 }, (_, idx) => {
-      const level = windowStart + idx;
-      return (
-        byLevel.get(level) ?? {
-          level,
-          status: 'locked' as TowerLevelStatus,
-        }
-      );
-    });
-  })();
+  const finalTowerFloor = isInfinite
+    ? Math.max(1, summary.maxLevelReached || summary.correctCount || 1)
+    : summary.completedTower
+      ? 7
+      : Math.max(
+          1,
+          Math.min(7, summary.maxLevelReached || summary.correctCount + 1)
+        );
 
   return (
     <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
@@ -372,19 +349,28 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
             </div>
           </div>
 
-          {/* Right Completed Pagoda Monument (single responsive mount) */}
+          {/* Right Shared Monumental TowerScene (Classic 7-floor or Infinite sliding window) */}
           <div className="flex justify-center">
-            <div className="w-full">
-              <TowerVisual
-                tiers={tiers}
-                variant={isSmUp ? 'vertical' : 'horizontal'}
-                gameMode={summary.gameMode}
+            <div className="w-full max-w-[264px]">
+              <TowerScene
                 topicId={summary.topicId}
-                activeAvatarId={activeAvatarId}
-                totalCompletedCount={summary.correctCount}
-                bestInfiniteFloor={displayedInfiniteBestFloor}
-                celebrateSummit={summary.completedTower}
-                celebrateVictory={isCelebration}
+                mode={isInfinite ? 'infinite' : 'classic'}
+                participants={[
+                  {
+                    id: 'solo',
+                    name: activeAvatar?.name ?? 'Jugador',
+                    avatarId: activeAvatarId,
+                    floor: finalTowerFloor,
+                    animationOverride: resultsAvatarAnimation,
+                    isLocal: true,
+                  },
+                ]}
+                focusFloor={finalTowerFloor}
+                cameraMode={isInfinite ? 'zoom' : 'full'}
+                layout="embedded"
+                showBackdrop
+                testId="results-tower-scene"
+                className="min-h-[380px] sm:min-h-[430px] border-2 border-[#080B16]"
               />
             </div>
           </div>

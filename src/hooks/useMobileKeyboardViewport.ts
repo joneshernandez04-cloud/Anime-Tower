@@ -365,10 +365,13 @@ export function useMobileKeyboardViewport(
   formRef?: RefObject<HTMLElement | null>
 ): {
   isKeyboardOpen: boolean;
+  keyboardInset: number;
+  visibleHeight: number;
+  offsetTop: number;
   ensureFormVisible: () => void;
 } {
-  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(
-    () => sharedController.getMetrics().isKeyboardOpen
+  const [metrics, setMetrics] = useState<ViewportMetrics>(
+    () => sharedController.getMetrics()
   );
 
   const ensureFormVisible = useCallback(() => {
@@ -379,12 +382,12 @@ export function useMobileKeyboardViewport(
   }, [formRef]);
 
   useEffect(() => {
-    setIsKeyboardOpen(sharedController.getMetrics().isKeyboardOpen);
+    setMetrics(sharedController.getMetrics());
 
     let settleTimeoutId: number | null = null;
-    const unsubscribe = sharedController.subscribe((open) => {
-      setIsKeyboardOpen(open);
-      if (open && formRef?.current && typeof document !== 'undefined') {
+    const unsubscribe = sharedController.subscribeMetrics((next) => {
+      setMetrics(next);
+      if (next.isKeyboardOpen && formRef?.current && typeof document !== 'undefined') {
         const activeEl = document.activeElement;
         if (activeEl && formRef.current.contains(activeEl)) {
           ensureFormVisible();
@@ -407,5 +410,11 @@ export function useMobileKeyboardViewport(
     };
   }, [ensureFormVisible, formRef]);
 
-  return { isKeyboardOpen, ensureFormVisible };
+  return {
+    isKeyboardOpen: metrics.isKeyboardOpen,
+    keyboardInset: metrics.keyboardInset,
+    visibleHeight: metrics.visibleHeight,
+    offsetTop: metrics.offsetTop,
+    ensureFormVisible,
+  };
 }

@@ -33,20 +33,22 @@ import type {
   GameSummary,
   LevelOutcome,
   TopicDefinition,
-  TowerLevelStatus,
   TowerQuestion,
   UsedAnswerRecord,
 } from '../game/types';
 import { PixelIcon } from '../pixel/PixelIcons';
-import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import {
   fetchInfiniteNextQuestions,
   validatePlayerAnswer,
 } from '../services/api';
 import { LocalCountdownDisplay } from './CountdownDisplay';
-import { TopicIntroCover } from './TopicIntroCover';
-import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+import { TowerCinematicIntro } from './tower/TowerCinematicIntro';
+import { TowerScene, type TowerSceneParticipant } from './tower/TowerScene';
+import {
+  TowerSealedAnswersWidget,
+  type SealedAnswerItem,
+} from './tower/TowerSealedAnswersWidget';
 
 interface GamePlayScreenProps {
   gameMode: GameMode;
@@ -99,8 +101,10 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const [isValidating, setIsValidating] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [ascendingLevel, setAscendingLevel] = useState<number | null>(null);
+  const [isCardDismissedForAscent, setIsCardDismissedForAscent] = useState(false);
   const [celebrateSummit, setCelebrateSummit] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [confirmSurrenderOpen, setConfirmSurrenderOpen] = useState(false);
   const [showIntroCover, setShowIntroCover] = useState(true);
   const [shakeTrigger, setShakeTrigger] = useState(0);
   const isFormShaking = useShakeAnimation(shakeTrigger);
@@ -114,7 +118,8 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const pauseDialogRef = useRef<HTMLDivElement | null>(null);
-  const { ensureFormVisible } = useMobileKeyboardViewport(formRef);
+  const { isKeyboardOpen, keyboardInset, ensureFormVisible } = useMobileKeyboardViewport(formRef);
+  const ascentTimeoutRef = useRef<number | null>(null);
   const handleClosePause = useCallback(() => setIsPaused(false), []);
   useDialogFocusTrap({
     isOpen: isPaused,
@@ -150,6 +155,9 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       if (transitionTimeoutRef.current !== null) {
         window.clearTimeout(transitionTimeoutRef.current);
       }
+      if (ascentTimeoutRef.current !== null) {
+        window.clearTimeout(ascentTimeoutRef.current);
+      }
     };
   }, []);
 
@@ -164,6 +172,10 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       window.clearTimeout(transitionTimeoutRef.current);
       transitionTimeoutRef.current = null;
     }
+    if (ascentTimeoutRef.current !== null) {
+      window.clearTimeout(ascentTimeoutRef.current);
+      ascentTimeoutRef.current = null;
+    }
 
     setCurrentIndex(0);
     resetFloorTimer();
@@ -176,6 +188,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     setIsTransitioning(false);
     setIsPrefetching(false);
     setAscendingLevel(null);
+    setIsCardDismissedForAscent(false);
     setCelebrateSummit(false);
     setIsPaused(false);
     setShowIntroCover(true);
@@ -637,10 +650,11 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     const nextOutcomes = [...outcomes, completedOutcome];
     setOutcomes(nextOutcomes);
     setIsTransitioning(true);
-    setAscendingLevel(currentQuestion.level);
+    // Fase 9.1: Keep the exact same card, turn ONLY the <input> light green with canonical full name
+    setInputValue(verdict.canonicalAnswer);
     setFeedback({
       type: 'accepted',
-      message: `Aceptada: ${verdict.canonicalAnswer}`,
+      message: verdict.canonicalAnswer,
       points: scoreBreakdown.totalPoints,
     });
 
@@ -653,16 +667,22 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       }, 1850);
     } else {
       soundEngine.play('correct');
+      // 1) Hold light-green canonical input in same card (~1.15s) -> 2) Dismiss card + ascend visibly -> 3) Next floor
       transitionTimeoutRef.current = window.setTimeout(() => {
-        soundEngine.play('levelUp');
-        setCurrentIndex((prev) => prev + 1);
-        resetFloorTimer();
-        setInputValue('');
-        setAttemptsOnLevel(0);
-        setFeedback({ type: 'idle' });
-        setAscendingLevel(null);
-        setIsTransitioning(false);
-      }, 1220);
+        setIsCardDismissedForAscent(true);
+        setAscendingLevel(currentQuestion.level);
+        ascentTimeoutRef.current = window.setTimeout(() => {
+          soundEngine.play('levelUp');
+          setCurrentIndex((prev) => prev + 1);
+          resetFloorTimer();
+          setInputValue('');
+          setAttemptsOnLevel(0);
+          setFeedback({ type: 'idle' });
+          setAscendingLevel(null);
+          setIsCardDismissedForAscent(false);
+          setIsTransitioning(false);
+        }, 1220);
+      }, 1150);
     }
   };
 
@@ -680,52 +700,29 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const activeTrapTier = getInfiniteTrapTier(activeFloorNumber);
   const isExtremeFloor = isInfinite && activeFloorNumber >= 11;
 
-  const towerTiers: TowerTierInfo[] = useMemo(() => {
-    const outcomeMap = new Map(outcomes.map((o) => [o.level, o]));
+  const soloParticipants: TowerSceneParticipant[] = useMemo(
+    () => [
+      {
+        id: 'solo',
+        name: 'Jugador',
+        avatarId: activeAvatarId,
+        floor: ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber,
+        ascendingFromFloor: ascendingLevel,
+        ascentTriggerKey: ascendingLevel ?? 0,
+        isLocal: true,
+      },
+    ],
+    [activeAvatarId, ascendingLevel, activeFloorNumber]
+  );
 
-    if (isInfinite) {
-      const windowStart = Math.max(1, activeFloorNumber - 4);
-      return Array.from({ length: TOTAL_TOWER_LEVELS }, (_, idx) => {
-        const level = windowStart + idx;
-        const done = outcomeMap.get(level);
-        let status: TowerLevelStatus = 'locked';
-        if (done?.status === 'completed') {
-          status = 'completed';
-        } else if (done?.status === 'failed') {
-          status = 'failed';
-        } else if (level === activeFloorNumber) {
-          status = 'active';
-        }
-        return {
-          level,
-          status,
-          answer: done?.acceptedAnswer,
-        };
-      });
-    }
-
-    return Array.from({ length: TOTAL_TOWER_LEVELS }, (_, idx) => {
-      const level = idx + 1;
-      const done = outcomeMap.get(level);
-      let status: TowerLevelStatus = 'locked';
-      if (done?.status === 'completed') {
-        status = 'completed';
-      } else if (done?.status === 'failed') {
-        status = 'failed';
-      } else if (level === currentIndex + 1 && !celebrateSummit) {
-        status = 'active';
-      }
-      return {
-        level,
-        status,
-        answer: done?.acceptedAnswer,
-      };
-    });
-  }, [outcomes, currentIndex, celebrateSummit, isInfinite, activeFloorNumber]);
-
-  const displayedUsedAnswers = useMemo(
-    () => (isInfinite ? [...usedAnswers].reverse() : usedAnswers),
-    [isInfinite, usedAnswers]
+  const sealedItems: SealedAnswerItem[] = useMemo(
+    () =>
+      usedAnswers.map((item) => ({
+        key: `${item.level}-${item.canonicalId}`,
+        canonicalName: item.canonicalName,
+        floor: item.level,
+      })),
+    [usedAnswers]
   );
 
   const isTimerRunning =
@@ -788,20 +785,42 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
 
   if (showIntroCover) {
     return (
-      <TopicIntroCover
+      <TowerCinematicIntro
+        topicId={topic.id}
         topic={topic}
+        mode={isInfinite ? 'infinite' : 'classic'}
         modeLabel={isInfinite ? 'Modo Infinito' : 'Torre Clásica'}
-        source="manual"
-        activeAvatarId={activeAvatarId}
+        participants={[
+          {
+            id: 'solo',
+            name: 'Jugador',
+            avatarId: activeAvatarId,
+            floor: 1,
+            isLocal: true,
+          },
+        ]}
         onComplete={() => setShowIntroCover(false)}
       />
     );
   }
 
   return (
-    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
-      {/* 16-Bit Atmospheric Night Pagoda Backdrop */}
-      <PixelSceneBackdrop variant="arena" dimLevel="deep" />
+    <div className="app-screen-shell relative h-[100dvh] w-full overflow-hidden bg-[#101426] text-[#F2E8D5] flex flex-col">
+      {/* Shared Monumental 16-Bit TowerScene (Independent of mobile virtual keyboard!) */}
+      <div className="absolute inset-0 z-0">
+        <TowerScene
+          topicId={topic.id}
+          mode={isInfinite ? 'infinite' : 'classic'}
+          participants={soloParticipants}
+          focusFloor={ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber}
+          cameraMode="zoom"
+          layout="stage"
+          showBackdrop
+          dimmed={!isCardDismissedForAscent && !loading}
+          isUrgent={isUrgent}
+          testId="gameplay-tower-scene"
+        />
+      </div>
 
       {/* Retro Game HUD Top Bar */}
       <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-3.5 py-2 sm:px-8 sm:py-2.5">
@@ -900,8 +919,16 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         </div>
       </header>
 
-      {/* Main Arena */}
-      <main className="keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-3.5 py-3 sm:px-8 sm:py-6">
+      {/* Main Arena Overlay (Reference 1792x850 Composition: Tower Upper-Center, Card Bottom-Left, Sealed Right) */}
+      <main
+        className="keyboard-safe-main landscape-compact-main pointer-events-none relative z-10 mx-auto flex w-full max-w-[1180px] flex-1 flex-col justify-end px-3 sm:px-6 lg:px-10 transition-[padding] duration-150"
+        style={{
+          paddingBottom:
+            !isDesktopLg && isKeyboardOpen
+              ? `${Math.max(12, keyboardInset + 8)}px`
+              : '20px',
+        }}
+      >
         {!loading && currentQuestion && (
           <p role="status" aria-live="polite" className="sr-only">
             {isInfinite
@@ -910,7 +937,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
           </p>
         )}
         {loading ? (
-          <div className="rpg-panel mx-auto flex max-w-md flex-col items-center justify-center px-8 py-12 text-center">
+          <div className="rpg-panel pointer-events-auto mx-auto my-auto flex max-w-md flex-col items-center justify-center px-8 py-12 text-center">
             <PixelIcon name="hourglass" size={40} className="animate-px-float" />
             <h2 className="mt-5 font-pixel-title text-sm sm:text-base leading-relaxed text-[#F0C66A] px-text-shadow">
               CONSTRUYENDO TORRE DE {topic.name.toUpperCase()}
@@ -919,52 +946,47 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
               Preparando siete pisos progresivos sin contradicciones...
             </p>
           </div>
-        ) : (
-          <div className="flex flex-col gap-3 sm:gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
-            {/* Mobile Compact Horizontal Pagoda (mounted only below lg breakpoint) */}
-            {!isDesktopLg && (
-              <div className="lg:hidden">
-                <TowerVisual
-                  tiers={towerTiers}
-                  variant="horizontal"
-                  gameMode={gameMode}
-                  topicId={topic.id}
-                  activeAvatarId={activeAvatarId}
-                  isUrgent={isUrgent}
-                  totalCompletedCount={completedTotal}
-                  bestInfiniteFloor={infiniteBestFloor}
-                  ascendingLevel={ascendingLevel}
-                  celebrateSummit={celebrateSummit}
-                />
-              </div>
-            )}
-
-            {/* LEFT / PRIMARY PROTAGONIST RPG DIALOGUE STAGE: Timer + Question + Input */}
+        ) : !isCardDismissedForAscent ? (
+          <div className="pointer-events-auto flex w-full flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+            {/* BOTTOM-LEFT QUESTION CARD (Same card kept on accepted; ONLY <input> turns light green!) */}
             <section
               aria-label="Pregunta actual y respuesta"
-              className={`flex flex-col p-3.5 sm:p-6 lg:p-7 ${
+              className={`flex w-full flex-col bg-[#151B32]/95 p-3.5 sm:p-5 lg:max-w-[580px] ${
                 isExtremeFloor ? 'rpg-panel-gold' : 'rpg-panel-cyan'
               }`}
             >
-              <LocalCountdownDisplay
-                resetKey={timerResetKey}
-                isRunning={isTimerRunning}
-                isWaiting={waitingForNextFloor}
-                suppressUrgent={suppressUrgent}
-                remainingMsRef={remainingMsRef}
-                onTimeout={handleTimeout}
-                onUrgentChange={setIsTimerUrgent}
-                headerLeft={countdownHeaderLeft}
-                timerTextClass={
-                  isExtremeFloor ? 'text-[#F0C66A]' : 'text-[#77D8D5]'
-                }
-                barTheme={isExtremeFloor ? 'extreme' : 'classic'}
-              />
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex-1 min-w-0">
+                  <LocalCountdownDisplay
+                    resetKey={timerResetKey}
+                    isRunning={isTimerRunning}
+                    isWaiting={waitingForNextFloor}
+                    suppressUrgent={suppressUrgent}
+                    remainingMsRef={remainingMsRef}
+                    onTimeout={handleTimeout}
+                    onUrgentChange={setIsTimerUrgent}
+                    headerLeft={countdownHeaderLeft}
+                    timerTextClass={
+                      isExtremeFloor ? 'text-[#F0C66A]' : 'text-[#77D8D5]'
+                    }
+                    barTheme={isExtremeFloor ? 'extreme' : 'classic'}
+                  />
+                </div>
+                {!isDesktopLg && (
+                  <div className="shrink-0 self-start">
+                    <TowerSealedAnswersWidget
+                      items={sealedItems}
+                      variant="mobile"
+                      isKeyboardOpen={isKeyboardOpen}
+                    />
+                  </div>
+                )}
+              </div>
 
               {waitingForNextFloor ? (
                 <div
                   data-testid="forging-next-floor"
-                  className="my-12 flex flex-col items-center justify-center text-center"
+                  className="my-8 flex flex-col items-center justify-center text-center"
                 >
                   <PixelIcon
                     name="hourglass"
@@ -981,10 +1003,10 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
               ) : currentQuestion ? (
                 <>
                   {/* Protagonist Question Text inside Recessed Dialogue Box */}
-                  <div className="rpg-inset landscape-compact-question mt-3 mb-3.5 sm:mt-5 sm:mb-5 lg:mt-6 lg:mb-6 min-h-[76px] sm:min-h-[112px] lg:min-h-[128px] flex items-center px-3.5 py-3 sm:px-5 sm:py-5">
+                  <div className="rpg-inset landscape-compact-question mt-2.5 mb-3 sm:mt-3.5 sm:mb-4 flex items-center px-3.5 py-2.5 sm:px-4 sm:py-3.5">
                     <h1
                       data-testid="question-prompt"
-                      className="font-pixel-body text-[18px] sm:text-[24px] lg:text-[26px] font-bold leading-[1.35] sm:leading-[1.42] text-[#FFFDF7]"
+                      className="font-pixel-body text-[15px] sm:text-[18px] font-bold leading-snug text-[#FFFDF7]"
                     >
                       {currentQuestion.prompt}
                     </h1>
@@ -1000,16 +1022,18 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
                       Escribe tu respuesta para el{' '}
                       {isInfinite ? 'piso' : 'nivel'} {currentQuestion.level}
                     </label>
-                    <div className="flex flex-col gap-2.5 sm:gap-3 sm:flex-row">
+                    <div className="flex flex-col gap-2 sm:flex-row">
                       <input
                         ref={inputRef}
                         id="answer-input"
+                        data-correct={feedback.type === 'accepted' ? 'true' : 'false'}
                         type="text"
                         enterKeyHint="send"
                         autoComplete="off"
                         autoCorrect="off"
                         spellCheck={false}
-                        disabled={isValidating || isTransitioning || isPaused}
+                        readOnly={feedback.type === 'accepted'}
+                        disabled={isValidating || (isTransitioning && feedback.type !== 'accepted') || isPaused}
                         aria-invalid={isInputInvalid || undefined}
                         aria-describedby="gameplay-feedback-banner"
                         value={inputValue}
@@ -1025,19 +1049,23 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
                           }
                         }}
                         placeholder="Escribe tu respuesta..."
-                        className={`rpg-input min-h-[50px] sm:min-h-[54px] flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
+                        className={`min-h-[46px] sm:min-h-[50px] flex-1 px-3.5 py-2 text-base sm:text-lg font-semibold transition-colors duration-200 disabled:opacity-60 ${
+                          feedback.type === 'accepted'
+                            ? 'border-2 border-[#166534] bg-[#86EFAC] font-bold text-[#080B16] shadow-[inset_2px_2px_0_rgba(255,255,255,0.45)]'
+                            : `rpg-input ${inputStateClass}`
+                        }`}
                       />
 
                       <button
                         type="submit"
                         disabled={isValidating || isTransitioning || isPaused}
-                        className="rpg-btn rpg-btn-gold min-h-[48px] sm:min-h-[52px] px-5 py-2.5 sm:py-3 font-pixel-title text-xs sm:text-sm tracking-wider shrink-0"
+                        className="rpg-btn rpg-btn-gold min-h-[46px] sm:min-h-[50px] px-4 py-2 font-pixel-title text-xs tracking-wider shrink-0"
                       >
                         {isValidating ? (
                           <>
                             <PixelIcon
                               name="hourglass"
-                              size={18}
+                              size={16}
                               tone="dark"
                               className="animate-px-float"
                             />
@@ -1046,142 +1074,73 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
                         ) : (
                           <>
                             CONFIRMAR
-                            <PixelIcon name="send" size={16} tone="dark" />
+                            <PixelIcon name="send" size={15} tone="dark" />
                           </>
                         )}
                       </button>
                     </div>
+                    <div className="mt-1.5 flex justify-end">
+                      <button
+                        type="button"
+                        data-testid="classic-surrender-btn"
+                        disabled={isValidating || isTransitioning || isPaused}
+                        onClick={() => setConfirmSurrenderOpen(true)}
+                        className="px-1 py-0.5 font-pixel-title text-[11px] uppercase tracking-wider text-[#F2ACA6] transition-colors hover:text-[#FF7A7A] disabled:opacity-40"
+                      >
+                        Rendirse
+                      </button>
+                    </div>
                   </form>
 
-                  {/* Inline Retro RPG Status Feedback Banner */}
-                  <div
-                    id="gameplay-feedback-banner"
-                    aria-live="polite"
-                    className="mt-3 sm:mt-4 min-h-[44px] sm:min-h-[48px] flex items-center"
-                  >
-                    {feedback.type === 'accepted' && (
-                      <div className="rpg-panel-green flex w-full items-center justify-between gap-3 px-4 py-2.5 text-sm sm:text-base text-[#7FB5A4]">
-                        <span className="flex items-center gap-2.5 font-bold text-[#F2E8D5]">
-                          <PixelIcon name="check" size={18} />
-                          {feedback.message}
-                        </span>
-                        <span className="flex items-center gap-1 font-pixel-hud text-2xl leading-none text-[#F0C66A] whitespace-nowrap">
-                          <PixelIcon name="arrowUp" size={16} />+
-                          {feedback.points} PTS
-                        </span>
-                      </div>
-                    )}
-
-                    {feedback.type === 'invalid' && (
-                      <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#F2ACA6]">
-                        <PixelIcon name="cross" size={18} />
-                        <span>{feedback.message}</span>
-                      </div>
-                    )}
-
-                    {feedback.type === 'duplicate' && (
-                      <div className="rpg-panel-gold flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#FCE6A6]">
-                        <PixelIcon name="alert" size={18} />
-                        <span>{feedback.message}</span>
-                      </div>
-                    )}
-
-                    {feedback.type === 'error' && (
-                      <div className="rpg-panel-cyan flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#77D8D5]">
-                        <PixelIcon name="alert" size={18} />
-                        <span>{feedback.message}</span>
-                      </div>
-                    )}
-
-                    {feedback.type === 'timeout' && (
-                      <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-bold text-[#F2ACA6]">
-                        <PixelIcon name="clock" size={18} />
-                        <span>{feedback.message}</span>
-                      </div>
-                    )}
-
-                    {feedback.type === 'idle' && (
-                      <p className="font-pixel-body text-sm leading-relaxed text-[#C4D0E5]">
-                        {isInfinite
-                          ? isExtremeFloor
-                            ? 'Zona de Trampa Extrema (piso 11+): preguntas cerradas con un máximo de 1–2 respuestas restantes.'
-                            : activeFloorNumber >= 7
-                              ? 'Zona de Acorralamiento (pisos 7–10): preguntas específicas con solo 1–3 respuestas válidas sin usar.'
-                              : 'Pisos 1–7 del banco curado · Desde el piso 8 la IA forja trampas con tus respuestas selladas.'
-                          : activeFloorNumber === 7
-                            ? 'Cima cerrada: pregunta predictiva basada en tus 6 respuestas previas (1–3 salidas posibles).'
-                            : 'Recuerda: ninguna respuesta sellada podrá repetirse en niveles superiores.'}
-                      </p>
-                    )}
-                  </div>
+                  {/* Error / Duplicate / Timeout Inline Feedback ONLY (accepted shows exclusively in green input!) */}
+                  {feedback.type !== 'idle' && feedback.type !== 'accepted' && (
+                    <div
+                      id="gameplay-feedback-banner"
+                      aria-live="polite"
+                      className="mt-2.5 flex items-center"
+                    >
+                      {feedback.type === 'invalid' && (
+                        <div className="rpg-panel-coral flex w-full items-center gap-2 px-3.5 py-2 font-pixel-body text-xs sm:text-sm font-medium text-[#F2ACA6]">
+                          <PixelIcon name="cross" size={16} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+                      {feedback.type === 'duplicate' && (
+                        <div className="rpg-panel-gold flex w-full items-center gap-2 px-3.5 py-2 font-pixel-body text-xs sm:text-sm font-medium text-[#FCE6A6]">
+                          <PixelIcon name="alert" size={16} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+                      {feedback.type === 'error' && (
+                        <div className="rpg-panel-cyan flex w-full items-center gap-2 px-3.5 py-2 font-pixel-body text-xs sm:text-sm font-medium text-[#77D8D5]">
+                          <PixelIcon name="alert" size={16} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+                      {feedback.type === 'timeout' && (
+                        <div className="rpg-panel-coral flex w-full items-center gap-2 px-3.5 py-2 font-pixel-body text-xs sm:text-sm font-bold text-[#F2ACA6]">
+                          <PixelIcon name="clock" size={16} />
+                          <span>{feedback.message}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : null}
             </section>
 
-            {/* CENTER SPINE (Desktop): Reactive 7-Level Pixel Pagoda Tower (mounted only at lg+) */}
+            {/* DESKTOP RIGHT PANEL: RESPUESTAS SELLADAS */}
             {isDesktopLg && (
-              <div className="hidden lg:flex lg:justify-center">
-                <TowerVisual
-                  tiers={towerTiers}
-                  variant="vertical"
-                  gameMode={gameMode}
-                  topicId={topic.id}
-                  activeAvatarId={activeAvatarId}
-                  isUrgent={isUrgent}
-                  totalCompletedCount={completedTotal}
-                  bestInfiniteFloor={infiniteBestFloor}
-                  ascendingLevel={ascendingLevel}
-                  celebrateSummit={celebrateSummit}
+              <div data-testid="used-answers-list">
+                <TowerSealedAnswersWidget
+                  items={sealedItems}
+                  variant="desktop"
+                  emptyLabel="Aún no has sellado ninguna respuesta. Las que aciertes quedarán bloqueadas aquí."
                 />
               </div>
             )}
-
-            {/* RIGHT LEDGER: Sealed / Used Answers Scroll */}
-            <section
-              aria-label="Respuestas utilizadas en esta partida"
-              className="rpg-panel-dark p-4 sm:p-5"
-            >
-              <div className="flex items-center justify-between border-b-2 border-[#394D70] pb-2.5">
-                <h2 className="font-pixel-title text-xs tracking-wider text-[#F0C66A] px-text-shadow">
-                  SELLADAS
-                </h2>
-                <span className="font-pixel-hud text-xl leading-none text-[#77D8D5]">
-                  {isInfinite
-                    ? `${usedAnswers.length} BLOQ.`
-                    : `${usedAnswers.length}/7`}
-                </span>
-              </div>
-
-              {usedAnswers.length === 0 ? (
-                <p className="mt-4 font-pixel-body text-sm leading-relaxed text-[#C4D0E5]">
-                  Aún no has sellado ninguna respuesta. Las que aciertes aparecerán aquí y quedarán bloqueadas hasta el final.
-                </p>
-              ) : (
-                <ul
-                  data-testid="used-answers-list"
-                  className="mt-3.5 max-h-[360px] space-y-2 overflow-y-auto pr-1"
-                >
-                  {displayedUsedAnswers.map((item) => (
-                    <li
-                      key={`${item.level}-${item.canonicalId}`}
-                      className="rpg-inset flex items-center justify-between gap-2 px-3 py-2 text-sm"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-pixel-hud text-lg leading-none text-[#C9ADF0] shrink-0">
-                          {isInfinite ? `P${item.level}` : `N${item.level}`}
-                        </span>
-                        <span className="truncate font-pixel-body text-sm font-semibold text-[#F2E8D5]">
-                          {item.canonicalName}
-                        </span>
-                      </div>
-                      <PixelIcon name="lock" size={14} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
           </div>
-        )}
+        ) : null}
       </main>
 
       {/* Retro RPG Pause Dialogue Modal */}
@@ -1291,6 +1250,69 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
                   Volver al menú principal
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmSurrenderOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar rendición"
+          data-testid="classic-surrender-confirm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B16]/80 px-4"
+        >
+          <div className="rpg-panel max-w-md border-[#E15759] bg-[#151B32] p-5 text-center">
+            <h2 className="font-pixel-title text-sm text-[#F2ACA6]">
+              ¿SEGURO QUE QUIERES RENDIRTE?
+            </h2>
+            <p className="mt-2.5 font-pixel-body text-sm text-[#D8CCB6]">
+              Si te rindes ahora, terminará tu ascenso actual y pasarás a la pantalla de resultados.
+            </p>
+            <div className="mt-4 flex justify-center gap-3">
+              <button
+                type="button"
+                data-testid="classic-surrender-cancel-btn"
+                onClick={() => setConfirmSurrenderOpen(false)}
+                className="rpg-btn rpg-btn-slate px-4 py-2 font-pixel-title text-xs"
+              >
+                CANCELAR
+              </button>
+              <button
+                type="button"
+                data-testid="classic-surrender-confirm-btn"
+                onClick={() => {
+                  setConfirmSurrenderOpen(false);
+                  if (!currentQuestion) {
+                    onExitToMenu();
+                    return;
+                  }
+                  const alreadyRecorded = outcomes.some(
+                    (o) => o.level === currentQuestion.level
+                  );
+                  const finalOutcomes: LevelOutcome[] = !alreadyRecorded
+                    ? [
+                        ...outcomes,
+                        {
+                          level: currentQuestion.level,
+                          prompt: currentQuestion.prompt,
+                          difficulty: currentQuestion.difficulty,
+                          status: 'failed',
+                          timeUsedSeconds: 0,
+                          timeRemainingSeconds: 0,
+                          basePoints: 0,
+                          speedBonus: 0,
+                          totalPoints: 0,
+                          attempts: attemptsOnLevel,
+                        },
+                      ]
+                    : outcomes;
+                  finalizeMatch(finalOutcomes, usedAnswers);
+                }}
+                className="rpg-btn rpg-btn-danger px-4 py-2 font-pixel-title text-xs"
+              >
+                SÍ, RENDIRSE
+              </button>
             </div>
           </div>
         </div>

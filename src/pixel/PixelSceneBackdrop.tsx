@@ -39,6 +39,8 @@ interface PixelSceneBackdropProps {
   variant: PixelSceneVariant;
   /** Optional extra darkness scrim when text legibility needs higher contrast */
   dimLevel?: 'light' | 'medium' | 'deep';
+  /** Positioning mode: 'fixed' (default full-viewport) or 'absolute' (contained inside embedded TowerScene) */
+  positioning?: 'fixed' | 'absolute';
 }
 
 interface StarParticle {
@@ -130,6 +132,7 @@ function createSceneParticles(variant: PixelSceneVariant) {
 const PixelSceneBackdropInner: React.FC<PixelSceneBackdropProps> = ({
   variant,
   dimLevel = variant === 'arena' ? 'deep' : variant === 'select' ? 'medium' : 'light',
+  positioning = 'fixed',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -244,7 +247,7 @@ const PixelSceneBackdropInner: React.FC<PixelSceneBackdropProps> = ({
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#101426]"
+      className={`pointer-events-none ${positioning} inset-0 z-0 overflow-hidden bg-[#101426]`}
     >
       {!imgFailed ? (
         <picture className="block h-full w-full">

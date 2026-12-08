@@ -14,6 +14,10 @@ import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 interface TopicSelectorProps {
   gameMode: GameMode;
   versusNames?: { redName: string; blueName: string };
+  activeAvatarId?: string;
+  unlockedAvatarIds?: readonly string[];
+  onSelectAvatar?: (avatarId: string) => void;
+  onOpenAvatars?: () => void;
   onOpenRoulette?: () => void;
   onSelectTopic: (topic: TopicDefinition) => void;
   onBack: () => void;
@@ -27,6 +31,10 @@ const TOPIC_TABS: readonly TopicMode[] = ['franchise', 'category'];
 export const TopicSelector: React.FC<TopicSelectorProps> = ({
   gameMode,
   versusNames,
+  activeAvatarId,
+  unlockedAvatarIds,
+  onSelectAvatar,
+  onOpenAvatars,
   onOpenRoulette,
   onSelectTopic,
   onBack,

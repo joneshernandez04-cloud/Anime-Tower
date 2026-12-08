@@ -18,7 +18,7 @@ const gokuSpritesheetUrl = new URL('../assets/avatars/goku_saiyan/spritesheet.pn
 const vegetaPortraitUrl = new URL('../assets/avatars/vegeta_prince/portrait.png', import.meta.url).href;
 const vegetaSpritesheetUrl = new URL('../assets/avatars/vegeta_prince/spritesheet.png', import.meta.url).href;
 
-export type AvatarAnimationName = 'idle' | 'climb' | 'land' | 'victory';
+export type AvatarAnimationName = 'idle' | 'climb' | 'land' | 'victory' | 'defeat';
 
 export type AvatarFranchiseId = 'original' | 'one-piece' | 'dragon-ball' | 'naruto';
 
@@ -109,7 +109,9 @@ export interface AvatarSpritesheetSpec {
   anchor: AvatarPoint;
   /** Visual body height (px) excluding upper vertical action headroom (defaults to frameWidth) */
   visualBodyHeight?: number;
-  animations: Record<AvatarAnimationName, AvatarAnimationSpec>;
+  animations: Record<'idle' | 'climb' | 'land' | 'victory', AvatarAnimationSpec> & {
+    defeat?: AvatarAnimationSpec;
+  };
 }
 
 export interface AvatarPreviewProfile {

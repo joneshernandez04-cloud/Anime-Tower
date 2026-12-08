@@ -60,8 +60,12 @@ import {
   SurvivalRouletteStage,
   type SurvivalCasualtyNotice,
 } from './SurvivalRouletteStage';
-import { TopicIntroCover } from './TopicIntroCover';
-import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+import { TowerCinematicIntro } from './tower/TowerCinematicIntro';
+import { TowerScene, type TowerSceneParticipant } from './tower/TowerScene';
+import {
+  TowerSealedAnswersWidget,
+  type SealedAnswerItem,
+} from './tower/TowerSealedAnswersWidget';
 
 interface SurvivalPlayScreenProps {
   config: SurvivalConfig;
@@ -112,6 +116,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   const [activePlayerIndex, setActivePlayerIndex] = useState(0);
   const [roundNumber, setRoundNumber] = useState(1);
   const [phase, setPhase] = useState<SurvivalPhase>('roulette');
+  const [confirmSurrenderOpen, setConfirmSurrenderOpen] = useState(false);
   const [handoffReadyUnlocked, setHandoffReadyUnlocked] = useState(true);
 
   const [currentTopic, setCurrentTopic] = useState<TopicDefinition | null>(null);
@@ -132,6 +137,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   const [inputValue, setInputValue] = useState('');
   const [isValidating, setIsValidating] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
+  const [isCardDismissedForAscent, setIsCardDismissedForAscent] = useState(false);
   const [ascendingLevel, setAscendingLevel] = useState<number | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const [shakeTrigger, setShakeTrigger] = useState(0);
@@ -149,12 +155,13 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const pauseDialogRef = useRef<HTMLDivElement | null>(null);
-  const { ensureFormVisible } = useMobileKeyboardViewport(formRef);
+  const { isKeyboardOpen, keyboardInset, ensureFormVisible } = useMobileKeyboardViewport(formRef);
   const refocusAfterValidationRef = useRef<'none' | 'focus' | 'select'>('none');
   const readyBtnRef = useRef<HTMLButtonElement | null>(null);
   const remainingMsRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS * 1000);
   const finishedRef = useRef(false);
   const transitionTimeoutRef = useRef<number | null>(null);
+  const climbStartTimeoutRef = useRef<number | null>(null);
   const handoffDebounceRef = useRef<number | null>(null);
   const prefetchInFlightRef = useRef(false);
   const towerSessionRef = useRef(0);
@@ -204,6 +211,9 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
       if (transitionTimeoutRef.current !== null) {
         window.clearTimeout(transitionTimeoutRef.current);
       }
+      if (climbStartTimeoutRef.current !== null) {
+        window.clearTimeout(climbStartTimeoutRef.current);
+      }
       if (handoffDebounceRef.current !== null) {
         window.clearTimeout(handoffDebounceRef.current);
       }
@@ -220,6 +230,10 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     if (transitionTimeoutRef.current !== null) {
       window.clearTimeout(transitionTimeoutRef.current);
       transitionTimeoutRef.current = null;
+    }
+    if (climbStartTimeoutRef.current !== null) {
+      window.clearTimeout(climbStartTimeoutRef.current);
+      climbStartTimeoutRef.current = null;
     }
     if (handoffDebounceRef.current !== null) {
       window.clearTimeout(handoffDebounceRef.current);
@@ -246,6 +260,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     setInputValue('');
     setIsValidating(false);
     setIsTransitioning(false);
+    setIsCardDismissedForAscent(false);
     setAscendingLevel(null);
     setIsPaused(false);
     setFeedback({ type: 'idle' });
@@ -600,6 +615,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
         setInputValue('');
         setFeedback({ type: 'idle' });
         setAscendingLevel(null);
+        setIsCardDismissedForAscent(false);
         setIsTransitioning(false);
         setPhase('roulette');
       }, 1050);
@@ -775,10 +791,10 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     ]);
 
     setIsTransitioning(true);
-    setAscendingLevel(currentQuestion.level);
+    setInputValue(verdict.canonicalAnswer);
     setFeedback({
       type: 'accepted',
-      message: `Sellada por ${activePlayer.name} (${activeSeat.code}): ${verdict.canonicalAnswer}`,
+      message: verdict.canonicalAnswer,
       points: scoreBreakdown.totalPoints,
     });
     soundEngine.play('correct');
@@ -788,28 +804,35 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
     const clearedName = activePlayer.name;
     const nextIdx = getNextLivingPlayerIndex(updatedPlayers, activePlayerIndex);
 
-    transitionTimeoutRef.current = window.setTimeout(() => {
+    // Fase 1: Campo verde claro con respuesta canónica (950 ms) → Fase 2: ocultar tarjeta y escalar (1050 ms)
+    climbStartTimeoutRef.current = window.setTimeout(() => {
+      setIsCardDismissedForAscent(true);
+      setAscendingLevel(clearedLevel);
       soundEngine.play('levelUp');
-      setLastClearedRecap({
-        level: clearedLevel,
-        playerSlot: clearedSlot,
-        playerName: clearedName,
-        answer: verdict.canonicalAnswer,
-        points: scoreBreakdown.totalPoints,
-      });
-      setCurrentIndex((prev) => prev + 1);
-      setActivePlayerIndex(nextIdx);
-      resetFloorTimer();
-      setInputValue('');
-      setFeedback({ type: 'idle' });
-      setAscendingLevel(null);
-      setIsTransitioning(false);
-      setPhase('handoff');
-      setHandoffReadyUnlocked(false);
-      handoffDebounceRef.current = window.setTimeout(() => {
-        setHandoffReadyUnlocked(true);
-      }, 260);
-    }, 760);
+
+      transitionTimeoutRef.current = window.setTimeout(() => {
+        setLastClearedRecap({
+          level: clearedLevel,
+          playerSlot: clearedSlot,
+          playerName: clearedName,
+          answer: verdict.canonicalAnswer,
+          points: scoreBreakdown.totalPoints,
+        });
+        setCurrentIndex((prev) => prev + 1);
+        setActivePlayerIndex(nextIdx);
+        resetFloorTimer();
+        setInputValue('');
+        setFeedback({ type: 'idle' });
+        setAscendingLevel(null);
+        setIsCardDismissedForAscent(false);
+        setIsTransitioning(false);
+        setPhase('handoff');
+        setHandoffReadyUnlocked(false);
+        handoffDebounceRef.current = window.setTimeout(() => {
+          setHandoffReadyUnlocked(true);
+        }, 260);
+      }, 1050);
+    }, 950);
   };
 
   const handleForfeitTurn = () => {
@@ -819,31 +842,19 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
 
   const activeFloorNumber = currentIndex + 1;
   const activeTrapTier = getInfiniteTrapTier(activeFloorNumber);
-  const completedInTower = towerFloors.filter(
-    (f) => f.status === 'completed'
-  ).length;
 
-  const towerTiers: TowerTierInfo[] = useMemo(() => {
-    const floorMap = new Map(towerFloors.map((f) => [f.level, f]));
-    const windowStart = Math.max(1, activeFloorNumber - 4);
-    return Array.from({ length: TOTAL_TOWER_LEVELS }, (_, idx) => {
-      const level = windowStart + idx;
-      const done = floorMap.get(level);
-      let status: TowerLevelStatus = 'locked';
-      if (done?.status === 'completed') status = 'completed';
-      else if (done?.status === 'failed') status = 'failed';
-      else if (level === activeFloorNumber) status = 'active';
-      return {
-        level,
-        status,
-        answer: done?.answer,
-        playerCode: done ? SURVIVAL_SEAT_META[done.playerSlot].code : undefined,
-      };
-    });
-  }, [towerFloors, activeFloorNumber]);
-
-  const displayedUsedAnswers = useMemo(
-    () => [...usedAnswers].reverse(),
+  const sealedAnswerItems: SealedAnswerItem[] = useMemo(
+    () =>
+      usedAnswers.map((item) => {
+        const seat = SURVIVAL_SEAT_META[item.playerSlot];
+        return {
+          key: `${item.level}-${item.canonicalId}`,
+          canonicalName: item.canonicalName,
+          floor: item.level,
+          tagLabel: `${seat.code} · ${item.playerName}`,
+          tagColorHex: seat.borderHex,
+        };
+      }),
     [usedAnswers]
   );
 
@@ -903,12 +914,35 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
         ? 'rpg-input-accepted'
         : '';
 
+  const survivalParticipants: TowerSceneParticipant[] = useMemo(
+    () =>
+      players.map((p, idx) => {
+        const seat = SURVIVAL_SEAT_META[p.slot] ?? SURVIVAL_SEAT_META[0];
+        const isActive = idx === activePlayerIndex;
+        return {
+          id: p.id,
+          name: p.name,
+          avatarId: p.avatarId || 'classic_climber',
+          floor: isActive && ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber,
+          ascendingFromFloor: isActive ? ascendingLevel : null,
+          ascentTriggerKey: isActive ? (ascendingLevel ?? 0) : 0,
+          eliminated: p.eliminated,
+          isLocal: isActive,
+          accentHex: seat.borderHex,
+        };
+      }),
+    [players, activePlayerIndex, ascendingLevel, activeFloorNumber]
+  );
+
   if (phase === 'intro' && currentTopic) {
     return (
-      <TopicIntroCover
+      <TowerCinematicIntro
+        topicId={currentTopic.id}
         topic={currentTopic}
+        mode="infinite"
         modeLabel={`Supervivencia · Ronda ${roundNumber}`}
         source="roulette"
+        participants={survivalParticipants.map((p) => ({ ...p, floor: 1, ascendingFromFloor: null }))}
         starterNote={`Abre el piso 1: ${activePlayer.name}`}
         onComplete={() => setPhase('handoff')}
       />
@@ -916,8 +950,25 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   }
 
   return (
-    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
-      <PixelSceneBackdrop variant="arena" dimLevel="deep" />
+    <div className="app-screen-shell relative w-full overflow-hidden bg-[#101426] text-[#F2E8D5] flex flex-col">
+      {phase === 'roulette' || !currentTopic ? (
+        <PixelSceneBackdrop variant="arena" dimLevel="deep" />
+      ) : (
+        /* Shared Full-Bleed Monumental TowerScene (siempre montada, independiente del teclado móvil) */
+        <div className="absolute inset-0 z-0">
+          <TowerScene
+            topicId={currentTopic.id}
+            mode="infinite"
+            participants={survivalParticipants}
+            focusFloor={ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber}
+            cameraMode="zoom"
+            layout="stage"
+            showBackdrop
+            isUrgent={isUrgent}
+            testId="survival-tower-scene"
+          />
+        </div>
+      )}
 
       {/* Top Survival HUD Bar */}
       <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-3.5 py-2 sm:px-8 sm:py-2.5">
@@ -1054,7 +1105,18 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
       </header>
 
       {/* Main Arena Stage */}
-      <main className="keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-start lg:justify-center px-3.5 py-3 sm:px-8 sm:py-6">
+      <main
+        className={`keyboard-safe-main landscape-compact-main relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col ${
+          phase === 'roulette'
+            ? 'justify-start lg:justify-center'
+            : 'justify-end pb-3 sm:pb-5'
+        } px-3.5 py-3 sm:px-8 sm:py-5`}
+        style={
+          !isDesktopLg && isKeyboardOpen
+            ? { paddingBottom: `${Math.max(12, keyboardInset + 8)}px` }
+            : undefined
+        }
+      >
         {phase !== 'roulette' && (
           <p role="status" aria-live="polite" className="sr-only">
             {phase === 'handoff'
@@ -1064,6 +1126,19 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                 : ''}
           </p>
         )}
+
+        {/* Mobile Respuestas Selladas Drawer (se colapsa automáticamente al abrir teclado) */}
+        {!isDesktopLg && phase !== 'roulette' && (
+          <div className="mb-2 flex justify-end">
+            <TowerSealedAnswersWidget
+              items={sealedAnswerItems}
+              variant="mobile"
+              isKeyboardOpen={isKeyboardOpen}
+              emptyLabel="Aún no hay respuestas selladas en esta torre."
+            />
+          </div>
+        )}
+
         {phase === 'roulette' ? (
           <SurvivalRouletteStage
             roundNumber={roundNumber}
@@ -1075,29 +1150,13 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
             onTopicConfirmed={handleTopicConfirmed}
           />
         ) : (
-          <div className="flex flex-col gap-3 sm:gap-5 lg:grid lg:grid-cols-[minmax(0,1.42fr)_230px_minmax(240px,0.75fr)] lg:items-center lg:gap-7">
-            {/* Mobile Compact Horizontal Pagoda (mounted only below lg breakpoint) */}
-            {!isDesktopLg && (
-              <div className="lg:hidden">
-                <TowerVisual
-                  tiers={towerTiers}
-                  variant="horizontal"
-                  gameMode="survival"
-                  topicId={currentTopic?.id}
-                  activePlayerColor={activeSeat.borderHex}
-                  isUrgent={isUrgent}
-                  totalCompletedCount={completedInTower}
-                  ascendingLevel={ascendingLevel}
-                />
-              </div>
-            )}
-
-            {/* LEFT STAGE: Handoff OR Active Turn */}
+          <div className="relative flex w-full flex-col items-center gap-3 lg:flex-row lg:items-end lg:justify-between lg:gap-6">
+            {/* LEFT / BOTTOM STAGE: Handoff OR Active Turn (oculta al iniciar escalado) */}
             {phase === 'handoff' ? (
               <section
                 data-testid="survival-handoff-panel"
                 aria-label="Pase de turno"
-                className={`flex flex-col justify-between p-4 sm:p-7 ${activeSeat.panelClass}`}
+                className={`flex w-full max-w-[660px] flex-col justify-between p-4 sm:p-6 bg-[#151B32]/92 backdrop-blur-[2px] ${activeSeat.panelClass}`}
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1204,10 +1263,10 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                   </span>
                 </div>
               </section>
-            ) : (
+            ) : !isCardDismissedForAscent ? (
               <section
                 aria-label="Turno activo de Supervivencia"
-                className={`flex flex-col p-3.5 sm:p-6 lg:p-7 ${activeSeat.panelClass}`}
+                className={`flex w-full max-w-[660px] flex-col p-3.5 sm:p-5 lg:p-6 bg-[#151B32]/92 backdrop-blur-[2px] ${activeSeat.panelClass}`}
               >
                 {/* Active Player Header + Isolated 30s Countdown */}
                 <LocalCountdownDisplay
@@ -1269,12 +1328,15 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                           autoComplete="off"
                           autoCorrect="off"
                           spellCheck={false}
-                          disabled={isValidating || isTransitioning || isPaused}
+                          disabled={isValidating || (isTransitioning && feedback.type !== 'accepted') || isPaused}
+                          readOnly={feedback.type === 'accepted'}
+                          data-correct={feedback.type === 'accepted' ? 'true' : undefined}
                           aria-invalid={isInputInvalid || undefined}
                           aria-describedby="survival-feedback-banner"
                           value={inputValue}
                           onFocus={ensureFormVisible}
                           onChange={(e) => {
+                            if (feedback.type === 'accepted') return;
                             setInputValue(e.target.value);
                             if (
                               feedback.type === 'invalid' ||
@@ -1285,7 +1347,11 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                             }
                           }}
                           placeholder={`Respuesta de ${activePlayer.name}...`}
-                          className={`rpg-input min-h-[50px] sm:min-h-[54px] flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-xl font-semibold disabled:opacity-60 ${inputStateClass}`}
+                          className={`min-h-[50px] sm:min-h-[54px] flex-1 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-xl font-semibold transition-colors duration-200 disabled:opacity-60 ${
+                            feedback.type === 'accepted'
+                              ? 'border-2 border-[#166534] bg-[#86EFAC] font-bold text-[#080B16] shadow-[inset_2px_2px_0_rgba(255,255,255,0.45)]'
+                              : `rpg-input ${inputStateClass}`
+                          }`}
                         />
 
                         <button
@@ -1311,136 +1377,81 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                           )}
                         </button>
                       </div>
+                      <div className="mt-1.5 flex justify-end">
+                        <button
+                          type="button"
+                          data-testid="survival-surrender-btn"
+                          disabled={isValidating || isTransitioning || isPaused}
+                          onClick={() => setConfirmSurrenderOpen(true)}
+                          className="px-1 py-0.5 font-pixel-title text-[11px] uppercase tracking-wider text-[#F2ACA6] transition-colors hover:text-[#FF7A7A] disabled:opacity-40"
+                        >
+                          Rendirse
+                        </button>
+                      </div>
                     </form>
 
-                    {/* Feedback Banner */}
-                    <div
-                      id="survival-feedback-banner"
-                      aria-live="polite"
-                      className="mt-3 sm:mt-4 min-h-[44px] sm:min-h-[48px] flex items-center"
-                    >
-                      {feedback.type === 'accepted' && (
-                        <div className="rpg-panel-green flex w-full items-center justify-between gap-3 px-4 py-2.5 text-sm sm:text-base">
-                          <span className="flex items-center gap-2.5 font-bold text-[#F2E8D5]">
-                            <PixelIcon name="check" size={18} />
-                            {feedback.message}
-                          </span>
-                          <span className="flex items-center gap-1 font-pixel-hud text-2xl leading-none text-[#F0C66A] whitespace-nowrap">
-                            <PixelIcon name="arrowUp" size={16} />+
-                            {feedback.points} PTS
-                          </span>
-                        </div>
-                      )}
+                    {/* Feedback Banner (en respuesta correcta solo se ilumina el input en verde claro) */}
+                    {feedback.type !== 'accepted' && (
+                      <div
+                        id="survival-feedback-banner"
+                        aria-live="polite"
+                        className="mt-3 sm:mt-4 min-h-[40px] sm:min-h-[44px] flex items-center"
+                      >
+                        {feedback.type === 'invalid' && (
+                          <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#F2ACA6]">
+                            <PixelIcon name="cross" size={18} />
+                            <span>{feedback.message}</span>
+                          </div>
+                        )}
 
-                      {feedback.type === 'invalid' && (
-                        <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#F2ACA6]">
-                          <PixelIcon name="cross" size={18} />
-                          <span>{feedback.message}</span>
-                        </div>
-                      )}
+                        {feedback.type === 'duplicate' && (
+                          <div
+                            data-testid="survival-duplicate-banner"
+                            className="rpg-panel-gold flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#FCE6A6]"
+                          >
+                            <PixelIcon name="alert" size={18} />
+                            <span>{feedback.message}</span>
+                          </div>
+                        )}
 
-                      {feedback.type === 'duplicate' && (
-                        <div
-                          data-testid="survival-duplicate-banner"
-                          className="rpg-panel-gold flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#FCE6A6]"
-                        >
-                          <PixelIcon name="alert" size={18} />
-                          <span>{feedback.message}</span>
-                        </div>
-                      )}
+                        {feedback.type === 'error' && (
+                          <div className="rpg-panel-cyan flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#77D8D5]">
+                            <PixelIcon name="alert" size={18} />
+                            <span>{feedback.message}</span>
+                          </div>
+                        )}
 
-                      {feedback.type === 'error' && (
-                        <div className="rpg-panel-cyan flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-medium text-[#77D8D5]">
-                          <PixelIcon name="alert" size={18} />
-                          <span>{feedback.message}</span>
-                        </div>
-                      )}
+                        {feedback.type === 'timeout' && (
+                          <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-bold text-[#F2ACA6]">
+                            <PixelIcon name="heartEmpty" size={18} />
+                            <span>{feedback.message}</span>
+                          </div>
+                        )}
 
-                      {feedback.type === 'timeout' && (
-                        <div className="rpg-panel-coral flex w-full items-center gap-2.5 px-4 py-2.5 font-pixel-body text-sm sm:text-base font-bold text-[#F2ACA6]">
-                          <PixelIcon name="heartEmpty" size={18} />
-                          <span>{feedback.message}</span>
-                        </div>
-                      )}
-
-                      {feedback.type === 'idle' && (
-                        <p className="font-pixel-body text-sm text-[#AEBAD0]">
-                          Responde antes de los 30s para pasar el turno. Si se agota el tiempo pierdes 1 vida y la ruleta sortea una nueva torre.
-                        </p>
-                      )}
-                    </div>
+                        {feedback.type === 'idle' && (
+                          <p className="font-pixel-body text-sm text-[#AEBAD0]">
+                            Responde antes de los 30s para pasar el turno. Si se agota el tiempo pierdes 1 vida y la ruleta sortea una nueva torre.
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </>
                 ) : null}
               </section>
+            ) : (
+              <div className="w-full max-w-[660px]" aria-hidden="true" />
             )}
 
-            {/* CENTER VERTICAL PAGODA (mounted only at lg+) */}
+            {/* DESKTOP SHARED SEALED LEDGER FOR CURRENT TOWER */}
             {isDesktopLg && (
-              <div className="hidden lg:flex lg:justify-center">
-                <TowerVisual
-                  tiers={towerTiers}
-                  variant="vertical"
-                  gameMode="survival"
-                  topicId={currentTopic?.id}
-                  activePlayerColor={activeSeat.borderHex}
-                  isUrgent={isUrgent}
-                  totalCompletedCount={completedInTower}
-                  ascendingLevel={ascendingLevel}
+              <div className="w-[270px] shrink-0">
+                <TowerSealedAnswersWidget
+                  items={sealedAnswerItems}
+                  variant="desktop"
+                  emptyLabel="Aún no hay respuestas selladas en esta torre."
                 />
               </div>
             )}
-
-            {/* RIGHT SHARED SEALED LEDGER FOR CURRENT TOWER */}
-            <aside
-              aria-label="Respuestas selladas en esta torre"
-              className="rpg-panel-dark flex flex-col p-4 sm:p-5 lg:max-h-[500px]"
-            >
-              <div className="flex items-center justify-between gap-2 border-b-2 border-[#394D70] pb-2.5">
-                <span className="inline-flex items-center gap-2 font-pixel-title text-xs text-[#7FB5A4] px-text-shadow">
-                  <PixelIcon name="lock" size={14} />
-                  SELLADAS
-                </span>
-                <span className="font-pixel-hud text-xl leading-none text-[#F0C66A]">
-                  {usedAnswers.length}
-                </span>
-              </div>
-
-              <p className="mt-2 font-pixel-body text-xs sm:text-sm leading-snug text-[#C4D0E5]">
-                Compartidas en la torre actual; se limpian al cambiar de torre.
-              </p>
-
-              <div className="mt-3 flex-1 overflow-y-auto space-y-2 pr-1 max-h-[220px] lg:max-h-[360px]">
-                {displayedUsedAnswers.length === 0 ? (
-                  <div className="rpg-inset px-3 py-4 text-center font-pixel-body text-sm text-[#C4D0E5]">
-                    Aún no hay respuestas selladas en esta torre.
-                  </div>
-                ) : (
-                  displayedUsedAnswers.map((item) => {
-                    const seat = SURVIVAL_SEAT_META[item.playerSlot];
-                    return (
-                      <div
-                        key={`${item.level}-${item.canonicalId}`}
-                        className="rpg-inset flex items-center justify-between gap-2 px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate font-pixel-body text-sm font-bold text-[#F2E8D5]">
-                            {item.canonicalName}
-                          </p>
-                          <p
-                            className={`font-pixel-hud text-base leading-none ${seat.textAccentClass}`}
-                          >
-                            {seat.code} · {item.playerName}
-                          </p>
-                        </div>
-                        <span className="font-pixel-hud text-lg leading-none text-[#F0C66A] shrink-0">
-                          P{item.level}
-                        </span>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </aside>
           </div>
         )}
       </main>
@@ -1519,6 +1530,45 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
                   Cambiar jugadores y vidas
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmSurrenderOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar rendición"
+          data-testid="survival-surrender-confirm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#080B16]/80 px-4"
+        >
+          <div className="rpg-panel max-w-md border-[#E15759] bg-[#151B32] p-5 text-center">
+            <h2 className="font-pixel-title text-sm text-[#F2ACA6]">
+              ¿SEGURO QUE QUIERES RENDIRTE?
+            </h2>
+            <p className="mt-2.5 font-pixel-body text-sm text-[#D8CCB6]">
+              {activePlayer.name} cederá este turno y perderá una vida.
+            </p>
+            <div className="mt-4 flex justify-center gap-3">
+              <button
+                type="button"
+                data-testid="survival-surrender-cancel-btn"
+                onClick={() => setConfirmSurrenderOpen(false)}
+                className="rpg-btn rpg-btn-slate px-4 py-2 font-pixel-title text-xs"
+              >
+                CANCELAR
+              </button>
+              <button
+                type="button"
+                data-testid="survival-surrender-confirm-btn"
+                onClick={() => {
+                  setConfirmSurrenderOpen(false);
+                  handleForfeitTurn();
+                }}
+                className="rpg-btn rpg-btn-danger px-4 py-2 font-pixel-title text-xs"
+              >
+                SÍ, RENDIRSE
+              </button>
             </div>
           </div>
         </div>

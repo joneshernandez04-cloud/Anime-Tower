@@ -187,6 +187,8 @@ export interface GameSettings {
 export interface VersusSessionState {
   redName: string;
   blueName: string;
+  redAvatarId?: string;
+  blueAvatarId?: string;
   redWins: number;
   blueWins: number;
   matchesPlayed: number;
@@ -209,6 +211,8 @@ export interface VersusMatchSummary {
   topicSource: VersusTopicSource;
   redName: string;
   blueName: string;
+  redAvatarId?: string;
+  blueAvatarId?: string;
   winnerTeam: VersusTeam;
   loserTeam: VersusTeam;
   finishReason: 'timeout' | 'forfeit';
@@ -228,6 +232,7 @@ export interface VersusMatchSummary {
 export interface SurvivalConfig {
   playerCount: 2 | 3 | 4;
   playerNames: [string, string, string, string];
+  playerAvatars?: [string, string, string, string];
   initialLives: number; // 1..5, default 3
   poolFilter: RoulettePoolFilter; // default 'all'
   orderMode: SurvivalOrderMode; // default 'ordered'
@@ -237,6 +242,7 @@ export interface SurvivalPlayerState {
   id: string;
   slot: SurvivalSeatSlot;
   name: string;
+  avatarId?: string;
   lives: number;
   maxLives: number;
   eliminated: boolean;

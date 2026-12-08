@@ -254,14 +254,14 @@ describe('Etapa 4 Lote 1 — Estabilidad de formulario, rendición en 2 pasos y 
     vi.advanceTimersByTime(3500);
     expect(onForfeit).toHaveBeenCalledTimes(1);
 
-    // Verify OnlineRoomScreen renders touch-friendly >=44px button and calls forfeitTurn only on confirm
+    // Verify OnlineRoomScreen renders Rendirse button and modal confirmation before calling forfeitTurn
     const onlineSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/OnlineRoomScreen.tsx'),
       'utf8'
     );
-    expect(onlineSrc).toContain('useTwoStepConfirm(3000)');
-    expect(onlineSrc).toContain('min-h-[44px]');
-    expect(onlineSrc).toContain('handleForfeitPress(() => {');
+    expect(onlineSrc).toContain('online-forfeit-btn');
+    expect(onlineSrc).toContain('online-forfeit-confirm-modal');
+    expect(onlineSrc).toContain('online-forfeit-confirm-btn');
     expect(onlineSrc).toContain('clientRef.current?.forfeitTurn();');
   });
 
@@ -422,11 +422,11 @@ describe('Etapa 4 Lote 1 — Estabilidad de formulario, rendición en 2 pasos y 
 
     manager.dispose();
 
-    // Verify backdrop, sprite, and title showcase all subscribe and clean up via shared visibility helper
+    // Verify animated pixel loops subscribe and clean up via shared visibility helper
+    // (TitleScreen now renders static Anime Tower via TowerScene with zero showcase interval)
     const visualFiles = [
       'src/pixel/PixelSceneBackdrop.tsx',
       'src/pixel/PixelSprite.tsx',
-      'src/components/TitleScreen.tsx',
     ];
     for (const relPath of visualFiles) {
       const content = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');

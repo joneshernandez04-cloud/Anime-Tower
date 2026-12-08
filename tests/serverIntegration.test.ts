@@ -349,24 +349,30 @@ describe('Integración local — Servidor Express HTTP y WebSocket (/ws/rooms) c
         'room:state',
         (m) => m.state.phase === 'playing'
       );
-      expect(playingState.state.activeFloorNumber).toBe(1);
-      expect(playingState.state.turnEndsAt).not.toBeNull();
+      expect(playingState.state.versus?.matchPhase).toBe('round_open');
+      expect(playingState.state.versus?.roundEndsAt).not.toBeNull();
 
-      // Enviar respuesta del jugador activo -> aceptada
+      // Enviar respuesta abierta simultánea en Versus -> marcada como sellada sin revelar a rival
       clientA.ws.send(
         JSON.stringify({
-          type: 'room:submit-answer',
+          type: 'versus:submit-answer',
           code: joinedA.code,
           playerId: joinedA.playerId,
           playerToken: joinedA.playerToken,
+          roundId: 1,
           answer: 'Naruto Uzumaki',
         })
       );
       const acceptedState = await clientB.waitForMessage(
         'room:state',
-        (m) => m.state.feedback?.type === 'accepted'
+        (m) =>
+          Boolean(
+            m.state.versus?.players.some(
+              (p) => p.id === joinedA.playerId && p.hasAnsweredCurrentRound
+            )
+          )
       );
-      expect(acceptedState.state.usedAnswers).toHaveLength(1);
+      expect(acceptedState.state.versus?.reveal).toBeNull();
 
       // Desconexión y reconexión con room:rejoin
       await clientB.close();

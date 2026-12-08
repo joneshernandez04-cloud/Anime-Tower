@@ -655,6 +655,7 @@ export function createAnimeTowerServer(
     {
       ip: string;
       accountPlayerId: string | null;
+      unlockedAvatarIds: string[];
       isAlive: boolean;
       cleanedUp: boolean;
       violations: number;
@@ -713,7 +714,10 @@ export function createAnimeTowerServer(
         return;
       }
 
-      const completeUpgrade = (accountPlayerId: string | null) => {
+      const completeUpgrade = (
+        accountPlayerId: string | null,
+        unlockedAvatarIds: string[]
+      ) => {
         if (socket.destroyed) return;
         roomWss.handleUpgrade(request, socket, head, (ws) => {
           // Re-check inside callback to guard against concurrent upgrade races
@@ -726,6 +730,7 @@ export function createAnimeTowerServer(
           socketMeta.set(ws, {
             ip: clientIp,
             accountPlayerId,
+            unlockedAvatarIds,
             isAlive: true,
             cleanedUp: false,
             violations: 0,
@@ -741,23 +746,45 @@ export function createAnimeTowerServer(
         : null;
 
       if (!sessionToken) {
-        completeUpgrade(null);
+        completeUpgrade(null, ['classic_climber']);
         return;
       }
 
-      // Resolve optional authenticated account from HttpOnly cookie with bounded timeout
+      // Resolve optional authenticated account + unlocked avatars from HttpOnly cookie with bounded timeout
       // so DB latency or outage never blocks or breaks guest WebSocket connections.
       void Promise.race([
         authRepo
           .resolveSession(sessionToken)
-          .then((player) => player?.id ?? null)
-          .catch(() => null),
-        new Promise<null>((resolve) => {
-          const t = setTimeout(() => resolve(null), 1500);
+          .then(async (player) => {
+            if (!player) {
+              return { accountPlayerId: null, unlockedAvatarIds: ['classic_climber'] };
+            }
+            try {
+              const eco = await economyRepo.getPlayerEconomyState(player.id);
+              return {
+                accountPlayerId: player.id,
+                unlockedAvatarIds: eco.unlockedAvatarIds,
+              };
+            } catch {
+              return {
+                accountPlayerId: player.id,
+                unlockedAvatarIds: ['classic_climber'],
+              };
+            }
+          })
+          .catch(() => ({
+            accountPlayerId: null,
+            unlockedAvatarIds: ['classic_climber'],
+          })),
+        new Promise<{ accountPlayerId: null; unlockedAvatarIds: string[] }>((resolve) => {
+          const t = setTimeout(
+            () => resolve({ accountPlayerId: null, unlockedAvatarIds: ['classic_climber'] }),
+            1500
+          );
           if (typeof t.unref === 'function') t.unref();
         }),
-      ]).then((accountPlayerId) => {
-        completeUpgrade(accountPlayerId);
+      ]).then(({ accountPlayerId, unlockedAvatarIds }) => {
+        completeUpgrade(accountPlayerId, unlockedAvatarIds);
       });
     } catch {
       socket.destroy();
@@ -879,11 +906,14 @@ export function createAnimeTowerServer(
             {
               mode: msg.mode,
               playerName: msg.playerName,
+              avatarId: msg.avatarId,
               topicMode: msg.topicMode,
               selectedTopicId: msg.selectedTopicId,
+              selectedTowerId: msg.selectedTowerId,
               poolFilter: msg.poolFilter,
               initialLives: msg.initialLives,
               accountPlayerId: meta.accountPlayerId,
+              unlockedAvatarIds: meta.unlockedAvatarIds,
             },
             ws
           );
@@ -903,12 +933,45 @@ export function createAnimeTowerServer(
             {
               code: msg.code,
               playerName: msg.playerName,
+              avatarId: msg.avatarId,
               accountPlayerId: meta.accountPlayerId,
+              unlockedAvatarIds: meta.unlockedAvatarIds,
             },
             ws
           );
           break;
         }
+        case 'room:select-avatar':
+          if (meta.accountPlayerId && database.isConfigured()) {
+            void Promise.race([
+              economyRepo
+                .getPlayerEconomyState(meta.accountPlayerId)
+                .then((eco) => eco.unlockedAvatarIds)
+                .catch(() => meta.unlockedAvatarIds),
+              new Promise<string[]>((resolve) => {
+                const t = setTimeout(() => resolve(meta.unlockedAvatarIds), 1500);
+                if (typeof t.unref === 'function') t.unref();
+              }),
+            ]).then((freshUnlocked) => {
+              meta.unlockedAvatarIds = freshUnlocked;
+              roomManager.selectAvatar(
+                {
+                  ...msg,
+                  unlockedAvatarIds: freshUnlocked,
+                },
+                ws
+              );
+            });
+          } else {
+            roomManager.selectAvatar(
+              {
+                ...msg,
+                unlockedAvatarIds: meta.unlockedAvatarIds,
+              },
+              ws
+            );
+          }
+          break;
         case 'room:rejoin': {
           const rejoinDecision = wsRoomRejoinLimiter.consume(meta.ip);
           if (!rejoinDecision.allowed) {
@@ -983,7 +1046,7 @@ export function createAnimeTowerServer(
           roomManager.forfeitTurn(msg, ws);
           break;
         case 'room:rematch':
-          roomManager.startMatch(msg, ws);
+          roomManager.handleRematchRequest(msg, ws);
           break;
         case 'room:return-lobby':
           roomManager.returnToLobby(msg, ws);
@@ -991,6 +1054,16 @@ export function createAnimeTowerServer(
         case 'room:leave':
           roomManager.leaveRoom(msg, ws);
           scheduleIdleUnattachedCheck();
+          break;
+        case 'versus:submit-answer':
+          void roomManager.submitVersusAnswer(msg, ws);
+          break;
+        case 'versus:spectate-leave':
+          roomManager.spectateLeaveVersus(msg, ws);
+          scheduleIdleUnattachedCheck();
+          break;
+        case 'versus:rematch-vote':
+          roomManager.voteVersusRematch(msg, ws);
           break;
       }
     });

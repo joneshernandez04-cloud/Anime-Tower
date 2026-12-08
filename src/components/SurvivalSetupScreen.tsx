@@ -14,9 +14,13 @@ import type {
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { resolveDistinctOwnedAvatars } from './OwnedAvatarQuickPicker';
 
 interface SurvivalSetupScreenProps {
   config: SurvivalConfig;
+  activeAvatarId?: string;
+  unlockedAvatarIds?: readonly string[];
+  onOpenAvatars?: () => void;
   onUpdateConfig: (next: SurvivalConfig) => void;
   onStartMatch: () => void;
   onOpenOnlineSurvival?: () => void;
@@ -31,6 +35,9 @@ const LIVES_OPTIONS = [1, 2, 3, 4, 5] as const;
 
 export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
   config,
+  activeAvatarId,
+  unlockedAvatarIds = ['classic_climber'],
+  onOpenAvatars,
   onUpdateConfig,
   onStartMatch,
   onOpenOnlineSurvival,
@@ -43,6 +50,24 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
     0,
     config.playerCount
   );
+
+  const resolvedSlotAvatars = resolveDistinctOwnedAvatars(
+    4,
+    config.playerAvatars,
+    unlockedAvatarIds,
+    activeAvatarId
+  ) as [string, string, string, string];
+
+  const handleAvatarChange = (slot: SurvivalSeatSlot, avatarId: string) => {
+    const nextAvatars: [string, string, string, string] = [
+      ...resolvedSlotAvatars,
+    ];
+    nextAvatars[slot] = avatarId;
+    onUpdateConfig({
+      ...config,
+      playerAvatars: nextAvatars,
+    });
+  };
 
   const handleNameChange = (slot: SurvivalSeatSlot, value: string) => {
     const nextNames: [string, string, string, string] = [...config.playerNames];

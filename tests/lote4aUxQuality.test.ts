@@ -180,8 +180,7 @@ describe('Lote 4A · UX-03 Single TowerVisual mount in results screens via useIs
       })
     );
     const soloTowers =
-      (resultsHtml.match(/data-testid="tower-(vertical|horizontal)"/g) ?? [])
-        .length;
+      (resultsHtml.match(/data-testid="results-tower-scene"/g) ?? []).length;
     expect(soloTowers).toBe(1);
 
     const versusSummary: VersusMatchSummary = {
@@ -246,7 +245,7 @@ describe('Lote 4A · UX-03 Single TowerVisual mount in results screens via useIs
       })
     );
     const versusTowers =
-      (versusHtml.match(/data-testid="tower-(vertical|horizontal)"/g) ?? [])
+      (versusHtml.match(/data-testid="versus-results-tower-scene"/g) ?? [])
         .length;
     expect(versusTowers).toBe(1);
   });
@@ -311,16 +310,14 @@ describe('Lote 4A · UX-05 Accurate ¡CIMA! vs ¡VICTORIA! tower celebration', (
     expect(defeatHtml).not.toContain('¡VICTORIA!');
   });
 
-  it('guards celebrateSummit by >= 7 cleared floors in VersusResultsScreen and OnlineRoomScreen', () => {
+  it('uses shared TowerScene with victory/defeat participant animations in VersusResultsScreen and OnlineRoomScreen', () => {
     const versusSrc = readProjectFile('src/components/VersusResultsScreen.tsx');
-    expect(versusSrc).toContain('const reachedSummit = totalCleared >= 7;');
-    expect(versusSrc).toContain('celebrateSummit={reachedSummit}');
-    expect(versusSrc).toContain('celebrateVictory={!reachedSummit}');
+    expect(versusSrc).toContain('testId="versus-results-tower-scene"');
+    expect(versusSrc).toContain("redWon ? 'victory' : 'defeat'");
 
     const onlineSrc = readProjectFile('src/components/OnlineRoomScreen.tsx');
-    expect(onlineSrc).toContain('const reachedSummit = completedInTower >= 7;');
-    expect(onlineSrc).toContain('celebrateSummit={reachedSummit}');
-    expect(onlineSrc).toContain('celebrateVictory={!reachedSummit}');
+    expect(onlineSrc).toContain('testId="online-results-tower-scene"');
+    expect(onlineSrc).toContain("won ? 'victory' : 'defeat'");
   });
 });
 

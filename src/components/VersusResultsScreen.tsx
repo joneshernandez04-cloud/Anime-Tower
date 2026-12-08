@@ -1,15 +1,14 @@
 import React from 'react';
 import type {
-  TowerLevelStatus,
   VersusMatchSummary,
   VersusSessionState,
 } from '../game/types';
-import { useIsSmUp } from '../hooks/useIsDesktopLg';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
-import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+import { AvatarPortrait } from './AvatarSprite';
+import { TowerScene } from './tower/TowerScene';
 
 interface VersusResultsScreenProps {
   summary: VersusMatchSummary;
@@ -36,38 +35,18 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
   onEditTeams,
   onBackToMenu,
 }) => {
-  const isSmUp = useIsSmUp();
   const redWon = summary.winnerTeam === 'red';
   const winnerName = redWon ? summary.redName : summary.blueName;
   const loserName = redWon ? summary.blueName : summary.redName;
-  const totalCleared = summary.redFloorsCleared + summary.blueFloorsCleared;
-  const reachedSummit = totalCleared >= 7;
-
-  const tiers: TowerTierInfo[] = (() => {
-    const mapped = summary.outcomes.map((o) => {
-      let status: TowerLevelStatus = 'locked';
-      if (o.status === 'completed') status = 'completed';
-      else if (o.status === 'failed') status = 'failed';
-      return {
-        level: o.level,
-        status,
-        answer: o.acceptedAnswer,
-        team: o.team,
-      };
-    });
-    const highest = mapped.reduce((m, t) => Math.max(m, t.level), 1);
-    const windowStart = Math.max(1, highest - 6);
-    const byLevel = new Map(mapped.map((t) => [t.level, t]));
-    return Array.from({ length: 7 }, (_, idx) => {
-      const level = windowStart + idx;
-      return (
-        byLevel.get(level) ?? {
-          level,
-          status: 'locked' as TowerLevelStatus,
-        }
-      );
-    });
-  })();
+  const redAvatarId =
+    summary.redAvatarId || session.redAvatarId || 'classic_climber';
+  const blueAvatarId =
+    summary.blueAvatarId || session.blueAvatarId || 'classic_climber';
+  const winnerFloor = Math.max(1, summary.decisiveFloor);
+  const loserFloor = Math.max(
+    1,
+    summary.decisiveFloor > 1 ? summary.decisiveFloor - 1 : 1
+  );
 
   return (
     <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
@@ -190,7 +169,8 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
             <div className="mt-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div className="rpg-inset border-[#D87872] p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-pixel-hud text-xl text-[#F2ACA6] truncate">
+                  <span className="inline-flex items-center gap-2 font-pixel-hud text-xl text-[#F2ACA6] truncate">
+                    <AvatarPortrait avatarId={redAvatarId} size={24} alt="" />
                     ROJO · {summary.redName}
                   </span>
                   {redWon && <PixelIcon name="crown" size={16} />}
@@ -209,7 +189,8 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
 
               <div className="rpg-inset border-[#39B9D0] p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-pixel-hud text-xl text-[#77D8D5] truncate">
+                  <span className="inline-flex items-center gap-2 font-pixel-hud text-xl text-[#77D8D5] truncate">
+                    <AvatarPortrait avatarId={blueAvatarId} size={24} alt="" />
                     AZUL · {summary.blueName}
                   </span>
                   {!redWon && <PixelIcon name="crown" size={16} />}
@@ -278,17 +259,40 @@ export const VersusResultsScreen: React.FC<VersusResultsScreenProps> = ({
             </div>
           </div>
 
-          {/* Right Completed Shared Pagoda Monument (single responsive mount) */}
+          {/* Right Shared Monumental TowerScene (Red vs Blue final floors & animations) */}
           <div className="flex justify-center">
-            <div className="w-full">
-              <TowerVisual
-                tiers={tiers}
-                variant={isSmUp ? 'vertical' : 'horizontal'}
-                gameMode="versus"
+            <div className="w-full max-w-[264px]">
+              <TowerScene
                 topicId={summary.topicId}
-                totalCompletedCount={totalCleared}
-                celebrateSummit={reachedSummit}
-                celebrateVictory={!reachedSummit}
+                mode="infinite"
+                participants={[
+                  {
+                    id: 'red',
+                    name: summary.redName,
+                    avatarId: redAvatarId,
+                    floor: redWon ? winnerFloor : loserFloor,
+                    eliminated: !redWon,
+                    animationOverride: redWon ? 'victory' : 'defeat',
+                    isLocal: redWon,
+                    accentHex: '#E15759',
+                  },
+                  {
+                    id: 'blue',
+                    name: summary.blueName,
+                    avatarId: blueAvatarId,
+                    floor: !redWon ? winnerFloor : loserFloor,
+                    eliminated: redWon,
+                    animationOverride: !redWon ? 'victory' : 'defeat',
+                    isLocal: !redWon,
+                    accentHex: '#39B9D0',
+                  },
+                ]}
+                focusFloor={winnerFloor}
+                cameraMode="zoom"
+                layout="embedded"
+                showBackdrop
+                testId="versus-results-tower-scene"
+                className="min-h-[380px] sm:min-h-[430px] border-2 border-[#080B16]"
               />
             </div>
           </div>

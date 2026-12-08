@@ -5,6 +5,8 @@ import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { AvatarPortrait } from './AvatarSprite';
+import { TowerScene } from './tower/TowerScene';
 
 interface SurvivalResultsScreenProps {
   summary: SurvivalMatchSummary;
@@ -28,6 +30,33 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
   onBackToMenu,
 }) => {
   const winnerSeat = SURVIVAL_SEAT_META[summary.winner.slot];
+  const lastTower = summary.towerHistory[summary.towerHistory.length - 1];
+  const finalTopicId = lastTower?.topicId ?? 'naruto';
+  const finalFocusFloor = Math.max(1, (lastTower?.floorsCleared ?? 0) + 1);
+  const survivalTowerParticipants = [...summary.podium]
+    .sort((a, b) => a.slot - b.slot)
+    .map((p) => {
+      const seat = SURVIVAL_SEAT_META[p.slot];
+      const isWinner = p.id === summary.winner.id;
+      const resolvedAvatarId =
+        p.avatarId ||
+        summary.config.playerAvatars?.[p.slot] ||
+        'classic_climber';
+      return {
+        id: p.id,
+        name: p.name,
+        avatarId: resolvedAvatarId,
+        floor: isWinner
+          ? finalFocusFloor
+          : Math.max(1, finalFocusFloor > 1 ? finalFocusFloor - 1 : 1),
+        eliminated: !isWinner,
+        animationOverride: (isWinner ? 'victory' : 'defeat') as
+          | 'victory'
+          | 'defeat',
+        isLocal: isWinner,
+        accentHex: seat.borderHex,
+      };
+    });
 
   return (
     <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
@@ -63,12 +92,13 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
       </header>
 
       <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-6 sm:px-8 sm:py-8">
-        {/* Winner Hero Banner */}
+        {/* Winner Hero Banner + Final Shared TowerScene */}
         <section
           data-testid="survival-winner-hero"
-          className={`${winnerSeat.panelClass} p-6 sm:p-8`}
+          className={`${winnerSeat.panelClass} grid grid-cols-1 gap-6 p-6 sm:p-8 lg:grid-cols-[1fr_248px] lg:items-center`}
         >
-          <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">
               <div className="rpg-inset flex h-18 w-18 shrink-0 items-center justify-center border-[#F0C66A]">
                 <PixelIcon name="crown" size={42} />
@@ -150,6 +180,23 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
               Menú principal
             </button>
           </div>
+          </div>
+
+          <div className="flex justify-center">
+            <div className="w-full max-w-[264px]">
+              <TowerScene
+                topicId={finalTopicId}
+                mode="infinite"
+                participants={survivalTowerParticipants}
+                focusFloor={finalFocusFloor}
+                cameraMode="zoom"
+                layout="embedded"
+                showBackdrop
+                testId="survival-results-tower-scene"
+                className="min-h-[360px] border-2 border-[#080B16]"
+              />
+            </div>
+          </div>
         </section>
 
         {/* Final Podium (1st - 4th) */}
@@ -191,6 +238,16 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
                     >
                       {index + 1}.º
                     </div>
+
+                    <AvatarPortrait
+                      avatarId={
+                        player.avatarId ||
+                        summary.config.playerAvatars?.[player.slot] ||
+                        'classic_climber'
+                      }
+                      size={34}
+                      alt=""
+                    />
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">

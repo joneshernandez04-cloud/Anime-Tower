@@ -152,6 +152,25 @@ const CLASSIC_VICTORY_FRAMES: readonly PixelMatrix[] = [
   ],
 ];
 
+const CLASSIC_DEFEAT_FRAMES: readonly PixelMatrix[] = [
+  [
+    '............',
+    '............',
+    '............',
+    '............',
+    '....kkkk....',
+    '...kttttk...',
+    '..ktwwwwtk..',
+    '..ktkwwktk..',
+    '..ktwwwwtk..',
+    '..kllttcck..',
+    '.kllvvvvllk.',
+    '.kk.kV..Vk..',
+    '....kk..kk..',
+    '............',
+  ],
+];
+
 function getClassicFramesForAnimation(
   animation: AvatarAnimationName
 ): { frames: readonly PixelMatrix[]; fps: number } {
@@ -163,6 +182,9 @@ function getClassicFramesForAnimation(
   }
   if (animation === 'victory') {
     return { frames: CLASSIC_VICTORY_FRAMES, fps: 5 };
+  }
+  if (animation === 'defeat') {
+    return { frames: CLASSIC_DEFEAT_FRAMES, fps: 2 };
   }
   return { frames: CLASSIC_IDLE_FRAMES, fps: 3 };
 }
@@ -223,6 +245,8 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
   title,
   className = '',
 }) => {
+  const effectiveAllowReducedMotion =
+    allowReducedMotionPlayback || animation === 'idle';
   const avatar: AvatarDefinition = useMemo(
     () => getAvatarById(avatarId),
     [avatarId]
@@ -275,7 +299,7 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reducedMotion && !allowReducedMotionPlayback) {
+    if (reducedMotion && !effectiveAllowReducedMotion) {
       setFrameIndex(0);
       return;
     }
@@ -358,7 +382,7 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
     paused,
     fpsOverride,
     shouldLoop,
-    allowReducedMotionPlayback,
+    effectiveAllowReducedMotion,
     resetKey,
   ]);
 
@@ -393,6 +417,7 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
               : (fpsOverride ?? classic.fps)
           }
           paletteOverrides={classicPaletteOverrides}
+          allowReducedMotionPlayback={effectiveAllowReducedMotion}
           title={title}
         />
       </span>
@@ -429,6 +454,7 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
 
   const bgPosX = -(col * fullCellWidth) + offsetX;
   const bgPosY = -(row * fullCellHeight) - headroomTrimPx + offsetY;
+  const isDefeatFallback = animation === 'defeat' && !sheet.animations.defeat;
 
   return (
     <span
@@ -441,6 +467,13 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
         backgroundSize: `${bgWidth}px ${bgHeight}px`,
         backgroundPosition: `${bgPosX}px ${bgPosY}px`,
         imageRendering: 'pixelated',
+        ...(isDefeatFallback
+          ? {
+              filter: 'grayscale(0.75) brightness(0.68) contrast(1.06)',
+              transform: 'translateY(2px)',
+              opacity: 0.85,
+            }
+          : {}),
       }}
       role={title ? 'img' : undefined}
       aria-label={title}
@@ -449,6 +482,7 @@ const AvatarSpriteInner: React.FC<AvatarSpriteProps> = ({
       data-avatar-render="spritesheet"
       data-avatar-animation={animation}
       data-avatar-frame={safeFrame}
+      data-avatar-defeat-fallback={isDefeatFallback ? 'true' : undefined}
     >
       {/* Hidden native image probe ensures network error fallback & naturalWidth observability */}
       <img

@@ -1,0 +1,91 @@
+{
+  "generatedAt": "2026-12-07T18:19:40.734Z",
+  "classicFloorCountVerified": {
+    "konoha": 7,
+    "sunny": 7
+  },
+  "infiniteModulesCount": 4,
+  "reports": [
+    {
+      "asset": "konoha_tower.png (7F)",
+      "width": 264,
+      "height": 668,
+      "opaquePixels": 108209,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 32,
+      "pass": true
+    },
+    {
+      "asset": "konoha_backdrop.png",
+      "width": 480,
+      "height": 270,
+      "opaquePixels": 129600,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 29,
+      "pass": true
+    },
+    {
+      "asset": "konoha_inf_base.png",
+      "width": 264,
+      "height": 100,
+      "opaquePixels": 20936,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 22,
+      "pass": true
+    },
+    {
+      "asset": "konoha_inf_mod_0.png",
+      "width": 264,
+      "height": 88,
+      "opaquePixels": 14300,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 26,
+      "pass": true
+    },
+    {
+      "asset": "konoha_inf_mod_1.png",
+      "width": 264,
+      "height": 88,
+      "opaquePixels": 13964,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 26,
+      "pass": true
+    },
+    {
+      "asset": "konoha_inf_mod_2.png",
+      "width": 264,
+      "height": 88,
+      "opaquePixels": 14634,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 25,
+      "pass": true
+    },
+    {
+      "asset": "konoha_inf_mod_3.png",
+      "width": 264,
+      "height": 88,
+      "opaquePixels": 14132,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 26,
+      "pass": true
+    },
+    {
+      "asset": "sunny_tower.png (7F)",
+      "width": 264,
+      "height": 668,
+      "opaquePixels": 75909,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 26,
+      "pass": true
+    },
+    {
+      "asset": "sunny_backdrop.png",
+      "width": 480,
+      "height": 270,
+      "opaquePixels": 129600,
+      "semiTransparentPixels": 0,
+      "uniqueColors": 15,
+      "pass": true
+    }
+  ]
+}

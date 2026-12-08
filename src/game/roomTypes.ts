@@ -1,3 +1,4 @@
+import type { TowerId } from './towerIds.ts';
 import type {
   DifficultyLabel,
   InfiniteTrapTier,
@@ -12,10 +13,95 @@ export type OnlineRoomMode = 'versus' | 'survival';
 export type OnlineRoomPhase = 'lobby' | 'roulette' | 'intro' | 'playing' | 'finished';
 export type OnlineTopicSelectionMode = 'roulette' | 'manual';
 
+export type VersusMatchPhase =
+  | 'lobby'
+  | 'intro'
+  | 'round_open'
+  | 'round_reveal'
+  | 'sudden_death'
+  | 'podium'
+  | 'closed';
+
+export type VersusPlayerParticipationState =
+  | 'active'
+  | 'eliminated'
+  | 'spectator'
+  | 'finished';
+
+export interface VersusQuestionPublic {
+  questionId: string;
+  level: number;
+  difficulty: DifficultyLabel;
+  prompt: string;
+  trapTier: InfiniteTrapTier;
+}
+
+export interface VersusSealedGroup {
+  canonicalId: string;
+  canonicalName: string;
+  playerIds: string[];
+  count: number;
+}
+
+export interface VersusRoundRevealState {
+  roundId: number;
+  sealedGroups: VersusSealedGroup[];
+  noAnswerPlayerIds: string[];
+  wrongAttemptsByPlayerId: Record<string, number>;
+  validReferenceAnswers: string[];
+  eliminatedPlayerIds: string[];
+  advancedPlayerIds: string[];
+  /** Server-authoritative timestamp when round_reveal started (enables exact reconnect recovery) */
+  revealStartedAt?: number;
+  revealEndsAt: number;
+}
+
+export interface VersusPlayerPublicState {
+  id: string;
+  slot: SurvivalSeatSlot;
+  name: string;
+  avatarId: string;
+  isHost: boolean;
+  connected: boolean;
+  participationState: VersusPlayerParticipationState;
+  currentFloor: number;
+  hasAnsweredCurrentRound: boolean;
+  isValidatingCurrentRound: boolean;
+  wrongAttemptsCurrentRound: number;
+  effectiveDeadlineAt: number | null;
+  answeredAtMs: number | null;
+  eliminatedAtRound: number | null;
+  placement: number | null;
+  score: number;
+  correctAnswers: number;
+  wins: number;
+  rematchVote: 'pending' | 'accepted' | 'declined';
+}
+
+export interface VersusPublicState {
+  matchPhase: VersusMatchPhase;
+  roundId: number;
+  isSuddenDeath: boolean;
+  suddenDeathRound: number;
+  currentFloor: number;
+  introEndsAt: number | null;
+  roundEndsAt: number | null;
+  revealEndsAt: number | null;
+  rematchEndsAt: number | null;
+  currentQuestion: VersusQuestionPublic | null;
+  globalUsedAnswers: OnlineRoomUsedAnswer[];
+  reveal: VersusRoundRevealState | null;
+  players: VersusPlayerPublicState[];
+  isTie: boolean;
+  winnerPlayerIds: string[];
+  hasWinner: boolean;
+}
+
 export interface OnlineRoomPlayer {
   id: string;
   slot: SurvivalSeatSlot;
   name: string;
+  avatarId?: string;
   isHost: boolean;
   connected: boolean;
   team?: VersusTeam;
@@ -71,17 +157,39 @@ export interface OnlineRoomRouletteState {
   notice?: string;
 }
 
+export interface VersusLostRoundPlayerAnswer {
+  playerId: string;
+  playerName: string;
+  slot: SurvivalSeatSlot;
+  canonicalName: string | null;
+  eliminatedThisRound: boolean;
+}
+
+export interface VersusLostRoundRecord {
+  roundId: number;
+  floor: number;
+  isSuddenDeath: boolean;
+  prompt: string;
+  mostObviousAnswer: string | null;
+  validReferenceAnswers: string[];
+  eliminatedPlayerIds: string[];
+  playerAnswers: VersusLostRoundPlayerAnswer[];
+}
+
 export interface OnlineRoomResult {
   winnerPlayerId: string;
+  winnerPlayerIds?: string[];
+  isTie?: boolean;
   winnerName: string;
   winnerSlot: SurvivalSeatSlot;
   winnerTeam?: VersusTeam;
-  finishReason: 'timeout' | 'forfeit' | 'disconnect';
+  finishReason: 'timeout' | 'forfeit' | 'disconnect' | 'elimination' | 'tie';
   decisiveFloor: number;
   decisivePrompt: string;
   decisiveTopicId: string;
   decisiveTopicName: string;
   decisiveValidAnswers: string[];
+  versusLostRounds?: VersusLostRoundRecord[];
   podium: OnlineRoomPlayer[];
   totalFloorsCleared: number;
   totalTowersPlayed: number;
@@ -96,6 +204,8 @@ export interface OnlineRoomState {
   hostPlayerId: string;
   topicMode: OnlineTopicSelectionMode;
   selectedTopicId: string;
+  /** Shared complete tower selected for the room (host-controlled in lobby, locked on match start) */
+  selectedTowerId: TowerId;
   poolFilter: RoulettePoolFilter;
   initialLives: number;
   roundNumber: number;
@@ -117,6 +227,7 @@ export interface OnlineRoomState {
   feedback: OnlineRoomFeedback | null;
   roulette: OnlineRoomRouletteState | null;
   result: OnlineRoomResult | null;
+  versus?: VersusPublicState | null;
 }
 
 export interface OnlineRoomPreview {
@@ -138,8 +249,10 @@ export type ClientRoomMessage =
       type: 'room:create';
       mode: OnlineRoomMode;
       playerName: string;
+      avatarId?: string;
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
+      selectedTowerId?: TowerId;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     }
@@ -147,6 +260,14 @@ export type ClientRoomMessage =
       type: 'room:join';
       code: string;
       playerName: string;
+      avatarId?: string;
+    }
+  | {
+      type: 'room:select-avatar';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      avatarId: string;
     }
   | {
       type: 'room:rejoin';
@@ -162,6 +283,7 @@ export type ClientRoomMessage =
       mode?: OnlineRoomMode;
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
+      selectedTowerId?: TowerId;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     }
@@ -210,6 +332,27 @@ export type ClientRoomMessage =
       playerToken: string;
     }
   | {
+      type: 'versus:submit-answer';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      roundId: number;
+      answer: string;
+    }
+  | {
+      type: 'versus:spectate-leave';
+      code: string;
+      playerId: string;
+      playerToken: string;
+    }
+  | {
+      type: 'versus:rematch-vote';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      accept: boolean;
+    }
+  | {
       type: 'ping';
     };
 
@@ -233,6 +376,14 @@ export type ServerRoomMessage =
   | {
       type: 'room:kicked';
       reason: string;
+    }
+  | {
+      type: 'versus:answer-feedback';
+      roundId: number;
+      status: 'accepted' | 'invalid' | 'duplicate' | 'error';
+      message: string;
+      canonicalAnswer?: string;
+      points?: number;
     }
   | {
       type: 'pong';

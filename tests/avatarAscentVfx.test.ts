@@ -137,7 +137,9 @@ describe('Etapa 2 · Fase 3 · Lote 2A — AvatarAscentVfx compartido y normaliz
         unlockedAvatarIds: [DEFAULT_AVATAR_ID, PILOT_AVATAR_ID],
       })
     );
-    expect(storeLuffyHtml).toContain('data-testid="avatar-demo-elastic-tether"');
+    expect(storeLuffyHtml).toContain('data-testid="avatar-store-anime-tower-scene"');
+    expect(storeLuffyHtml).toContain('data-tower-id="anime-tower"');
+    expect(storeLuffyHtml).toContain(`data-avatar-id="${PILOT_AVATAR_ID}"`);
 
     const storeClassicHtml = renderToStaticMarkup(
       React.createElement(AvatarStoreScreen, {
@@ -151,7 +153,8 @@ describe('Etapa 2 · Fase 3 · Lote 2A — AvatarAscentVfx compartido y normaliz
         unlockedAvatarIds: [DEFAULT_AVATAR_ID],
       })
     );
-    expect(storeClassicHtml).not.toContain('data-testid="avatar-demo-elastic-tether"');
+    expect(storeClassicHtml).toContain('data-testid="avatar-store-anime-tower-scene"');
+    expect(storeClassicHtml).toContain(`data-avatar-id="${DEFAULT_AVATAR_ID}"`);
 
     // Verificar AvatarAscentTetherSvg directo
     const dummyRef = { current: null };

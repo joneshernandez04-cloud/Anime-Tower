@@ -62,10 +62,12 @@ describe('Área G — Salas multijugador (RoomManager)', () => {
     expect(isValidRoomCode('OOOOOO')).toBe(false); // O/0/I/1 excluidos del alfabeto
   });
 
-  it('crea sala Versus, une al rival, rechaza 3er jugador y exige token válido para controles de host', () => {
+  it('crea sala Versus, une hasta 4 jugadores, rechaza 5to jugador y exige token válido para controles de host', () => {
     const manager = createManager();
     const hostSock = new MockRoomSocket();
     const guestSock = new MockRoomSocket();
+    const thirdSock = new MockRoomSocket();
+    const fourthSock = new MockRoomSocket();
     const extraSock = new MockRoomSocket();
 
     const host = manager.createRoom(
@@ -84,15 +86,19 @@ describe('Área G — Salas multijugador (RoomManager)', () => {
     expect(preview.exists).toBe(true);
     expect(preview.canJoin).toBe(true);
     expect(preview.playerCount).toBe(1);
-    expect(preview.maxPlayers).toBe(2);
+    expect(preview.maxPlayers).toBe(4);
 
     const guest = manager.joinRoom({ code: host!.code, playerName: 'Sasuke' }, guestSock);
     expect(guest).not.toBeNull();
+    const p3 = manager.joinRoom({ code: host!.code, playerName: 'Sakura' }, thirdSock);
+    expect(p3).not.toBeNull();
+    const p4 = manager.joinRoom({ code: host!.code, playerName: 'Kakashi' }, fourthSock);
+    expect(p4).not.toBeNull();
     expect(manager.getRoomPreview(host!.code).canJoin).toBe(false);
 
-    // 3er jugador rechazado por capacidad
-    const third = manager.joinRoom({ code: host!.code, playerName: 'Sakura' }, extraSock);
-    expect(third).toBeNull();
+    // 5to jugador rechazado por capacidad
+    const fifth = manager.joinRoom({ code: host!.code, playerName: 'Rock Lee' }, extraSock);
+    expect(fifth).toBeNull();
     expect(extraSock.lastError()).toBeDefined();
 
     // Token falsificado rechazado con UNAUTHORIZED
@@ -183,7 +189,7 @@ describe('Área G — Salas multijugador (RoomManager)', () => {
     expect(manager.getRoomPreview(p1.code).playerCount).toBe(1);
   });
 
-  it('congela el reloj durante validación IA, restaura el tiempo en error y permite victoria por rendición', async () => {
+  it('congela el reloj durante validación IA en Supervivencia, restaura el tiempo en error y permite victoria por rendición', async () => {
     let releaseValidation!: () => void;
     const manager = createManager({
       introDurationMs: 0,
@@ -206,7 +212,7 @@ describe('Área G — Salas multijugador (RoomManager)', () => {
     const s1 = new MockRoomSocket();
     const s2 = new MockRoomSocket();
     const p1 = manager.createRoom(
-      { mode: 'versus', playerName: 'Rojo', topicMode: 'manual', selectedTopicId: 'naruto' },
+      { mode: 'survival', playerName: 'Rojo', initialLives: 1 },
       s1
     )!;
     const p2 = manager.joinRoom({ code: p1.code, playerName: 'Azul' }, s2)!;
@@ -217,6 +223,9 @@ describe('Área G — Salas multijugador (RoomManager)', () => {
         s1
       )
     ).toBe(true);
+
+    // Wait for roulette (3600ms) or skip: actually triggerRouletteRound takes 3600ms.
+    await new Promise((r) => setTimeout(r, 3700));
 
     const playingState = s1.lastState()!;
     expect(playingState.phase).toBe('playing');

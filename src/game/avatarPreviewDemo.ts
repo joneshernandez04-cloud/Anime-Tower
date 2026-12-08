@@ -64,6 +64,7 @@ const CLASSIC_ANIMATION_META: Record<
   climb: { frameCount: 2, fps: 7 },
   land: { frameCount: 2, fps: 8 },
   victory: { frameCount: 2, fps: 5 },
+  defeat: { frameCount: 2, fps: 4 },
 };
 
 function getLoopFrameIndex(

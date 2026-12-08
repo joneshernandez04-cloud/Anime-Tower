@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { DEFAULT_AVATAR_ID } from './game/avatarCatalog';
 import {
   LazyRouteBoundary,
   ModalLoadingFallback,
@@ -86,6 +87,12 @@ const LuffyPilotTowerDemo = lazy(() =>
     default: m.LuffyPilotTowerDemo,
   }))
 );
+const DevAvatarPreviewModal = lazy(() =>
+  import('./components/DevAvatarPreviewModal').then((m) => ({
+    default: m.DevAvatarPreviewModal,
+  }))
+);
+import { resolveDistinctOwnedAvatars } from './components/OwnedAvatarQuickPicker';
 import { musicManager } from './audio/music-manager';
 import { getTopicById } from './game/catalog';
 import type { OnlineRoomMode } from './game/roomTypes';
@@ -227,6 +234,7 @@ export default function App() {
   const [lastSurvivalSummary, setLastSurvivalSummary] =
     useState<SurvivalMatchSummary | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
+  const [devPreviewOpen, setDevPreviewOpen] = useState(false);
   const [authSession, setAuthSession] = useState<AuthSessionState>({
     authenticated: false,
     mode: 'guest',
@@ -460,12 +468,21 @@ export default function App() {
 
   const handleStartSurvivalMatch = useCallback(() => {
     soundEngine.play('select');
-    const sanitized = saveSurvivalConfig(survivalConfig);
+    const resolvedAvatars = resolveDistinctOwnedAvatars(
+      4,
+      survivalConfig.playerAvatars,
+      economy.unlockedAvatarIds,
+      activeAvatarId
+    ) as [string, string, string, string];
+    const sanitized = saveSurvivalConfig({
+      ...survivalConfig,
+      playerAvatars: resolvedAvatars,
+    });
     setSurvivalConfig(sanitized);
     setRunKey((k) => k + 1);
     setIsPaused(false);
     setScreen('survival-playing');
-  }, [survivalConfig]);
+  }, [survivalConfig, economy.unlockedAvatarIds, activeAvatarId]);
 
   const handleSurvivalFinish = useCallback((summary: SurvivalMatchSummary) => {
     setLastSurvivalSummary(summary);
@@ -622,6 +639,12 @@ export default function App() {
   const blueDisplayName = sanitizeTeamName(
     versusSession.blueName,
     'Equipo Azul'
+  );
+  const [resolvedRedAvatarId, resolvedBlueAvatarId] = resolveDistinctOwnedAvatars(
+    2,
+    [versusSession.redAvatarId, versusSession.blueAvatarId],
+    economy.unlockedAvatarIds,
+    activeAvatarId
   );
 
   if (isLuffyPilotTowerDemoRequested()) {
@@ -803,6 +826,9 @@ export default function App() {
       {screen === 'versus-setup' && (
         <VersusSetupScreen
           session={versusSession}
+          activeAvatarId={activeAvatarId}
+          unlockedAvatarIds={economy.unlockedAvatarIds}
+          onOpenAvatars={() => handleOpenAvatars('versus-setup')}
           onUpdateSession={handleUpdateVersusSession}
           onResetScoreboard={handleResetVersusScoreboard}
           onOpenRoulette={() => {
@@ -880,6 +906,13 @@ export default function App() {
       {screen === 'select-topic' && (
         <TopicSelector
           gameMode={gameMode}
+          activeAvatarId={activeAvatarId}
+          unlockedAvatarIds={economy.unlockedAvatarIds}
+          onSelectAvatar={(id) => {
+            soundEngine.play('select');
+            void economy.selectActiveAvatar(id);
+          }}
+          onOpenAvatars={() => handleOpenAvatars('select-topic')}
           versusNames={
             gameMode === 'versus'
               ? { redName: redDisplayName, blueName: blueDisplayName }
@@ -935,6 +968,8 @@ export default function App() {
           topicSource={versusTopicSource}
           redName={redDisplayName}
           blueName={blueDisplayName}
+          redAvatarId={resolvedRedAvatarId}
+          blueAvatarId={resolvedBlueAvatarId}
           startingTeam={versusStartingTeam}
           settings={settings}
           runKey={runKey}
@@ -1018,6 +1053,9 @@ export default function App() {
       {screen === 'survival-setup' && (
         <SurvivalSetupScreen
           config={survivalConfig}
+          activeAvatarId={activeAvatarId}
+          unlockedAvatarIds={economy.unlockedAvatarIds}
+          onOpenAvatars={() => handleOpenAvatars('survival-setup')}
           onUpdateConfig={handleUpdateSurvivalConfig}
           onStartMatch={handleStartSurvivalMatch}
           onOpenOnlineSurvival={() =>
@@ -1078,6 +1116,19 @@ export default function App() {
               <OnlineRoomScreen
                 initialMode={onlineRoomMode}
                 initialRoomCode={onlineRoomCode}
+                activeAvatarId={
+                  economy.mode === 'account' ? activeAvatarId : DEFAULT_AVATAR_ID
+                }
+                unlockedAvatarIds={
+                  economy.mode === 'account'
+                    ? economy.unlockedAvatarIds
+                    : [DEFAULT_AVATAR_ID]
+                }
+                onSelectAvatar={(id) => {
+                  soundEngine.play('select');
+                  void economy.selectActiveAvatar(id);
+                }}
+                onOpenAvatars={() => handleOpenAvatars('online-room')}
                 soundEnabled={headerAudioActive}
                 onToggleSound={handleToggleSound}
                 onOpenSettings={() => {
@@ -1128,6 +1179,24 @@ export default function App() {
             )}
           </Suspense>
         </LazyRouteBoundary>
+      )}
+
+      {import.meta.env.DEV && (
+        <>
+          <button
+            type="button"
+            data-testid="dev-open-avatar-preview-btn"
+            onClick={() => setDevPreviewOpen(true)}
+            className="fixed bottom-2 left-2 z-40 border border-[#F0C66A]/70 bg-[#151B32]/90 px-2 py-1 font-pixel-hud text-xs text-[#F0C66A] hover:bg-[#243056] cursor-pointer"
+          >
+            DEV · AVATARES
+          </button>
+          {devPreviewOpen && (
+            <Suspense fallback={null}>
+              <DevAvatarPreviewModal onClose={() => setDevPreviewOpen(false)} />
+            </Suspense>
+          )}
+        </>
       )}
 
       <div

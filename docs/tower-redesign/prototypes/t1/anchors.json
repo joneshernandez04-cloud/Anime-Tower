@@ -1,0 +1,116 @@
+{
+  "floorStep": 76,
+  "konoha": {
+    "width": 264,
+    "height": 668,
+    "axisX": 132,
+    "floorStep": 76,
+    "floorStride": 76,
+    "detailFocalY": 380,
+    "floors": [
+      {
+        "level": 1,
+        "feetY": 576,
+        "laneWidth": 72,
+        "balconyWidth": 184
+      },
+      {
+        "level": 2,
+        "feetY": 500,
+        "laneWidth": 69,
+        "balconyWidth": 177
+      },
+      {
+        "level": 3,
+        "feetY": 424,
+        "laneWidth": 66,
+        "balconyWidth": 170
+      },
+      {
+        "level": 4,
+        "feetY": 348,
+        "laneWidth": 63,
+        "balconyWidth": 163
+      },
+      {
+        "level": 5,
+        "feetY": 272,
+        "laneWidth": 60,
+        "balconyWidth": 156
+      },
+      {
+        "level": 6,
+        "feetY": 196,
+        "laneWidth": 57,
+        "balconyWidth": 149
+      },
+      {
+        "level": 7,
+        "feetY": 120,
+        "laneWidth": 54,
+        "balconyWidth": 142
+      }
+    ]
+  },
+  "konohaInfinite": {
+    "width": 264,
+    "axisX": 132,
+    "baseHeight": 100,
+    "moduleHeight": 88,
+    "floorStep": 76,
+    "floorStride": 76,
+    "moduleCount": 4
+  },
+  "sunny": {
+    "width": 264,
+    "height": 668,
+    "axisX": 132,
+    "floorStep": 76,
+    "floorStride": 76,
+    "detailFocalY": 420,
+    "floors": [
+      {
+        "level": 1,
+        "feetY": 576,
+        "laneWidth": 60,
+        "balconyWidth": 176
+      },
+      {
+        "level": 2,
+        "feetY": 500,
+        "laneWidth": 60,
+        "balconyWidth": 166
+      },
+      {
+        "level": 3,
+        "feetY": 424,
+        "laneWidth": 60,
+        "balconyWidth": 156
+      },
+      {
+        "level": 4,
+        "feetY": 348,
+        "laneWidth": 60,
+        "balconyWidth": 146
+      },
+      {
+        "level": 5,
+        "feetY": 272,
+        "laneWidth": 60,
+        "balconyWidth": 136
+      },
+      {
+        "level": 6,
+        "feetY": 196,
+        "laneWidth": 60,
+        "balconyWidth": 126
+      },
+      {
+        "level": 7,
+        "feetY": 120,
+        "laneWidth": 60,
+        "balconyWidth": 116
+      }
+    ]
+  }
+}

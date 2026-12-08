@@ -97,6 +97,9 @@ export function createSurvivalPlayers(
       config.playerNames[slot] ?? '',
       SURVIVAL_SEAT_META[slot].defaultName
     ),
+    ...(config.playerAvatars?.[slot]
+      ? { avatarId: config.playerAvatars[slot] }
+      : {}),
     lives,
     maxLives: lives,
     eliminated: false,

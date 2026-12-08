@@ -250,7 +250,7 @@ describe('Fase D — Suite de Regresión Integral de ANIME TOWER', () => {
         .map((m) => m.state)
         .at(-1)!;
       expect(afterIntro.phase).toBe('playing');
-      expect(afterIntro.turnEndsAt).not.toBeNull();
+      expect(afterIntro.versus?.roundEndsAt ?? afterIntro.turnEndsAt).not.toBeNull();
     } finally {
       manager.dispose();
     }
@@ -306,6 +306,7 @@ describe('Fase D — Suite de Regresión Integral de ANIME TOWER', () => {
         hostPlayerId: 'p-1',
         topicMode: 'manual',
         selectedTopicId: 'naruto',
+        selectedTowerId: 'konoha',
         poolFilter: 'all',
         initialLives: 3,
         roundNumber: 0,

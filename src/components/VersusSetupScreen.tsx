@@ -5,9 +5,13 @@ import { useTwoStepConfirm } from '../hooks/useTwoStepConfirm';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { resolveDistinctOwnedAvatars } from './OwnedAvatarQuickPicker';
 
 interface VersusSetupScreenProps {
   session: VersusSessionState;
+  activeAvatarId?: string;
+  unlockedAvatarIds?: readonly string[];
+  onOpenAvatars?: () => void;
   onUpdateSession: (next: VersusSessionState) => void;
   onResetScoreboard: () => void;
   onOpenRoulette: () => void;
@@ -31,6 +35,9 @@ const START_OPTIONS: Array<{
 
 export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
   session,
+  activeAvatarId,
+  unlockedAvatarIds = ['classic_climber'],
+  onOpenAvatars,
   onUpdateSession,
   onResetScoreboard,
   onOpenRoulette,
@@ -43,6 +50,12 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
 }) => {
   const redDisplay = sanitizeTeamName(session.redName, 'Equipo Rojo');
   const blueDisplay = sanitizeTeamName(session.blueName, 'Equipo Azul');
+  const [resolvedRedAvatarId, resolvedBlueAvatarId] = resolveDistinctOwnedAvatars(
+    2,
+    [session.redAvatarId, session.blueAvatarId],
+    unlockedAvatarIds,
+    activeAvatarId
+  );
   const {
     isConfirming: isConfirmingReset,
     handlePress: handleResetPress,

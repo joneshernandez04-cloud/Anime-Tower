@@ -362,9 +362,10 @@ describe('Etapa 5 · Fase 3 · Lote 4 — UI de Economía, Tienda y Recompensas'
     expect(lockedLuffyInspectHtml).toContain('FALTAN 300 FRAGMENTOS');
     expect(lockedLuffyInspectHtml).toContain('data-testid="avatar-insufficient-notice"');
     expect(lockedLuffyInspectHtml).not.toContain('data-testid="avatar-equip-btn"');
-    // Demo animation remains enabled even while locked!
+    // Demo animation remains enabled even while locked (rendered directly on Anime Tower)!
     expect(lockedLuffyInspectHtml).toContain('data-testid="avatar-demo-btn"');
-    expect(lockedLuffyInspectHtml).toContain('data-testid="avatar-demo-elastic-tether"');
+    expect(lockedLuffyInspectHtml).toContain('data-testid="avatar-store-anime-tower-scene"');
+    expect(lockedLuffyInspectHtml).toContain('data-tower-id="anime-tower"');
 
     // Rejects equipping locked avatar in guest controller
     const lockedEquipAttempt = await controller.selectActiveAvatar(PILOT_AVATAR_ID);

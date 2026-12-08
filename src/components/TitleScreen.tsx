@@ -1,14 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import {
-  isDocumentHidden,
-  subscribePageVisibility,
-} from '../hooks/pageVisibility';
+import React, { useEffect, useMemo } from 'react';
 import { getAvatarById } from '../game/avatarCatalog';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { AvatarPortrait } from './AvatarSprite';
-import { TowerVisual, type TowerTierInfo } from './TowerVisual';
+import { TowerScene, type TowerSceneParticipant } from './tower/TowerScene';
 
 interface TitleScreenProps {
   activeAvatarId?: string;
@@ -25,16 +21,6 @@ interface TitleScreenProps {
   hasModalOpen: boolean;
 }
 
-const SHOWCASE_TOPICS = [
-  'default',
-  'one-piece',
-  'naruto',
-  'attack-on-titan',
-  'jojos-bizarre-adventure',
-  'cyberpunk-sci-fi',
-  'frieren',
-] as const;
-
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   activeAvatarId,
   onPlay,
@@ -50,52 +36,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   hasModalOpen,
 }) => {
   const activeAvatar = getAvatarById(activeAvatarId);
-  // Subtle ambient ascent preview + rotating thematic tower showcase
-  const [previewFloor, setPreviewFloor] = useState(4);
-  const [showcaseIdx, setShowcaseIdx] = useState(0);
 
-  useEffect(() => {
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reducedMotion) return;
-
-    let intervalId: number | null = null;
-
-    const startLoop = () => {
-      if (intervalId !== null || isDocumentHidden()) return;
-      intervalId = window.setInterval(() => {
-        setPreviewFloor((prev) => {
-          if (prev >= 7) {
-            setShowcaseIdx((i) => (i + 1) % SHOWCASE_TOPICS.length);
-            return 2;
-          }
-          return prev + 1;
-        });
-      }, 1800);
-    };
-
-    const stopLoop = () => {
-      if (intervalId === null) return;
-      window.clearInterval(intervalId);
-      intervalId = null;
-    };
-
-    startLoop();
-
-    const unsubscribeVisibility = subscribePageVisibility((hidden) => {
-      if (hidden) {
-        stopLoop();
-      } else {
-        startLoop();
-      }
-    });
-
-    return () => {
-      unsubscribeVisibility();
-      stopLoop();
-    };
-  }, []);
+  const showcaseParticipants = useMemo<readonly TowerSceneParticipant[]>(
+    () => [
+      {
+        id: 'title-showcase-avatar',
+        name: activeAvatar.name,
+        avatarId: activeAvatar.id,
+        floor: 1,
+        isLocal: true,
+        accentHex: activeAvatar.accentHex,
+      },
+    ],
+    [activeAvatar.accentHex, activeAvatar.id, activeAvatar.name]
+  );
 
   useEffect(() => {
     if (hasModalOpen) return;
@@ -110,17 +64,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [hasModalOpen, onPlay]);
-
-  const showcaseTiers: TowerTierInfo[] = Array.from({ length: 7 }, (_, idx) => {
-    const level = idx + 1;
-    if (level < previewFloor) {
-      return { level, status: 'completed' };
-    }
-    if (level === previewFloor) {
-      return { level, status: 'active' };
-    }
-    return { level, status: 'locked' };
-  });
 
   return (
     <div className="app-screen-shell relative w-full overflow-x-clip bg-[#101426] flex flex-col justify-between">
@@ -251,14 +194,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
 
-        {/* Right: Hero 7-Level Themed Tower Monument Standing Directly in the Nocturnal Sky */}
+        {/* Right: Official Representative Anime Tower Monument Standing Directly in the Nocturnal Sky */}
         <div className="hidden lg:flex flex-col items-center justify-center">
-          <TowerVisual
-            tiers={showcaseTiers}
-            variant="vertical"
-            topicId={SHOWCASE_TOPICS[showcaseIdx]}
-            celebrateSummit={previewFloor === 7}
-            showcase
+          <TowerScene
+            topicId="default"
+            towerId="anime-tower"
+            mode="classic"
+            participants={showcaseParticipants}
+            focusFloor={1}
+            cameraMode="full"
+            layout="embedded"
+            showBackdrop={false}
+            showFloorBadges={false}
+            testId="title-anime-tower-scene"
+            className="h-[520px] xl:h-[580px] w-[300px] xl:w-[340px]"
           />
         </div>
       </main>

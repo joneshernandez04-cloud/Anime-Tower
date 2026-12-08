@@ -420,12 +420,11 @@ describe('Etapa 5 Fase 2.1 · Single Reusable AvatarSprite, Grounded Tower & Scr
     expect(html).toContain('data-testid="avatars-tab-store"');
     expect(html).toContain('data-testid="avatars-tab-inventory"');
     expect(html).toContain('data-testid="avatar-demo-stage"');
-    expect(html).toContain('data-testid="avatar-demo-platform-lower"');
-    expect(html).toContain('data-testid="avatar-demo-platform-upper"');
-    expect(html).toContain('data-testid="avatar-demo-elastic-tether"');
+    expect(html).toContain('data-testid="avatar-store-anime-tower-scene"');
+    expect(html).toContain('data-tower-id="anime-tower"');
     expect(html).toContain('data-testid="avatar-demo-btn"');
     expect(html).toContain('PROBAR ANIMACIÓN');
-    // Individual pose buttons must be completely gone
+    // Legacy Stage 1 individual pose buttons remain removed
     expect(html).not.toContain('data-testid="avatar-anim-idle"');
     expect(html).not.toContain('data-testid="avatar-anim-climb"');
     expect(html).not.toContain('data-testid="avatar-anim-land"');
@@ -1178,19 +1177,19 @@ describe('Etapa 5 · Animated Avatar Preview Demo & Real-Match Victory Flow', ()
     expect(classicStoreHtml).toContain('data-testid="avatar-demo-btn"');
     expect(classicStoreHtml).not.toContain('data-testid="avatar-demo-elastic-tether"');
 
-    // Enforce generic architecture, concurrency lock, avatar-switch cancel, unmount cleanup & real victory guards
+    // Enforce generic architecture, concurrency lock, avatar-switch cancel, unmount cleanup & TowerScene reuse
     const storeSrc = readFileSync(
       resolve(process.cwd(), 'src/components/AvatarStoreScreen.tsx'),
       'utf8'
     );
     expect(storeSrc).not.toContain("'luffy_strawhat'");
     expect(storeSrc).not.toContain('"luffy_strawhat"');
-    expect(storeSrc).toContain('sampleAvatarPreviewDemoFrame');
-    expect(storeSrc).toContain('advanceAscentElapsedMs');
+    expect(storeSrc).toContain('TowerScene');
+    expect(storeSrc).toContain('towerId="anime-tower"');
     expect(storeSrc).toContain('disabled={isDemoPlaying}');
-    expect(storeSrc).toContain('if (demoSessionRef.current !== null || isDemoPlaying');
+    expect(storeSrc).toContain('if (isDemoPlaying || isDocumentHidden()) return;');
     expect(storeSrc).toContain('cancelDemoAndReset()');
-    expect(storeSrc).toContain('cancelAnimationFrame');
+    expect(storeSrc).toContain('clearDemoTimers()');
     expect(storeSrc).toContain('subscribePageVisibility');
 
     const gameplaySrc = readFileSync(

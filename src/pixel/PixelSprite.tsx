@@ -18,6 +18,8 @@ interface PixelSpriteProps {
   fps?: number;
   /** Optional palette overrides per sprite key */
   paletteOverrides?: Record<string, string>;
+  /** Allows subtle idle/celebration frame stepping even under prefers-reduced-motion */
+  allowReducedMotionPlayback?: boolean;
   className?: string;
   title?: string;
 }
@@ -75,6 +77,7 @@ const PixelSpriteInner: React.FC<PixelSpriteProps> = ({
   height,
   fps = 4,
   paletteOverrides,
+  allowReducedMotionPlayback = false,
   className = '',
   title,
 }) => {
@@ -93,7 +96,7 @@ const PixelSpriteInner: React.FC<PixelSpriteProps> = ({
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reducedMotion) {
+    if (reducedMotion && !allowReducedMotionPlayback) {
       setFrameIndex(0);
       return;
     }
@@ -128,7 +131,7 @@ const PixelSpriteInner: React.FC<PixelSpriteProps> = ({
       unsubscribeVisibility();
       stopLoop();
     };
-  }, [frameList, fps]);
+  }, [frameList, fps, allowReducedMotionPlayback]);
 
   const compiled = useMemo(
     () => compileMatrix(frameList[frameIndex % frameList.length], paletteOverrides),

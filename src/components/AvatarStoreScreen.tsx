@@ -1,7 +1,6 @@
 import React, {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,20 +10,11 @@ import {
   AVATAR_FRANCHISES,
   DEFAULT_AVATAR_ID,
   getAvatarById,
-  getAvatarPreviewDurationMs,
   getAvatarsByFranchise,
   type AvatarAnimationName,
   type AvatarDefinition,
   type AvatarFranchiseFilter,
 } from '../game/avatarCatalog';
-import {
-  PREVIEW_HIDDEN_TETHER,
-  advanceAscentElapsedMs,
-  getDemoPhaseLabel,
-  getPreviewStageAnchor,
-  sampleAvatarPreviewDemoFrame,
-  type AvatarPreviewDemoPhase,
-} from '../game/avatarPreviewDemo';
 import {
   buildAvatarEconomyView,
   ECONOMY_CURRENCY_NAME,
@@ -48,9 +38,8 @@ import type {
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
-import { AvatarAscentTetherSvg, AvatarAscentVfx } from './AvatarAscentVfx';
-import { AvatarPortrait, AvatarSprite } from './AvatarSprite';
-import type { AscentTetherSample } from './TowerVisual';
+import { AvatarPortrait } from './AvatarSprite';
+import { TowerScene, type TowerSceneParticipant } from './tower/TowerScene';
 
 export type AvatarScreenTab = 'store' | 'inventory' | 'history';
 
@@ -108,40 +97,26 @@ function formatTransactionTimestamp(isoDate: string): string {
   }
 }
 
-const DEMO_STAGE_WIDTH_PX = 268;
-const DEMO_STAGE_HEIGHT_PX = 256;
-const DEMO_STAGE_AXIS_X_PX = DEMO_STAGE_WIDTH_PX / 2; // 134px centered
-const DEMO_LOWER_PLATFORM_Y_PX = 230;
-const DEMO_LOWER_PLATFORM_WIDTH_PX = 172;
-const DEMO_UPPER_PLATFORM_WIDTH_PX = 148;
+type StoreTowerDemoPhase = 'idle' | 'climb' | 'victory' | 'defeat';
 
-const DEMO_VICTORY_SPARKLES = [
-  { left: '24%', top: '34%', size: 5, delay: '0ms', fx: '-14px', fy: '-16px' },
-  { left: '74%', top: '32%', size: 5, delay: '140ms', fx: '14px', fy: '-18px' },
-  { left: '34%', top: '24%', size: 4, delay: '280ms', fx: '-10px', fy: '-20px' },
-  { left: '64%', top: '22%', size: 4, delay: '420ms', fx: '10px', fy: '-20px' },
-] as const;
-
-interface ActiveDemoSession {
-  rafId: number | null;
-  lastTimestamp: number | null;
-  elapsedMs: number;
-  avatar: AvatarDefinition;
-  originX: number;
-  originY: number;
-  destX: number;
-  destY: number;
-  reducedMotion: boolean;
-  launchBurstFired: boolean;
-  landBurstFired: boolean;
+function getStoreDemoPhaseLabel(phase: StoreTowerDemoPhase): string {
+  switch (phase) {
+    case 'climb':
+      return 'ESCALADA Y ATERRIZAJE';
+    case 'victory':
+      return 'VICTORIA';
+    case 'defeat':
+      return 'DERROTA';
+    default:
+      return 'REPOSO';
+  }
 }
 
-interface DemoVisualState {
-  phase: AvatarPreviewDemoPhase;
-  animation: AvatarAnimationName;
-  frameIndex: number | undefined;
-  activePlatform: 'lower' | 'upper';
-}
+const STORE_DEMO_CLIMB_MS = 1450;
+const STORE_DEMO_VICTORY_MS = 1250;
+const STORE_DEMO_DEFEAT_MS = 1100;
+const STORE_DEMO_TOTAL_MS =
+  STORE_DEMO_CLIMB_MS + STORE_DEMO_VICTORY_MS + STORE_DEMO_DEFEAT_MS;
 
 export interface AvatarStoreScreenProps {
   activeAvatarId: string;
@@ -207,14 +182,14 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
     activeAvatarId || DEFAULT_AVATAR_ID
   );
   const [isDemoPlaying, setIsDemoPlaying] = useState(false);
-  const [demoVisual, setDemoVisual] = useState<DemoVisualState>({
-    phase: 'idle_start',
-    animation: 'idle',
-    frameIndex: undefined,
-    activePlatform: 'lower',
-  });
-  const [launchBurstKey, setLaunchBurstKey] = useState(0);
-  const [landBurstKey, setLandBurstKey] = useState(0);
+  const [demoPhase, setDemoPhase] = useState<StoreTowerDemoPhase>('idle');
+  const [demoFloor, setDemoFloor] = useState<number>(1);
+  const [demoAscendFrom, setDemoAscendFrom] = useState<number | null>(null);
+  const [demoAscentKey, setDemoAscentKey] = useState<number>(0);
+  const [manualAnimOverride, setManualAnimOverride] = useState<
+    AvatarAnimationName | undefined
+  >(undefined);
+  const demoTimersRef = useRef<number[]>([]);
 
   // Economy action states with synchronous double-click lock
   const [pendingAction, setPendingAction] = useState<'idle' | 'purchase' | 'equip'>(
@@ -318,277 +293,130 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
   );
 
   const isInspectedEquipped = inspectedView.equipped;
-  const stageAnchor = useMemo(
-    () => getPreviewStageAnchor(inspectedAvatar),
-    [inspectedAvatar]
-  );
-  const totalDemoDurationMs = useMemo(
-    () => getAvatarPreviewDurationMs(inspectedAvatar),
-    [inspectedAvatar]
-  );
-  const upperPlatformY =
-    DEMO_LOWER_PLATFORM_Y_PX - inspectedAvatar.previewProfile.climbDistancePx;
-  const supportsElasticTether =
-    inspectedAvatar.renderKind === 'spritesheet' &&
-    (inspectedAvatar.ascentProfile.vfx?.kind === 'rubber-snap' ||
-      inspectedAvatar.ascentProfile.style === 'elastic-grapple');
+  const totalDemoDurationMs = STORE_DEMO_TOTAL_MS;
 
-  // Imperative DOM refs for smooth 60fps demo motion with zero React transform conflicts
-  const climberNodeRef = useRef<HTMLDivElement | null>(null);
-  const climberShadowRef = useRef<HTMLSpanElement | null>(null);
-  const tetherSvgRef = useRef<SVGSVGElement | null>(null);
-  const tetherOutlineRef = useRef<SVGLineElement | null>(null);
-  const tetherFillRef = useRef<SVGLineElement | null>(null);
-  const tetherShadeRef = useRef<SVGLineElement | null>(null);
-  const tetherGripRef = useRef<SVGRectElement | null>(null);
-
-  const demoSessionRef = useRef<ActiveDemoSession | null>(null);
-  const demoVisualRef = useRef<DemoVisualState>(demoVisual);
-  demoVisualRef.current = demoVisual;
-  const stageAnchorRef = useRef(stageAnchor);
-  stageAnchorRef.current = stageAnchor;
-
-  const updateTetherDom = useCallback((tether: AscentTetherSample) => {
-    const svg = tetherSvgRef.current;
-    if (!svg) return;
-    if (!tether.visible || tether.opacity <= 0.01) {
-      svg.style.opacity = '0';
-      return;
+  const clearDemoTimers = useCallback(() => {
+    for (const id of demoTimersRef.current) {
+      window.clearTimeout(id);
     }
-
-    svg.style.opacity = tether.opacity.toFixed(2);
-    const x1 = tether.fromX.toFixed(1);
-    const y1 = tether.fromY.toFixed(1);
-    const x2 = tether.toX.toFixed(1);
-    const y2 = tether.toY.toFixed(1);
-
-    const outline = tetherOutlineRef.current;
-    if (outline) {
-      outline.setAttribute('x1', x1);
-      outline.setAttribute('y1', y1);
-      outline.setAttribute('x2', x2);
-      outline.setAttribute('y2', y2);
-    }
-    const fill = tetherFillRef.current;
-    if (fill) {
-      fill.setAttribute('x1', x1);
-      fill.setAttribute('y1', y1);
-      fill.setAttribute('x2', x2);
-      fill.setAttribute('y2', y2);
-    }
-    const shade = tetherShadeRef.current;
-    if (shade) {
-      shade.setAttribute('x1', (tether.fromX + 1.5).toFixed(1));
-      shade.setAttribute('y1', y1);
-      shade.setAttribute('x2', (tether.toX + 1.5).toFixed(1));
-      shade.setAttribute('y2', y2);
-    }
-    const grip = tetherGripRef.current;
-    if (grip) {
-      if (tether.anchored) {
-        grip.setAttribute('x', (tether.toX - 4).toFixed(1));
-        grip.setAttribute('y', (tether.toY - 2.5).toFixed(1));
-        grip.style.opacity = '1';
-      } else {
-        grip.style.opacity = '0';
-      }
-    }
+    demoTimersRef.current = [];
   }, []);
 
-  const applyDemoTransform = useCallback(
-    (
-      feetX: number,
-      feetY: number,
-      airborneFactor: number,
-      spriteOffsetY: number = 0,
-      tether: AscentTetherSample = PREVIEW_HIDDEN_TETHER
-    ) => {
-      const m = stageAnchorRef.current;
-      const leftPx = Math.round((feetX - m.anchorX) * 100) / 100;
-      const topPx = Math.round((feetY - m.anchorY + spriteOffsetY) * 100) / 100;
-
-      const node = climberNodeRef.current;
-      if (node) {
-        node.style.transform = `translate3d(${leftPx}px, ${topPx}px, 0)`;
-      }
-
-      const shadow = climberShadowRef.current;
-      if (shadow) {
-        const scaleX = Math.max(0.45, 1 - airborneFactor * 0.45);
-        const opacity = Math.max(0.16, 0.56 - airborneFactor * 0.36);
-        const shadowCounterY = Math.round(-spriteOffsetY * 100) / 100;
-        shadow.style.transform = `translate3d(-50%, ${shadowCounterY}px, 0) scaleX(${scaleX.toFixed(2)})`;
-        shadow.style.opacity = opacity.toFixed(2);
-      }
-
-      updateTetherDom(tether);
-    },
-    [updateTetherDom]
-  );
-
   const cancelDemoAndReset = useCallback(() => {
-    const session = demoSessionRef.current;
-    if (session?.rafId !== null && session?.rafId !== undefined) {
-      window.cancelAnimationFrame(session.rafId);
-    }
-    demoSessionRef.current = null;
-    applyDemoTransform(
-      DEMO_STAGE_AXIS_X_PX,
-      DEMO_LOWER_PLATFORM_Y_PX,
-      0,
-      0,
-      PREVIEW_HIDDEN_TETHER
-    );
-    const resetVisual: DemoVisualState = {
-      phase: 'idle_start',
-      animation: 'idle',
-      frameIndex: undefined,
-      activePlatform: 'lower',
-    };
-    demoVisualRef.current = resetVisual;
-    setDemoVisual(resetVisual);
+    clearDemoTimers();
     setIsDemoPlaying(false);
-  }, [applyDemoTransform]);
+    setDemoPhase('idle');
+    setDemoFloor(1);
+    setDemoAscendFrom(null);
+    setManualAnimOverride(undefined);
+  }, [clearDemoTimers]);
 
-  // Position character cleanly on the lower platform whenever the inspected avatar changes
-  // and immediately cancel any in-flight demo from the previous avatar.
-  useLayoutEffect(() => {
+  // Reset stage cleanly to Floor 1 idle whenever the inspected avatar changes
+  useEffect(() => {
     cancelDemoAndReset();
   }, [inspectedAvatar.id, cancelDemoAndReset]);
 
-  // Clean up animation resources on tab hide or screen exit (unmount)
+  // Clean up timers on tab hide or unmount
   useEffect(() => {
     const unsubscribe = subscribePageVisibility((hidden) => {
-      if (hidden && demoSessionRef.current) {
+      if (hidden) {
         cancelDemoAndReset();
       }
     });
-
     return () => {
       unsubscribe();
-      const session = demoSessionRef.current;
-      if (session?.rafId !== null && session?.rafId !== undefined) {
-        window.cancelAnimationFrame(session.rafId);
-      }
-      demoSessionRef.current = null;
+      clearDemoTimers();
     };
-  }, [cancelDemoAndReset]);
+  }, [cancelDemoAndReset, clearDemoTimers]);
 
-  const handleStartDemo = useCallback(() => {
-    // Hard guard against simultaneous/duplicate playback
-    if (demoSessionRef.current !== null || isDemoPlaying || isDocumentHidden()) {
-      return;
-    }
+  const handlePreviewSingleState = useCallback(
+    (target: StoreTowerDemoPhase) => {
+      clearDemoTimers();
+      setIsDemoPlaying(false);
 
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-
-    const session: ActiveDemoSession = {
-      rafId: null,
-      lastTimestamp: null,
-      elapsedMs: 0,
-      avatar: inspectedAvatar,
-      originX: DEMO_STAGE_AXIS_X_PX,
-      originY: DEMO_LOWER_PLATFORM_Y_PX,
-      destX: DEMO_STAGE_AXIS_X_PX,
-      destY: upperPlatformY,
-      reducedMotion,
-      launchBurstFired: false,
-      landBurstFired: false,
-    };
-
-    demoSessionRef.current = session;
-    setIsDemoPlaying(true);
-
-    const startVisual: DemoVisualState = {
-      phase: 'idle_start',
-      animation: 'idle',
-      frameIndex: 0,
-      activePlatform: 'lower',
-    };
-    demoVisualRef.current = startVisual;
-    setDemoVisual(startVisual);
-    applyDemoTransform(
-      session.originX,
-      session.originY,
-      0,
-      0,
-      PREVIEW_HIDDEN_TETHER
-    );
-
-    const tick = (now: number) => {
-      const current = demoSessionRef.current;
-      if (!current || current !== session) return;
-
-      const clock = advanceAscentElapsedMs(
-        current.elapsedMs,
-        current.lastTimestamp,
-        now
-      );
-      current.elapsedMs = clock.elapsedMs;
-      current.lastTimestamp = clock.lastTimestamp;
-
-      const sample = sampleAvatarPreviewDemoFrame({
-        avatar: current.avatar,
-        elapsedMs: current.elapsedMs,
-        originX: current.originX,
-        originY: current.originY,
-        destX: current.destX,
-        destY: current.destY,
-        reducedMotion: current.reducedMotion,
-      });
-
-      applyDemoTransform(
-        sample.x,
-        sample.y,
-        sample.airborneFactor,
-        sample.spriteOffsetY,
-        sample.tether
-      );
-
-      if (sample.phase === 'travel' && !current.launchBurstFired) {
-        current.launchBurstFired = true;
-        if (!current.reducedMotion) {
-          setLaunchBurstKey((k) => k + 1);
-        }
-      }
-
-      if (sample.phase === 'land' && !current.landBurstFired) {
-        current.landBurstFired = true;
-        if (!current.reducedMotion) {
-          setLandBurstKey((k) => k + 1);
-        }
-      }
-
-      const prevVis = demoVisualRef.current;
-      if (
-        prevVis.phase !== sample.phase ||
-        prevVis.animation !== sample.animation ||
-        prevVis.frameIndex !== sample.frameIndex ||
-        prevVis.activePlatform !== sample.activePlatform
-      ) {
-        const nextVis: DemoVisualState = {
-          phase: sample.phase,
-          animation: sample.animation,
-          frameIndex: sample.frameIndex,
-          activePlatform: sample.activePlatform,
-        };
-        demoVisualRef.current = nextVis;
-        setDemoVisual(nextVis);
-      }
-
-      if (sample.completed) {
-        demoSessionRef.current = null;
-        setIsDemoPlaying(false);
+      if (target === 'climb') {
+        setDemoPhase('climb');
+        setManualAnimOverride(undefined);
+        setDemoFloor(2);
+        setDemoAscendFrom(1);
+        setDemoAscentKey((k) => k + 1);
+        const doneId = window.setTimeout(() => {
+          setDemoAscendFrom(null);
+          setDemoPhase('idle');
+        }, STORE_DEMO_CLIMB_MS);
+        demoTimersRef.current = [doneId];
         return;
       }
 
-      current.rafId = window.requestAnimationFrame(tick);
-    };
+      setDemoAscendFrom(null);
+      setDemoFloor(target === 'idle' ? 1 : 2);
+      setDemoPhase(target);
+      setManualAnimOverride(target === 'idle' ? undefined : target);
+    },
+    [clearDemoTimers]
+  );
 
-    session.rafId = window.requestAnimationFrame(tick);
-  }, [applyDemoTransform, inspectedAvatar, isDemoPlaying, upperPlatformY]);
+  const handleStartDemo = useCallback(() => {
+    if (isDemoPlaying || isDocumentHidden()) return;
+    clearDemoTimers();
+    setIsDemoPlaying(true);
+    setManualAnimOverride(undefined);
+
+    // 1. Climb P1 -> P2 + Land directly on Anime Tower
+    setDemoPhase('climb');
+    setDemoFloor(2);
+    setDemoAscendFrom(1);
+    setDemoAscentKey((k) => k + 1);
+
+    // 2. Victory celebration on P2
+    const tVictory = window.setTimeout(() => {
+      setDemoAscendFrom(null);
+      setDemoPhase('victory');
+      setManualAnimOverride('victory');
+    }, STORE_DEMO_CLIMB_MS);
+
+    // 3. Defeat preview on P2
+    const tDefeat = window.setTimeout(() => {
+      setDemoPhase('defeat');
+      setManualAnimOverride('defeat');
+    }, STORE_DEMO_CLIMB_MS + STORE_DEMO_VICTORY_MS);
+
+    // 4. Return to idle on P1
+    const tReset = window.setTimeout(() => {
+      setIsDemoPlaying(false);
+      setDemoPhase('idle');
+      setDemoFloor(1);
+      setDemoAscendFrom(null);
+      setManualAnimOverride(undefined);
+    }, STORE_DEMO_TOTAL_MS);
+
+    demoTimersRef.current = [tVictory, tDefeat, tReset];
+  }, [clearDemoTimers, isDemoPlaying]);
+
+  const demoParticipants = useMemo<readonly TowerSceneParticipant[]>(
+    () => [
+      {
+        id: `store-demo-${inspectedAvatar.id}`,
+        name: inspectedAvatar.name,
+        avatarId: inspectedAvatar.id,
+        floor: demoFloor,
+        ascendingFromFloor: demoAscendFrom,
+        ascentTriggerKey: demoAscentKey,
+        animationOverride: manualAnimOverride,
+        isLocal: true,
+        accentHex: inspectedAvatar.accentHex,
+      },
+    ],
+    [
+      demoAscendFrom,
+      demoAscentKey,
+      demoFloor,
+      inspectedAvatar.accentHex,
+      inspectedAvatar.id,
+      inspectedAvatar.name,
+      manualAnimOverride,
+    ]
+  );
 
   const economySessionKey =
     economyMode === 'account'
@@ -833,9 +661,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
     pendingAction,
   ]);
 
-  const lowerPlatformActive = demoVisual.activePlatform === 'lower';
-  const upperPlatformActive = demoVisual.activePlatform === 'upper';
-  const isVictoryBeat = isDemoPlaying && demoVisual.phase === 'victory';
+  const isVictoryBeat = demoPhase === 'victory';
 
   const displayedHistoryItems = historyLoadedFromApi
     ? historyItems
@@ -1489,316 +1315,79 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
               </span>
             </div>
 
-            {/* Two-Platform Pixel-Art JRPG Demonstration Stage (generous headroom, zero clipping) */}
+            {/* Official Anime Tower Demonstration Stage (reuses shared TowerScene) */}
             <div
               data-testid="avatar-demo-stage"
               data-demo-playing={isDemoPlaying ? 'true' : 'false'}
-              data-demo-phase={demoVisual.phase}
+              data-demo-phase={demoPhase}
               data-demo-avatar={inspectedAvatar.id}
-              className="rpg-inset relative mt-4 flex flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-[#0C1328] via-[#131F3F] to-[#1A294B] px-3 pt-3 pb-3"
+              className="rpg-inset relative mt-4 flex flex-col overflow-hidden bg-[#0C1328]"
             >
-              <div
-                className="relative mx-auto select-none"
-                style={{
-                  width: `${DEMO_STAGE_WIDTH_PX}px`,
-                  height: `${DEMO_STAGE_HEIGHT_PX}px`,
-                }}
-              >
-                {/* Pixel-Art Tower Chamber Masonry Backdrop (centered on 50% axis) */}
-                <svg
-                  aria-hidden="true"
-                  width={DEMO_STAGE_WIDTH_PX}
-                  height={DEMO_STAGE_HEIGHT_PX}
-                  viewBox={`0 0 ${DEMO_STAGE_WIDTH_PX / 2} ${DEMO_STAGE_HEIGHT_PX / 2}`}
-                  shapeRendering="crispEdges"
-                  className="pointer-events-none absolute inset-0 z-0 h-full w-full"
-                >
-                  {/* Central structural tower shaft */}
-                  <rect x="33" y="24" width="68" height="96" fill="#152142" />
-                  <rect x="32" y="24" width="2" height="96" fill="#080B16" />
-                  <rect x="100" y="24" width="2" height="96" fill="#080B16" />
+              <div className="relative h-[300px] sm:h-[330px] w-full overflow-hidden">
+                <TowerScene
+                  topicId="default"
+                  towerId="anime-tower"
+                  mode="classic"
+                  participants={demoParticipants}
+                  focusFloor={demoFloor}
+                  cameraMode="zoom"
+                  layout="embedded"
+                  showBackdrop
+                  showFloorBadges={false}
+                  testId="avatar-store-anime-tower-scene"
+                  className="h-full w-full min-h-0 sm:min-h-0"
+                />
+              </div>
 
-                  {/* Side carved architectural pillars */}
-                  <rect x="34" y="24" width="4" height="96" fill="#23345B" />
-                  <rect x="35" y="24" width="1" height="96" fill="#3B5587" />
-                  <rect x="96" y="24" width="4" height="96" fill="#23345B" />
-                  <rect x="98" y="24" width="1" height="96" fill="#172444" />
-
-                  {/* Subtle horizontal masonry joints */}
-                  <rect x="38" y="42" width="58" height="1" fill="#1B2A52" />
-                  <rect x="38" y="58" width="58" height="1" fill="#1B2A52" />
-                  <rect x="38" y="88" width="58" height="1" fill="#1B2A52" />
-                  <rect x="38" y="104" width="58" height="1" fill="#1B2A52" />
-
-                  {/* Upper & lower symmetrical arched pixel windows */}
-                  <rect x="61" y="34" width="12" height="16" fill="#0D162E" />
-                  <rect x="63" y="32" width="8" height="2" fill="#0D162E" />
-                  <rect x="63" y="36" width="8" height="12" fill="#26406E" />
-                  <rect x="66" y="36" width="2" height="12" fill="#0D162E" />
-
-                  <rect x="61" y="86" width="12" height="16" fill="#0D162E" />
-                  <rect x="63" y="84" width="8" height="2" fill="#0D162E" />
-                  <rect x="63" y="88" width="8" height="12" fill="#20365F" />
-                  <rect x="66" y="88" width="2" height="12" fill="#0D162E" />
-
-                  {/* Symmetric wall torches on both floors */}
-                  <rect x="44" y="46" width="2" height="5" fill="#7D5432" />
-                  <rect x="44" y="43" width="2" height="3" fill="#F0C66A" />
-                  <rect x="88" y="46" width="2" height="5" fill="#7D5432" />
-                  <rect x="88" y="43" width="2" height="3" fill="#F0C66A" />
-
-                  <rect x="44" y="96" width="2" height="5" fill="#7D5432" />
-                  <rect x="44" y="93" width="2" height="3" fill="#F0C66A" />
-                  <rect x="88" y="96" width="2" height="5" fill="#7D5432" />
-                  <rect x="88" y="93" width="2" height="3" fill="#F0C66A" />
-                </svg>
-
-                {/* Subtle summit light beam during victory beat */}
-                {isVictoryBeat && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-0 left-1/2 z-0 h-full w-24 -translate-x-1/2 opacity-30"
-                    style={{
-                      background: `linear-gradient(180deg, ${inspectedAvatar.accentHex} 0%, transparent 78%)`,
-                    }}
-                  />
-                )}
-
-                {/* Victory pixel sparkles around upper platform during celebration */}
-                {isVictoryBeat && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 z-10 overflow-visible"
-                  >
-                    {DEMO_VICTORY_SPARKLES.map((fw, idx) => (
-                      <span
-                        key={idx}
-                        className="absolute block animate-px-firework"
-                        style={
-                          {
-                            left: fw.left,
-                            top: fw.top,
-                            width: `${fw.size}px`,
-                            height: `${fw.size}px`,
-                            backgroundColor:
-                              idx % 2 === 0 ? '#FCE6A6' : inspectedAvatar.accentHex,
-                            boxShadow: '0 0 0 1px #080B16',
-                            '--fx': fw.fx,
-                            '--fy': fw.fy,
-                            animationDelay: fw.delay,
-                          } as React.CSSProperties
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {/* Upper Destination Platform (Piso 2) */}
-                <div
-                  data-testid="avatar-demo-platform-upper"
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-1/2 z-10 -translate-x-1/2"
-                  style={{
-                    top: `${upperPlatformY}px`,
-                    width: `${DEMO_UPPER_PLATFORM_WIDTH_PX}px`,
-                    height: '12px',
-                  }}
-                >
-                  <svg
-                    width={DEMO_UPPER_PLATFORM_WIDTH_PX}
-                    height="12"
-                    viewBox={`0 0 ${DEMO_UPPER_PLATFORM_WIDTH_PX / 2} 6`}
-                    shapeRendering="crispEdges"
-                    className="block h-full w-full"
-                  >
-                    <rect
-                      x="0"
-                      y="0"
-                      width={DEMO_UPPER_PLATFORM_WIDTH_PX / 2}
-                      height="1"
-                      fill={upperPlatformActive ? '#F0C66A' : '#6A8CC4'}
-                    />
-                    <rect
-                      x="1"
-                      y="1"
-                      width={DEMO_UPPER_PLATFORM_WIDTH_PX / 2 - 2}
-                      height="3"
-                      fill={upperPlatformActive ? '#3D4E78' : '#25375D'}
-                    />
-                    <rect
-                      x="2"
-                      y="4"
-                      width={DEMO_UPPER_PLATFORM_WIDTH_PX / 2 - 4}
-                      height="2"
-                      fill="#080B16"
-                    />
-                    <rect x="6" y="1" width="3" height="2" fill="#182544" />
-                    <rect
-                      x={DEMO_UPPER_PLATFORM_WIDTH_PX / 2 - 9}
-                      y="1"
-                      width="3"
-                      height="2"
-                      fill="#182544"
-                    />
-                  </svg>
-                </div>
-
-                {/* Lower Origin Platform (Piso 1) */}
-                <div
-                  data-testid="avatar-demo-platform-lower"
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-1/2 z-10 -translate-x-1/2"
-                  style={{
-                    top: `${DEMO_LOWER_PLATFORM_Y_PX}px`,
-                    width: `${DEMO_LOWER_PLATFORM_WIDTH_PX}px`,
-                    height: '14px',
-                  }}
-                >
-                  <svg
-                    width={DEMO_LOWER_PLATFORM_WIDTH_PX}
-                    height="14"
-                    viewBox={`0 0 ${DEMO_LOWER_PLATFORM_WIDTH_PX / 2} 7`}
-                    shapeRendering="crispEdges"
-                    className="block h-full w-full"
-                  >
-                    <rect
-                      x="0"
-                      y="0"
-                      width={DEMO_LOWER_PLATFORM_WIDTH_PX / 2}
-                      height="1"
-                      fill={lowerPlatformActive ? '#77D8D5' : '#5E80B8'}
-                    />
-                    <rect
-                      x="1"
-                      y="1"
-                      width={DEMO_LOWER_PLATFORM_WIDTH_PX / 2 - 2}
-                      height="4"
-                      fill="#223254"
-                    />
-                    <rect
-                      x="3"
-                      y="5"
-                      width={DEMO_LOWER_PLATFORM_WIDTH_PX / 2 - 6}
-                      height="2"
-                      fill="#080B16"
-                    />
-                    <rect x="8" y="2" width="4" height="2" fill="#15203A" />
-                    <rect
-                      x={DEMO_LOWER_PLATFORM_WIDTH_PX / 2 - 12}
-                      y="2"
-                      width="4"
-                      height="2"
-                      fill="#15203A"
-                    />
-                  </svg>
-                </div>
-
-                {/* Behind-sprite Elastic Tether Layer (generic: active for rubber-snap / elastic-grapple avatars) */}
-                {supportsElasticTether && (
-                  <AvatarAscentTetherSvg
-                    svgRef={tetherSvgRef}
-                    outlineRef={tetherOutlineRef}
-                    fillRef={tetherFillRef}
-                    shadeRef={tetherShadeRef}
-                    gripRef={tetherGripRef}
-                    testId="avatar-demo-elastic-tether"
-                    zIndexClass="z-20"
-                    variant="store"
-                  />
-                )}
-
-                {/* Dedicated Imperative rAF Character Layer (z-30 strictly above platforms & tether) */}
-                <div
-                  ref={climberNodeRef}
-                  data-testid="avatar-demo-character"
-                  className="pointer-events-none absolute top-0 left-0 z-30 will-change-transform"
-                >
-                  <div
-                    className="relative"
-                    style={{
-                      width: `${stageAnchor.width}px`,
-                      height: `${stageAnchor.height}px`,
-                    }}
-                  >
-                    {/* Grounded pixel contact shadow */}
-                    <span
-                      ref={climberShadowRef}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute z-0 block"
-                      style={{
-                        left: `${stageAnchor.anchorX}px`,
-                        top: `${stageAnchor.anchorY - 2}px`,
-                        width: `${Math.round(stageAnchor.width * 0.54)}px`,
-                        height: '5px',
-                        backgroundColor: '#080B16',
-                        opacity: 0.56,
-                        transform: 'translate3d(-50%, 0, 0)',
-                      }}
-                    />
-
-                    {/* Generic profile-driven launch & touchdown feet VFX (always behind sprite) */}
-                    <AvatarAscentVfx
-                      burstKey={launchBurstKey}
-                      vfx={inspectedAvatar.ascentProfile.vfx}
-                      anchorX={stageAnchor.anchorX}
-                      anchorY={stageAnchor.anchorY}
-                      yOffsetPx={-3}
-                    />
-                    <AvatarAscentVfx
-                      burstKey={landBurstKey}
-                      vfx={
-                        inspectedAvatar.ascentProfile.vfx
-                          ? {
-                              ...inspectedAvatar.ascentProfile.vfx,
-                              primaryColor: '#FFFDF7',
-                              secondaryColor: inspectedAvatar.accentHex,
-                            }
-                          : undefined
-                      }
-                      anchorX={stageAnchor.anchorX}
-                      anchorY={stageAnchor.anchorY}
-                      yOffsetPx={-3}
-                    />
-
-                    {/* Real reusable AvatarSprite component */}
-                    <span className="relative z-10 block">
-                      <AvatarSprite
-                        avatarId={inspectedAvatar.id}
-                        animation={demoVisual.animation}
-                        size={inspectedAvatar.previewProfile.stageSpriteWidthPx}
-                        frameIndexOverride={
-                          isDemoPlaying ? demoVisual.frameIndex : undefined
-                        }
-                        loopOverride={
-                          demoVisual.animation === 'idle' ||
-                          demoVisual.animation === 'victory'
-                        }
-                        resetKey={`${inspectedAvatar.id}-${isDemoPlaying ? 'demo' : 'rest'}`}
-                        title={`${inspectedAvatar.name} — demostración animada`}
-                      />
-                    </span>
-                  </div>
-                </div>
+              {/* Quick Individual Animation Preview Controls (available for owned & locked avatars) */}
+              <div className="relative z-10 grid grid-cols-4 gap-1.5 border-t-2 border-[#203052] bg-[#0D1429]/95 px-2.5 py-2">
+                {(
+                  [
+                    { id: 'idle', label: 'REPOSO' },
+                    { id: 'climb', label: 'ESCALAR' },
+                    { id: 'victory', label: 'VICTORIA' },
+                    { id: 'defeat', label: 'DERROTA' },
+                  ] as const
+                ).map((item) => {
+                  const active = demoPhase === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={active}
+                      data-testid={`avatar-demo-state-${item.id}`}
+                      disabled={isDemoPlaying}
+                      onClick={() => handlePreviewSingleState(item.id)}
+                      className={`min-h-[40px] border-2 px-1.5 py-1 font-pixel-hud text-xs tracking-wider transition-colors ${
+                        active
+                          ? 'border-[#F0C66A] bg-[#243458] text-[#FCE6A6]'
+                          : 'border-[#27385B] bg-[#121B34] text-[#9EB2D4] hover:border-[#4A6799] hover:text-[#FFFDF7]'
+                      } ${isDemoPlaying ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Clean Live Stage Phase Caption */}
-              <div className="relative z-10 mt-2 flex w-full items-center justify-between border-t-2 border-[#203052] pt-2 font-pixel-hud text-base tracking-[0.12em] uppercase">
+              <div className="relative z-10 flex w-full items-center justify-between border-t-2 border-[#203052] bg-[#0B1022] px-3 py-2 font-pixel-hud text-base tracking-[0.12em] uppercase">
                 <span className="text-[#9EB2D4]">
-                  {isDemoPlaying ? 'FASE ACTUAL' : 'LISTO EN PLATAFORMA'}
+                  {isDemoPlaying ? 'ANIME TOWER · DEMO' : 'ANIME TOWER'}
                 </span>
                 <span
                   data-testid="avatar-demo-phase-label"
                   className={
                     isVictoryBeat
                       ? 'text-[#FCE6A6]'
-                      : isDemoPlaying
-                        ? 'text-[#77D8D5]'
-                        : 'text-[#D8CCB6]'
+                      : demoPhase === 'defeat'
+                        ? 'text-[#F2ACA6]'
+                        : demoPhase === 'climb'
+                          ? 'text-[#77D8D5]'
+                          : 'text-[#D8CCB6]'
                   }
                 >
-                  {isDemoPlaying
-                    ? getDemoPhaseLabel(demoVisual.phase)
-                    : 'REPOSO'}
+                  {getStoreDemoPhaseLabel(demoPhase)}
                 </span>
               </div>
             </div>
@@ -1834,7 +1423,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                 )}
               </button>
               <p className="mt-2 text-center font-pixel-body text-xs text-[#9EB2D4]">
-                Secuencia completa: reposo · escalada · aterrizaje · victoria · reposo
+                Secuencia completa en Anime Tower: escalada · aterrizaje · victoria · derrota
               </p>
             </div>
 

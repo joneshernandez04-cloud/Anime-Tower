@@ -1,10 +1,21 @@
 import crypto from 'node:crypto';
+import { DEFAULT_AVATAR_ID, isValidAvatarId } from '../game/avatarCatalog.ts';
+import {
+  DEFAULT_GENERAL_TOWER_ID,
+  getDefaultTowerIdForTopic,
+  isValidTowerId,
+  type TowerId,
+} from '../game/towerIds.ts';
 import {
   ALL_TOPICS,
   CATEGORY_TOPICS,
   FRANCHISE_TOPICS,
   getTopicById,
 } from '../game/catalog.ts';
+import {
+  isAvatarUnlockedForPlayer,
+  resolveSafeActiveAvatarId,
+} from '../game/economyRules.ts';
 import {
   buildInfiniteLocalFallbackQuestion,
   buildInfiniteSeedQuestions,
@@ -33,6 +44,8 @@ import type {
   OnlineTopicSelectionMode,
   ServerRoomMessage,
 } from '../game/roomTypes.ts';
+import { VersusMatchEngine } from './versusMatchEngine.ts';
+import type { VersusInfiniteQuestionQueue } from './versusQuestionProvider.ts';
 import type {
   RoulettePoolFilter,
   SurvivalSeatSlot,
@@ -78,6 +91,8 @@ const FLOOR_TRANSITION_MS = 820;
 interface InternalPlayer extends OnlineRoomPlayer {
   token: string;
   accountPlayerId: string | null;
+  unlockedAvatarIds: string[];
+  avatarId: string;
   correctAnswers: number;
   wrongAttempts: number;
   currentStreak: number;
@@ -94,6 +109,8 @@ interface InternalRoom {
   hostPlayerId: string;
   topicMode: OnlineTopicSelectionMode;
   selectedTopicId: string;
+  selectedTowerId: TowerId;
+  towerOverriddenByHost: boolean;
   poolFilter: RoulettePoolFilter;
   initialLives: number;
   roundNumber: number;
@@ -123,6 +140,7 @@ interface InternalRoom {
   feedbackCounter: number;
   roulette: OnlineRoomRouletteState | null;
   result: OnlineRoomResult | null;
+  versusEngine: VersusMatchEngine | null;
   lastActivityAt: number;
   turnTimer: ReturnType<typeof setTimeout> | null;
   phaseTimer: ReturnType<typeof setTimeout> | null;
@@ -156,8 +174,29 @@ function safeTokenEquals(expected: string, provided: string): boolean {
   return safeSecretEquals(expected, provided);
 }
 
-function getMaxPlayersForMode(mode: OnlineRoomMode): number {
-  return mode === 'versus' ? 2 : 4;
+function getMaxPlayersForMode(_mode: OnlineRoomMode): number {
+  return 4;
+}
+
+function resolveAuthorizedAvatar(
+  requestedAvatarId: string | undefined,
+  accountPlayerId: string | null,
+  unlockedAvatarIds: readonly string[] | undefined
+): string {
+  // Guests are strictly restricted to the default starter avatar (never trust pilotPreviewAvailable)
+  if (!accountPlayerId) {
+    return DEFAULT_AVATAR_ID;
+  }
+  const safeUnlocked =
+    unlockedAvatarIds && unlockedAvatarIds.length > 0
+      ? unlockedAvatarIds
+      : [DEFAULT_AVATAR_ID];
+  if (!requestedAvatarId || !isValidAvatarId(requestedAvatarId)) {
+    return resolveSafeActiveAvatarId(DEFAULT_AVATAR_ID, safeUnlocked);
+  }
+  return isAvatarUnlockedForPlayer(requestedAvatarId, safeUnlocked)
+    ? requestedAvatarId
+    : resolveSafeActiveAvatarId(DEFAULT_AVATAR_ID, safeUnlocked);
 }
 
 function getPoolTopics(filter: RoulettePoolFilter): TopicDefinition[] {
@@ -190,6 +229,11 @@ export class RoomManager {
   private readonly options: {
     useAi?: boolean;
     introDurationMs?: number;
+    versusRoundDurationMs?: number;
+    versusRevealDurationMs?: number;
+    versusRematchDurationMs?: number;
+    versusMaxLatencyCompensationMs?: number;
+    versusQuestionQueue?: VersusInfiniteQuestionQueue;
     lobbyDisconnectGraceMs?: number;
     validateAnswer?: typeof validateAnswerWithAI;
     generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
@@ -200,6 +244,11 @@ export class RoomManager {
     options: {
       useAi?: boolean;
       introDurationMs?: number;
+      versusRoundDurationMs?: number;
+      versusRevealDurationMs?: number;
+      versusRematchDurationMs?: number;
+      versusMaxLatencyCompensationMs?: number;
+      versusQuestionQueue?: VersusInfiniteQuestionQueue;
       lobbyDisconnectGraceMs?: number;
       validateAnswer?: typeof validateAnswerWithAI;
       generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
@@ -217,6 +266,8 @@ export class RoomManager {
     clearInterval(this.gcInterval);
     for (const room of this.rooms.values()) {
       this.clearRoomTimers(room);
+      room.versusEngine?.dispose();
+      room.versusEngine = null;
     }
     this.rooms.clear();
     this.socketMembership.clear();
@@ -257,11 +308,14 @@ export class RoomManager {
     params: {
       mode: OnlineRoomMode;
       playerName: string;
+      avatarId?: string;
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
+      selectedTowerId?: TowerId;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
       accountPlayerId?: string | null;
+      unlockedAvatarIds?: string[];
     },
     socket: RoomSocketLike
   ): { code: string; playerId: string; playerToken: string; state: OnlineRoomState } | null {
@@ -285,6 +339,13 @@ export class RoomManager {
       params.selectedTopicId && getTopicById(params.selectedTopicId)
         ? params.selectedTopicId
         : 'naruto';
+    const hasExplicitTower =
+      params.selectedTowerId !== undefined && isValidTowerId(params.selectedTowerId);
+    const initialTowerId: TowerId = hasExplicitTower
+      ? (params.selectedTowerId as TowerId)
+      : topicMode === 'manual'
+        ? getDefaultTowerIdForTopic(validTopic)
+        : DEFAULT_GENERAL_TOWER_ID;
     const poolFilter: RoulettePoolFilter =
       params.poolFilter === 'franchise' || params.poolFilter === 'category'
         ? params.poolFilter
@@ -299,16 +360,23 @@ export class RoomManager {
     const hostToken = crypto.randomBytes(16).toString('hex');
     const hostName = sanitizePlayerName(
       params.playerName,
-      mode === 'versus' ? 'Equipo Rojo' : 'Jugador 1'
+      'Jugador 1'
+    );
+    const unlockedAvatarIds = params.unlockedAvatarIds ?? [DEFAULT_AVATAR_ID];
+    const resolvedAvatarId = resolveAuthorizedAvatar(
+      params.avatarId,
+      params.accountPlayerId ?? null,
+      unlockedAvatarIds
     );
 
     const hostPlayer: InternalPlayer = {
       id: hostId,
       slot: 0,
       name: hostName,
+      avatarId: resolvedAvatarId,
       isHost: true,
       connected: true,
-      team: mode === 'versus' ? 'red' : undefined,
+      team: undefined,
       lives: initialLives,
       maxLives: initialLives,
       eliminated: false,
@@ -320,6 +388,7 @@ export class RoomManager {
       wins: 0,
       token: hostToken,
       accountPlayerId: params.accountPlayerId ?? null,
+      unlockedAvatarIds,
       correctAnswers: 0,
       wrongAttempts: 0,
       currentStreak: 0,
@@ -336,6 +405,8 @@ export class RoomManager {
       hostPlayerId: hostId,
       topicMode,
       selectedTopicId: validTopic,
+      selectedTowerId: initialTowerId,
+      towerOverriddenByHost: hasExplicitTower,
       poolFilter,
       initialLives,
       roundNumber: 0,
@@ -365,6 +436,7 @@ export class RoomManager {
       feedbackCounter: 0,
       roulette: null,
       result: null,
+      versusEngine: null,
       lastActivityAt: Date.now(),
       turnTimer: null,
       phaseTimer: null,
@@ -388,7 +460,13 @@ export class RoomManager {
   }
 
   public joinRoom(
-    params: { code: string; playerName: string; accountPlayerId?: string | null },
+    params: {
+      code: string;
+      playerName: string;
+      avatarId?: string;
+      accountPlayerId?: string | null;
+      unlockedAvatarIds?: string[];
+    },
     socket: RoomSocketLike
   ): { code: string; playerId: string; playerToken: string; state: OnlineRoomState } | null {
     this.detachSocketIfNeeded(socket);
@@ -435,21 +513,23 @@ export class RoomManager {
     const nextSlot = this.findFreeSlot(room);
     const playerId = `p_${crypto.randomBytes(6).toString('hex')}`;
     const playerToken = crypto.randomBytes(16).toString('hex');
-    const defaultName =
-      room.mode === 'versus'
-        ? nextSlot === 0
-          ? 'Equipo Rojo'
-          : 'Equipo Azul'
-        : `Jugador ${nextSlot + 1}`;
+    const defaultName = `Jugador ${nextSlot + 1}`;
     const playerName = sanitizePlayerName(params.playerName, defaultName);
+    const unlockedAvatarIds = params.unlockedAvatarIds ?? [DEFAULT_AVATAR_ID];
+    const resolvedAvatarId = resolveAuthorizedAvatar(
+      params.avatarId,
+      params.accountPlayerId ?? null,
+      unlockedAvatarIds
+    );
 
     const guest: InternalPlayer = {
       id: playerId,
       slot: nextSlot,
       name: playerName,
+      avatarId: resolvedAvatarId,
       isHost: false,
       connected: true,
-      team: room.mode === 'versus' ? (nextSlot === 0 ? 'red' : 'blue') : undefined,
+      team: undefined,
       lives: room.initialLives,
       maxLives: room.initialLives,
       eliminated: false,
@@ -461,6 +541,7 @@ export class RoomManager {
       wins: 0,
       token: playerToken,
       accountPlayerId: params.accountPlayerId ?? null,
+      unlockedAvatarIds,
       correctAnswers: 0,
       wrongAttempts: 0,
       currentStreak: 0,
@@ -503,7 +584,11 @@ export class RoomManager {
     }
 
     const player = room.players.find((p) => p.id === params.playerId);
-    if (!player || !safeTokenEquals(player.token, params.playerToken)) {
+    if (
+      !player ||
+      !safeTokenEquals(player.token, params.playerToken) ||
+      (room.mode === 'versus' && room.versusEngine?.hasPlayerLeftSpectator(player.id))
+    ) {
       this.send(socket, {
         type: 'room:error',
         code: 'UNAUTHORIZED',
@@ -536,8 +621,14 @@ export class RoomManager {
       }
     }
 
-    player.socket = socket;
     player.connected = true;
+    const handledByVersusEngine = Boolean(room.mode === 'versus' && room.versusEngine);
+    if (handledByVersusEngine) {
+      // Update engine before attaching socket so the engine's onStateChanged()
+      // broadcasts to peers without sending room:state before room:joined to the rejoining socket.
+      room.versusEngine!.setPlayerConnection(player.id, true);
+    }
+    player.socket = socket;
     room.lastActivityAt = Date.now();
     this.socketMembership.set(socket, { code: room.code, playerId: player.id });
 
@@ -549,7 +640,9 @@ export class RoomManager {
       playerToken: player.token,
       state: publicState,
     });
-    this.broadcastState(room, player.id);
+    if (!handledByVersusEngine) {
+      this.broadcastState(room, player.id);
+    }
     return true;
   }
 
@@ -561,6 +654,7 @@ export class RoomManager {
       mode?: OnlineRoomMode;
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
+      selectedTowerId?: TowerId;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     },
@@ -573,6 +667,7 @@ export class RoomManager {
     if (!player.isHost) {
       this.send(socket, {
         type: 'room:error',
+        code: 'HOST_ONLY',
         message: 'Solo el anfitrión puede cambiar los ajustes de la sala.',
       });
       return false;
@@ -580,19 +675,22 @@ export class RoomManager {
     if (room.phase !== 'lobby') {
       this.send(socket, {
         type: 'room:error',
+        code: 'MATCH_IN_PROGRESS',
         message: 'Solo puedes cambiar ajustes antes de iniciar la partida.',
       });
       return false;
     }
 
+    if (params.selectedTowerId !== undefined && !isValidTowerId(params.selectedTowerId)) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_TOWER_ID',
+        message: 'Torre seleccionada no disponible.',
+      });
+      return false;
+    }
+
     if (params.mode === 'versus' || params.mode === 'survival') {
-      if (params.mode === 'versus' && room.players.length > 2) {
-        this.send(socket, {
-          type: 'room:error',
-          message: 'Modo Versus admite máximo 2 jugadores. Expulsa o reduce jugadores primero.',
-        });
-        return false;
-      }
       room.mode = params.mode;
       this.rebalanceSlotsAndTeams(room);
       if (room.mode === 'survival') {
@@ -602,10 +700,24 @@ export class RoomManager {
 
     if (params.topicMode === 'manual' || params.topicMode === 'roulette') {
       room.topicMode = room.mode === 'survival' ? 'roulette' : params.topicMode;
+      if (!room.towerOverriddenByHost && params.selectedTowerId === undefined) {
+        room.selectedTowerId =
+          room.topicMode === 'manual'
+            ? getDefaultTowerIdForTopic(room.selectedTopicId)
+            : DEFAULT_GENERAL_TOWER_ID;
+      }
     }
 
     if (typeof params.selectedTopicId === 'string' && getTopicById(params.selectedTopicId)) {
       room.selectedTopicId = params.selectedTopicId;
+      if (!room.towerOverriddenByHost && params.selectedTowerId === undefined) {
+        room.selectedTowerId = getDefaultTowerIdForTopic(room.selectedTopicId);
+      }
+    }
+
+    if (params.selectedTowerId !== undefined && isValidTowerId(params.selectedTowerId)) {
+      room.selectedTowerId = params.selectedTowerId;
+      room.towerOverriddenByHost = true;
     }
 
     if (
@@ -694,12 +806,38 @@ export class RoomManager {
       return false;
     }
 
+    if (room.mode === 'versus' && room.phase === 'finished') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_ACTION',
+        message: 'En modo Versus debes usar la votación de revancha.',
+      });
+      return false;
+    }
+
     if (room.phase !== 'lobby' && room.phase !== 'finished') {
       return false;
     }
 
     this.beginFreshMatch(room);
     return true;
+  }
+
+  public handleRematchRequest(
+    params: { code: string; playerId: string; playerToken: string },
+    socket: RoomSocketLike
+  ): boolean {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    if (auth.room.mode === 'versus') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_ACTION',
+        message: 'En modo Versus debes usar la votación de revancha.',
+      });
+      return false;
+    }
+    return this.startMatch(params, socket);
   }
 
   public returnToLobby(
@@ -713,12 +851,40 @@ export class RoomManager {
     if (!player.isHost) {
       this.send(socket, {
         type: 'room:error',
+        code: 'UNAUTHORIZED',
         message: 'Solo el anfitrión puede regresar la sala al lobby.',
       });
       return false;
     }
 
+    if (room.phase !== 'finished') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_ACTION',
+        message: 'No puedes regresar al lobby mientras hay una partida en curso.',
+      });
+      return false;
+    }
+
     this.clearRoomTimers(room);
+    if (room.versusEngine) {
+      const engine = room.versusEngine;
+      if (room.currentTopicId) {
+        room.recentPromptsByTopic.set(
+          room.currentTopicId,
+          engine.getRecentPrompts()
+        );
+      }
+      room.versusEngine = null;
+      engine.dispose();
+      this.pruneInactivePlayersForLobby(room);
+      if (room.players.length === 0) {
+        this.rooms.delete(room.code);
+        this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.');
+        return true;
+      }
+      this.rebalanceSlotsAndTeams(room);
+    }
     room.phase = 'lobby';
     room.currentQuestion = null;
     room.questionQueue = [];
@@ -739,6 +905,225 @@ export class RoomManager {
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
     this.emitSnapshot(room);
+    return true;
+  }
+
+  public selectAvatar(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      avatarId: string;
+      unlockedAvatarIds?: string[];
+    },
+    socket: RoomSocketLike
+  ): boolean {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.phase !== 'lobby') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'MATCH_IN_PROGRESS',
+        message: 'Solo puedes cambiar de avatar en el lobby.',
+      });
+      return false;
+    }
+
+    if (params.unlockedAvatarIds) {
+      player.unlockedAvatarIds = params.unlockedAvatarIds;
+    }
+
+    if (!isValidAvatarId(params.avatarId)) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_AVATAR',
+        message: 'Avatar no válido.',
+      });
+      return false;
+    }
+
+    if (!player.accountPlayerId && params.avatarId !== DEFAULT_AVATAR_ID) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'AVATAR_NOT_OWNED',
+        message: 'Los invitados solo pueden usar el avatar inicial.',
+      });
+      return false;
+    }
+
+    if (
+      player.accountPlayerId &&
+      !isAvatarUnlockedForPlayer(params.avatarId, player.unlockedAvatarIds)
+    ) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'AVATAR_NOT_OWNED',
+        message: 'No tienes desbloqueado este avatar.',
+      });
+      return false;
+    }
+
+    if (player.avatarId === params.avatarId) {
+      return true;
+    }
+
+    player.avatarId = params.avatarId;
+    room.lastActivityAt = Date.now();
+    this.broadcastState(room);
+    return true;
+  }
+
+  public async submitVersusAnswer(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      roundId: number;
+      answer: string;
+    },
+    socket: RoomSocketLike
+  ): Promise<boolean> {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'versus' || !room.versusEngine) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Versus.',
+      });
+      return false;
+    }
+
+    const res = await room.versusEngine.submitAnswer(
+      player.id,
+      params.roundId,
+      params.answer
+    );
+    if (!res.accepted) {
+      if (res.reason !== 'EMPTY_ANSWER' && res.reason !== 'STALE_VALIDATION') {
+        this.send(socket, {
+          type: 'room:error',
+          code: res.reason ?? 'ANSWER_REJECTED',
+          message: 'No se pudo procesar tu respuesta en esta ronda.',
+        });
+      }
+      return false;
+    }
+
+    room.lastActivityAt = Date.now();
+    return true;
+  }
+
+  public spectateLeaveVersus(
+    params: { code: string; playerId: string; playerToken: string },
+    socket: RoomSocketLike
+  ): boolean {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'versus' || !room.versusEngine) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Versus.',
+      });
+      return false;
+    }
+
+    const engine = room.versusEngine;
+    const enginePlayer = engine.getPlayerById(player.id);
+    if (!enginePlayer || enginePlayer.participationState === 'active') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'CANNOT_SPECTATE_LEAVE',
+        message: 'Solo los jugadores eliminados o en podio pueden salir como espectadores.',
+      });
+      return false;
+    }
+
+    player.socket = null;
+    player.connected = false;
+    this.socketMembership.delete(socket);
+
+    const idx = room.players.findIndex((p) => p.id === player.id);
+    if (idx >= 0) {
+      const [removed] = room.players.splice(idx, 1);
+      if (removed.disconnectTimer) clearTimeout(removed.disconnectTimer);
+    }
+
+    if (room.players.length > 0 && room.hostPlayerId === player.id) {
+      const nextHost =
+        room.players.find((p) => p.connected) ?? room.players[0];
+      nextHost.isHost = true;
+      room.hostPlayerId = nextHost.id;
+      engine.syncHost(nextHost.id);
+    }
+
+    const ok = engine.spectateLeave(player.id);
+    if (!ok) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'CANNOT_SPECTATE_LEAVE',
+        message: 'Solo los jugadores eliminados o en podio pueden salir como espectadores.',
+      });
+      return false;
+    }
+
+    if (!this.rooms.has(room.code)) {
+      return true;
+    }
+
+    if (room.players.length === 0) {
+      this.clearRoomTimers(room);
+      room.versusEngine?.dispose();
+      room.versusEngine = null;
+      this.rooms.delete(room.code);
+      this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.');
+      return true;
+    }
+
+    room.lastActivityAt = Date.now();
+    return true;
+  }
+
+  public voteVersusRematch(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      accept: boolean;
+    },
+    socket: RoomSocketLike
+  ): boolean {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'versus' || !room.versusEngine) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Versus.',
+      });
+      return false;
+    }
+
+    const ok = room.versusEngine.voteRematch(player.id, params.accept);
+    if (!ok) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'REMATCH_NOT_AVAILABLE',
+        message: 'La votación de revancha no está disponible en este momento.',
+      });
+      return false;
+    }
+
+    room.lastActivityAt = Date.now();
     return true;
   }
 
@@ -971,6 +1356,10 @@ export class RoomManager {
     if (!auth) return false;
     const { room, player } = auth;
 
+    if (room.mode === 'versus' && room.versusEngine) {
+      return room.versusEngine.forfeitPlayer(player.id);
+    }
+
     if (room.phase !== 'playing' || room.activePlayerId !== player.id || room.isTransitioning) {
       return false;
     }
@@ -1001,7 +1390,12 @@ export class RoomManager {
     player.socket = null;
     player.connected = false;
     room.lastActivityAt = Date.now();
-    this.broadcastState(room);
+    if (room.mode === 'versus' && room.versusEngine) {
+      // VersusMatchEngine.setPlayerConnection invokes onStateChanged -> broadcastState
+      room.versusEngine.setPlayerConnection(player.id, false);
+    } else {
+      this.broadcastState(room);
+    }
 
     // Give a brief reconnection grace window before removing from lobby
     if (room.phase === 'lobby') {
@@ -1109,11 +1503,19 @@ export class RoomManager {
     topic: TopicDefinition,
     source: 'manual' | 'roulette'
   ): void {
+    if (room.mode === 'versus') {
+      this.startVersusEngineMatch(room, topic, source);
+      return;
+    }
+
     this.clearRoomTimers(room);
     room.roundNumber += 1;
     room.playedTopicIds.push(topic.id);
     room.currentTopicId = topic.id;
     room.currentTopicName = topic.name;
+    if (!room.towerOverriddenByHost) {
+      room.selectedTowerId = getDefaultTowerIdForTopic(topic.id);
+    }
     room.roulette = null;
     room.usedAnswers = [];
     room.publicUsedAnswers = [];
@@ -1570,6 +1972,8 @@ export class RoomManager {
 
     if (room.players.length === 0) {
       this.clearRoomTimers(room);
+      room.versusEngine?.dispose();
+      room.versusEngine = null;
       this.rooms.delete(room.code);
       this.emitRoomClosed(
         room.code,
@@ -1585,6 +1989,28 @@ export class RoomManager {
         room.players.find((p) => p.connected) ?? room.players[0];
       nextHost.isHost = true;
       room.hostPlayerId = nextHost.id;
+      room.versusEngine?.syncHost(nextHost.id);
+    }
+
+    if (room.mode === 'versus' && room.versusEngine && room.phase !== 'lobby') {
+      room.versusEngine.handlePlayerLeave(playerId);
+      room.lastActivityAt = Date.now();
+      return;
+    }
+
+    if (room.mode === 'versus' && room.phase === 'roulette' && !room.versusEngine) {
+      if (room.players.length >= 2) {
+        this.rebalanceSlotsAndTeams(room);
+      } else {
+        this.clearRoomTimers(room);
+        room.roulette = null;
+        room.phase = 'lobby';
+        this.rebalanceSlotsAndTeams(room);
+      }
+      room.lastActivityAt = Date.now();
+      this.broadcastState(room);
+      this.emitSnapshot(room);
+      return;
     }
 
     let finishedByLeave: { winner: InternalPlayer; ordered: InternalPlayer[] } | null = null;
@@ -1648,9 +2074,27 @@ export class RoomManager {
   private rebalanceSlotsAndTeams(room: InternalRoom): void {
     room.players.forEach((p, idx) => {
       p.slot = idx as SurvivalSeatSlot;
-      p.team =
-        room.mode === 'versus' ? (idx === 0 ? 'red' : 'blue') : undefined;
+      p.team = undefined;
     });
+  }
+
+  private pruneInactivePlayersForLobby(room: InternalRoom): void {
+    const kept: InternalPlayer[] = [];
+    for (const p of room.players) {
+      if (!p.connected) {
+        if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+        if (p.socket) {
+          this.socketMembership.delete(p.socket);
+        }
+      } else {
+        kept.push(p);
+      }
+    }
+    room.players = kept;
+    if (room.players.length > 0 && !room.players.some((p) => p.id === room.hostPlayerId)) {
+      room.players[0].isHost = true;
+      room.hostPlayerId = room.players[0].id;
+    }
   }
 
   private findFreeSlot(room: InternalRoom): SurvivalSeatSlot {
@@ -1754,7 +2198,20 @@ export class RoomManager {
       const anyConnected = room.players.some((p) => p.connected);
       const idleMs = now - room.lastActivityAt;
       if ((!anyConnected && idleMs > 5 * 60 * 1000) || idleMs > IDLE_ROOM_TTL_MS) {
+        for (const player of room.players) {
+          if (player.socket) {
+            this.socketMembership.delete(player.socket);
+            this.send(player.socket, {
+              type: 'room:error',
+              code: 'ROOM_EXPIRED',
+              message: 'La sala expiró por inactividad.',
+            });
+            player.socket = null;
+          }
+        }
         this.clearRoomTimers(room);
+        room.versusEngine?.dispose();
+        room.versusEngine = null;
         this.rooms.delete(code);
         this.emitRoomClosed(code, 'expired', 'La sala expiró por inactividad.');
       }
@@ -1786,7 +2243,10 @@ export class RoomManager {
       seriesMatchesPlayed: room.seriesMatchesPlayed,
       playerCount: room.players.length,
       stateSummary: {
-        activeFloorNumber: room.activeFloorNumber,
+        activeFloorNumber:
+          room.mode === 'versus' && room.versusEngine
+            ? room.versusEngine.getCurrentFloor()
+            : room.activeFloorNumber,
         topicMode: room.topicMode,
         initialLives: room.initialLives,
         players: room.players.map((p) => ({
@@ -1896,6 +2356,7 @@ export class RoomManager {
       id: p.id,
       slot: p.slot,
       name: p.name,
+      avatarId: p.avatarId,
       isHost: p.isHost,
       connected: p.connected,
       team: p.team,
@@ -1952,36 +2413,287 @@ export class RoomManager {
         }
       : null;
 
+    const publicPlayers = room.players.map((p) => this.toPublicPlayer(p));
+    const versusPublic = room.versusEngine
+      ? room.versusEngine.serialize(publicPlayers)
+      : null;
+
+    let effectivePhase: OnlineRoomPhase = room.phase;
+    if (room.mode === 'versus' && versusPublic) {
+      if (versusPublic.matchPhase === 'lobby') effectivePhase = 'lobby';
+      else if (versusPublic.matchPhase === 'intro') effectivePhase = 'intro';
+      else if (versusPublic.matchPhase === 'podium' || versusPublic.matchPhase === 'closed') {
+        effectivePhase = 'finished';
+      } else {
+        effectivePhase = 'playing';
+      }
+    }
+
     return {
       code: room.code,
       mode: room.mode,
-      phase: room.phase,
+      phase: effectivePhase,
       serverNow: Date.now(),
       hostPlayerId: room.hostPlayerId,
       topicMode: room.topicMode,
       selectedTopicId: room.selectedTopicId,
+      selectedTowerId: room.selectedTowerId,
       poolFilter: room.poolFilter,
       initialLives: room.initialLives,
-      roundNumber: room.roundNumber,
+      roundNumber: versusPublic ? versusPublic.roundId : room.roundNumber,
       seriesMatchesPlayed: room.seriesMatchesPlayed,
-      players: room.players.map((p) => this.toPublicPlayer(p)),
+      players: publicPlayers,
       activePlayerId: room.activePlayerId,
-      activeFloorNumber: room.activeFloorNumber,
+      activeFloorNumber: versusPublic ? versusPublic.currentFloor : room.activeFloorNumber,
       currentTopicId: room.currentTopicId,
       currentTopicName: room.currentTopicName,
       currentQuestion,
       turnEndsAt: room.turnEndsAt,
       pausedRemainingMs: room.isValidating ? room.remainingMsWhileValidating : null,
-      introEndsAt: room.introEndsAt,
+      introEndsAt: versusPublic ? versusPublic.introEndsAt : room.introEndsAt,
       introSource: room.introSource,
       isValidating: room.isValidating,
       ascendingLevel: room.ascendingLevel,
       floors: this.buildVisibleFloors(room),
-      usedAnswers: [...room.publicUsedAnswers],
+      usedAnswers: versusPublic ? versusPublic.globalUsedAnswers : [...room.publicUsedAnswers],
       feedback: room.feedback,
       roulette: room.roulette,
-      result: room.result,
+      result: room.versusEngine ? room.versusEngine.getResult() : room.result,
+      versus: versusPublic,
     };
+  }
+
+  private startVersusEngineMatch(
+    room: InternalRoom,
+    topic: TopicDefinition,
+    source: 'manual' | 'roulette'
+  ): void {
+    this.clearRoomTimers(room);
+    if (room.versusEngine) {
+      room.versusEngine.dispose();
+    }
+    room.currentTopicId = topic.id;
+    room.currentTopicName = topic.name;
+    if (!room.towerOverriddenByHost) {
+      room.selectedTowerId = getDefaultTowerIdForTopic(topic.id);
+    }
+    room.roulette = null;
+    room.introSource = source;
+    room.activePlayerId = null;
+    room.matchStartedAt = Date.now();
+
+    const engine = new VersusMatchEngine({
+      topicId: topic.id,
+      topicName: topic.name,
+      useAi: this.options.useAi,
+      recentPrompts: room.recentPromptsByTopic.get(topic.id) ?? [],
+      introDurationMs: this.options.introDurationMs ?? 7_220,
+      roundDurationMs: this.options.versusRoundDurationMs,
+      revealDurationMs: this.options.versusRevealDurationMs,
+      rematchDurationMs: this.options.versusRematchDurationMs,
+      maxLatencyCompensationMs: this.options.versusMaxLatencyCompensationMs,
+      validateAnswer: this.options.validateAnswer,
+      generateInfiniteNext: this.options.generateInfiniteNext,
+      questionQueue: this.options.versusQuestionQueue,
+      callbacks: {
+        onMatchStarted: () => {
+          room.matchStartedAt = Date.now();
+        },
+        onPrivatePlayerMessage: (playerId, message) => {
+          const target = room.players.find((p) => p.id === playerId);
+          if (target?.socket) {
+            this.send(target.socket, message);
+          }
+        },
+        onStateChanged: () => {
+          if (!this.rooms.has(room.code)) return;
+          const vPhase = engine.getPhase();
+          if (vPhase === 'intro') room.phase = 'intro';
+          else if (vPhase === 'podium' || vPhase === 'closed') room.phase = 'finished';
+          else if (vPhase === 'lobby') room.phase = 'lobby';
+          else room.phase = 'playing';
+
+          // Sync wins/scores back to room.players for lobby/summary consistency
+          for (const vp of engine.getPlayers()) {
+            const rp = room.players.find((p) => p.id === vp.id);
+            if (rp) {
+              rp.wins = vp.wins;
+              rp.score = vp.score;
+              rp.floorsCleared = Math.max(0, vp.currentFloor - 1);
+            }
+          }
+          room.lastActivityAt = Date.now();
+          this.broadcastState(room);
+          this.emitSnapshot(room);
+        },
+        onMatchFinished: ({
+          orderedPlayers,
+          winnerId,
+          isTie,
+          finishReason,
+          decisiveFloor,
+          roundNumber,
+        }) => {
+          if (!this.rooms.has(room.code)) return;
+          room.seriesMatchesPlayed += 1;
+          room.phase = 'finished';
+          room.result = engine.getResult();
+          this.emitVersusMatchFinished(
+            room,
+            orderedPlayers,
+            winnerId,
+            isTie,
+            finishReason,
+            decisiveFloor,
+            roundNumber
+          );
+          this.emitSnapshot(room);
+        },
+        onKickNonRematchPlayers: (playerIds, reason) => {
+          const kickSet = new Set(playerIds);
+          const remaining: InternalPlayer[] = [];
+          for (const p of room.players) {
+            if (kickSet.has(p.id)) {
+              if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+              if (p.socket) {
+                this.socketMembership.delete(p.socket);
+                this.send(p.socket, { type: 'room:kicked', reason });
+              }
+            } else {
+              remaining.push(p);
+            }
+          }
+          room.players = remaining;
+          this.rebalanceSlotsAndTeams(room);
+        },
+        onHostChanged: (newHostPlayerId) => {
+          room.hostPlayerId = newHostPlayerId;
+          for (const p of room.players) {
+            p.isHost = p.id === newHostPlayerId;
+          }
+        },
+        onReturnToLobby: () => {
+          if (!this.rooms.has(room.code)) return;
+          if (room.versusEngine && room.currentTopicId) {
+            room.recentPromptsByTopic.set(
+              room.currentTopicId,
+              room.versusEngine.getRecentPrompts()
+            );
+          }
+          room.versusEngine?.dispose();
+          room.versusEngine = null;
+          this.pruneInactivePlayersForLobby(room);
+          if (room.players.length === 0) {
+            this.clearRoomTimers(room);
+            this.rooms.delete(room.code);
+            this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.');
+            return;
+          }
+          room.phase = 'lobby';
+          room.result = null;
+          this.rebalanceSlotsAndTeams(room);
+          this.broadcastState(room);
+          this.emitSnapshot(room);
+        },
+        onRoomClosed: (reason) => {
+          if (!this.rooms.has(room.code)) return;
+          this.clearRoomTimers(room);
+          room.versusEngine?.dispose();
+          room.versusEngine = null;
+          this.rooms.delete(room.code);
+          this.emitRoomClosed(room.code, 'finished', reason);
+        },
+      },
+    });
+
+    room.versusEngine = engine;
+    engine.startMatch(
+      room.players.map((p) => ({
+        id: p.id,
+        slot: p.slot,
+        name: p.name,
+        avatarId: p.avatarId,
+        isHost: p.isHost,
+        connected: p.connected,
+        accountPlayerId: p.accountPlayerId,
+        wins: p.wins,
+      })),
+      topic.id,
+      topic.name
+    );
+  }
+
+  private emitVersusMatchFinished(
+    room: InternalRoom,
+    orderedPlayers: ReturnType<VersusMatchEngine['getPlayers']>,
+    winnerId: string | null,
+    isTie: boolean,
+    finishReason: 'elimination' | 'tie' | 'forfeit' | 'disconnect',
+    decisiveFloor: number,
+    roundNumber: number
+  ): void {
+    const hook = this.options.persistenceHooks?.onMatchFinished;
+    if (!hook) return;
+
+    const finishedMs = Date.now();
+    const startedMs = room.matchStartedAt ?? finishedMs;
+    const topicId = room.currentTopicId ?? room.selectedTopicId ?? 'naruto';
+    const topicName =
+      room.currentTopicName ?? getTopicById(topicId)?.name ?? 'Anime';
+    const totalFloorsCleared = orderedPlayers.reduce(
+      (sum, p) => sum + Math.max(0, p.currentFloor - 1),
+      0
+    );
+
+    const payload: ServerVerifiedMatchInput = {
+      idempotencyKey: `online:${room.roomId}:m${room.seriesMatchesPlayed}`,
+      mode: 'versus',
+      topicId,
+      topicName,
+      roomCode: room.code,
+      totalFloorsCleared,
+      durationMs: Math.max(0, finishedMs - startedMs),
+      startedAt: new Date(startedMs).toISOString(),
+      finishedAt: new Date(finishedMs).toISOString(),
+      metadata: {
+        finishReason,
+        decisiveFloor,
+        roundNumber,
+        seriesMatchesPlayed: room.seriesMatchesPlayed,
+        isTie,
+        winnerId,
+      },
+      participants: orderedPlayers.map((p) => {
+        const placement = p.placement ?? orderedPlayers.length;
+        const won = Boolean(p.won && !isTie && winnerId === p.id);
+        return {
+          playerId: p.accountPlayerId,
+          seatIndex: p.slot,
+          displayLabel: p.name,
+          score: p.score,
+          correctAnswers: p.correctAnswers,
+          totalAnswers: Math.max(p.correctAnswers, p.correctAnswers + p.wrongAttempts),
+          maxStreak: p.bestStreak,
+          floorReached: Math.max(0, p.currentFloor - 1),
+          placement,
+          won,
+          completedTower: false,
+          rankLabel: won
+            ? 'Campeón Online'
+            : isTie && placement === 1
+              ? 'Empate #1'
+              : `Puesto #${placement}`,
+        };
+      }),
+    };
+
+    try {
+      void Promise.resolve(hook(payload)).catch((error) => {
+        logServerWarn('Verified online match persistence failed', error);
+      });
+    } catch (error) {
+      logServerWarn('Verified online match persistence failed', error);
+    }
   }
 
   private broadcastState(room: InternalRoom, excludePlayerId?: string): void {

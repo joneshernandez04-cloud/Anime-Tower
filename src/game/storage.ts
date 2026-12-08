@@ -421,6 +421,12 @@ export function loadVersusSession(): VersusSessionState {
     return {
       redName: sanitizeTeamName(parsed.redName ?? '', 'Equipo Rojo'),
       blueName: sanitizeTeamName(parsed.blueName ?? '', 'Equipo Azul'),
+      ...(typeof parsed.redAvatarId === 'string' && parsed.redAvatarId
+        ? { redAvatarId: parsed.redAvatarId }
+        : {}),
+      ...(typeof parsed.blueAvatarId === 'string' && parsed.blueAvatarId
+        ? { blueAvatarId: parsed.blueAvatarId }
+        : {}),
       redWins:
         typeof parsed.redWins === 'number' && parsed.redWins >= 0
           ? Math.floor(parsed.redWins)
@@ -547,10 +553,23 @@ export function loadSurvivalConfig(): SurvivalConfig {
       parsed.orderMode === 'ordered' || parsed.orderMode === 'random'
         ? parsed.orderMode
         : 'ordered';
+    const rawAvatars = Array.isArray(parsed.playerAvatars)
+      ? parsed.playerAvatars
+      : null;
+    const playerAvatars: [string, string, string, string] | undefined =
+      rawAvatars
+        ? [
+            typeof rawAvatars[0] === 'string' ? rawAvatars[0] : '',
+            typeof rawAvatars[1] === 'string' ? rawAvatars[1] : '',
+            typeof rawAvatars[2] === 'string' ? rawAvatars[2] : '',
+            typeof rawAvatars[3] === 'string' ? rawAvatars[3] : '',
+          ]
+        : undefined;
 
     return {
       playerCount: count,
       playerNames,
+      ...(playerAvatars ? { playerAvatars } : {}),
       initialLives,
       poolFilter,
       orderMode,
@@ -574,6 +593,16 @@ export function saveSurvivalConfig(config: SurvivalConfig): SurvivalConfig {
       sanitizeTeamName(config.playerNames[2] ?? '', 'Jugador 3'),
       sanitizeTeamName(config.playerNames[3] ?? '', 'Jugador 4'),
     ],
+    ...(config.playerAvatars
+      ? {
+          playerAvatars: [
+            config.playerAvatars[0] ?? '',
+            config.playerAvatars[1] ?? '',
+            config.playerAvatars[2] ?? '',
+            config.playerAvatars[3] ?? '',
+          ] as [string, string, string, string],
+        }
+      : {}),
     initialLives: Math.max(1, Math.min(5, Math.floor(config.initialLives))),
     poolFilter:
       config.poolFilter === 'all' ||
