@@ -19,6 +19,7 @@ import {
 import type { TowerQuestion, UsedAnswerRecord } from '../game/types.ts';
 import type { VersusQuestionPublic } from '../game/roomTypes.ts';
 import { generateInfiniteNextQuestionsWithAI } from './geminiService.ts';
+import type { AiQuestionBankIndex } from './aiQuestionBankService.ts';
 
 export interface VersusEscapeBounds {
   min: number;
@@ -179,6 +180,8 @@ export interface VersusQuestionQueueOptions {
   useAi?: boolean;
   recentPrompts?: string[];
   generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
+  aiQuestionBankIndex?: AiQuestionBankIndex;
+  onAiBankQuestionServed?: (info: { topicId: string; questionKey: string }) => void;
 }
 
 /**
@@ -196,6 +199,11 @@ export class VersusInfiniteQuestionQueue {
   private readonly topicId: string;
   private readonly useAi: boolean;
   private readonly generateInfiniteNext: typeof generateInfiniteNextQuestionsWithAI;
+  private readonly aiQuestionBankIndex?: AiQuestionBankIndex;
+  private readonly onAiBankQuestionServed?: (info: {
+    topicId: string;
+    questionKey: string;
+  }) => void;
   private seedFloor1To3: TowerQuestion[] = [];
   private upcomingQueue: TowerQuestion[] = [];
   private askedQuestionsHistory: TowerQuestion[] = [];
@@ -212,6 +220,8 @@ export class VersusInfiniteQuestionQueue {
     this.recentPrompts = [...(options.recentPrompts ?? [])];
     this.generateInfiniteNext =
       options.generateInfiniteNext ?? generateInfiniteNextQuestionsWithAI;
+    this.aiQuestionBankIndex = options.aiQuestionBankIndex;
+    this.onAiBankQuestionServed = options.onAiBankQuestionServed;
 
     const { seedQuestions } = buildInfiniteSeedQuestions(
       this.topicId,
@@ -382,6 +392,28 @@ export class VersusInfiniteQuestionQueue {
       });
       if (queuedIdx >= 0) {
         candidate = this.upcomingQueue.splice(queuedIdx, 1)[0];
+      }
+    }
+
+    // 3.5. Synchronous in-memory AI question bank lookup for Floors 8+ & Sudden Death
+    if (!candidate && (params.isSuddenDeath || targetLevel >= 8) && this.aiQuestionBankIndex) {
+      const picked = this.aiQuestionBankIndex.selectCompatibleQuestion({
+        topicId: this.topicId,
+        targetLevel,
+        isSuddenDeath: params.isSuddenDeath,
+        usedAnswers: params.globalUsedAnswers,
+        askedQuestions: this.askedQuestionsHistory,
+      });
+      if (picked) {
+        candidate = picked.question;
+        try {
+          this.onAiBankQuestionServed?.({
+            topicId: this.topicId,
+            questionKey: picked.entry.questionKey,
+          });
+        } catch {
+          // ignore
+        }
       }
     }
 

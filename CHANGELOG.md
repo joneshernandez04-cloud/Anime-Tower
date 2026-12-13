@@ -2,6 +2,35 @@
 
 Todos los cambios notables de **ANIME TOWER** se documentan en este archivo.
 
+## [1.3.1] - 2026-12-13
+
+> **Nota de activación:** Los componentes persistentes introducidos en esta versión dependen de las migraciones `005`–`008` en PostgreSQL/Neon. Hasta que se apliquen en producción, el servidor opera de forma segura con degradación automática sin bloquear partidas.
+
+### Aprendizaje de respuestas
+
+- **Registro persistente de candidatos de alias (`005_answer_learning.sql`)**: captura asíncrona de variantes desconocidas validadas por Gemini, asociadas inequívocamente a `topic_id` y `canonical_id`.
+- **Evidencias y aprobación automática controlada**: requiere al menos 3 cuentas autenticadas independientes, 2 partidas verificadas distintas y confianza media >= `0.85`; excluye invitados de votos de aprobación y bloquea variantes contradictorias como `conflicted`.
+- **Registro contextual de respuestas incorrectas**: almacenamiento por `(topic_id, question_key, wrong_normalized)` con protección PII, sin convertir errores puntuales en prohibiciones globales.
+
+### Reconocimiento inteligente
+
+- **Reconocimiento ortográfico local**: normalización Unicode, plegado controlado de caracteres repetidos, distancia Damerau-Levenshtein y reglas conservadoras por longitud con protección contra falsos positivos en nombres cortos o ambiguos (`Mai`/`Maki`, `Gon`/`Ging`).
+- **Alias dinámicos aprobados**: índice en memoria (`ApprovedAliasIndex`) separado por temática que carga exclusivamente alias en estado `approved` y retira revocados.
+- **Resolución contextual de respuestas**: priorización de entidades válidas dentro del contexto de cada pregunta antes de recurrir a Gemini, respetando `usedAnswers` y preguntas abiertas/cerradas.
+
+### Estadísticas
+
+- **Rendimiento por pregunta (`006_question_analytics.sql`)**: métricas agregadas por temática, piso, origen (`local`, `gemini_live`, `ai_bank`) y nivel de confianza (`server_verified` vs `low_confidence`).
+- **Exposiciones únicas y resultados por jugador (`007_question_analytics_players.sql`)**: separación entre intentos individuales y resoluciones por jugador (`exposures_count`, `solved_players_count`, `failed_players_count`, `no_response_players_count`) y tiempos de resolución.
+- **Patrones de respuestas canónicas y siete pisos iniciales**: conteo agregado de entidades más utilizadas y análisis específico de los pisos 1–7.
+- **Reportes locales y Survival Online**: endpoint endurecido `/api/stats/local-report` (clasificado estrictamente como `low_confidence`) e integración verificada en Survival Online y Versus Online.
+
+### Banco inteligente
+
+- **Persistencia de preguntas generadas y auditadas (`008_ai_question_bank.sql`)**: almacenamiento asíncrono de preguntas de pisos 8+ que superan validación estructural y auditoría factual independiente.
+- **Promoción de preguntas candidatas**: transición controlada de `candidate` a `approved` tras acumular evidencia en partidas verificadas (al menos 20 exposiciones en 5 partidas distintas).
+- **Recuperación y reutilización en partidas**: índice en memoria (`AiQuestionBankIndex`) integrado en Modo Infinito, Survival Online y Versus Online, verificando compatibilidad con `usedAnswers`, reglas del piso y prevención de duplicados conceptuales antes de servir cada pregunta.
+
 ## [1.3.0] - 2026-12-08
 
 ### Novedades principales

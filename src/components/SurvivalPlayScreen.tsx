@@ -55,6 +55,11 @@ import {
   fetchInfiniteNextQuestions,
   validatePlayerAnswer,
 } from '../services/api';
+import {
+  buildReportFromEntries,
+  sendLocalStatsReport,
+  type LocalStatsReportEntry,
+} from '../services/localStatsReporter';
 import { LocalCountdownDisplay } from './CountdownDisplay';
 import {
   SurvivalRouletteStage,
@@ -160,6 +165,8 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   const readyBtnRef = useRef<HTMLButtonElement | null>(null);
   const remainingMsRef = useRef<number>(QUESTION_TIME_LIMIT_SECONDS * 1000);
   const finishedRef = useRef(false);
+  const statsReportEntriesRef = useRef<LocalStatsReportEntry[]>([]);
+  const turnWrongAttemptsRef = useRef(0);
   const transitionTimeoutRef = useRef<number | null>(null);
   const climbStartTimeoutRef = useRef<number | null>(null);
   const handoffDebounceRef = useRef<number | null>(null);
@@ -172,6 +179,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   usedAnswersRef.current = usedAnswers;
 
   const resetFloorTimer = useCallback(() => {
+    turnWrongAttemptsRef.current = 0;
     remainingMsRef.current = QUESTION_TIME_LIMIT_SECONDS * 1000;
     setIsTimerUrgent(false);
     setTimerResetKey((k) => k + 1);
@@ -224,6 +232,8 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
   useEffect(() => {
     towerSessionRef.current += 1;
     finishedRef.current = false;
+    statsReportEntriesRef.current = [];
+    turnWrongAttemptsRef.current = 0;
     prefetchInFlightRef.current = false;
     refocusAfterValidationRef.current = 'none';
 
@@ -529,6 +539,17 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
         4
       );
 
+      if (finishReason === 'timeout' && currentQuestion && currentTopic) {
+        statsReportEntriesRef.current.push({
+          topicId: currentTopic.id,
+          prompt: currentQuestion.prompt,
+          floor: currentQuestion.level,
+          resolution:
+            turnWrongAttemptsRef.current > 0 ? 'failed' : 'no_response',
+          attempts: turnWrongAttemptsRef.current,
+        });
+      }
+
       const decisiveFloor = currentQuestion?.level ?? currentIndex + 1;
       const floorsClearedInTower = towerFloors.filter(
         (f) => f.status === 'completed'
@@ -581,6 +602,9 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
             towerHistory: nextHistory,
             playedAt: new Date().toISOString(),
           };
+          sendLocalStatsReport(
+            buildReportFromEntries('survival', statsReportEntriesRef.current)
+          );
           onFinish(summary);
           return;
         }
@@ -707,6 +731,7 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
 
     if (!verdict.isValid) {
       soundEngine.play('incorrect');
+      turnWrongAttemptsRef.current += 1;
       refocusAfterValidationRef.current = 'select';
       setFeedback({ type: 'invalid', message: verdict.reason });
       setShakeTrigger((n) => n + 1);
@@ -779,6 +804,18 @@ export const SurvivalPlayScreen: React.FC<SurvivalPlayScreenProps> = ({
         : p
     );
     setPlayers(updatedPlayers);
+
+    if (currentTopic) {
+      statsReportEntriesRef.current.push({
+        topicId: currentTopic.id,
+        prompt: currentQuestion.prompt,
+        floor: currentQuestion.level,
+        resolution: 'solved',
+        attempts: turnWrongAttemptsRef.current + 1,
+        canonicalId: verdict.canonicalId || undefined,
+        solveTimeMs: Math.max(0, Math.round(timeUsedSec * 1000)),
+      });
+    }
 
     setTowerFloors((prev) => [
       ...prev.filter((f) => f.level !== currentQuestion.level),

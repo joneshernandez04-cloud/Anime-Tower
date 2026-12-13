@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import http from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -11,6 +12,23 @@ import {
   validateAnswerWithAI,
 } from './geminiService.ts';
 import { AuthRepository } from './db/authRepository.ts';
+import { AnswerLearningRepository } from './db/answerLearningRepository.ts';
+import { AiQuestionBankRepository } from './db/aiQuestionBankRepository.ts';
+import { QuestionAnalyticsRepository } from './db/questionAnalyticsRepository.ts';
+import {
+  AnswerLearningService,
+  buildStableQuestionKey,
+} from './answerLearningService.ts';
+import {
+  AiQuestionBankIndex,
+  AiQuestionBankService,
+} from './aiQuestionBankService.ts';
+import {
+  LOCAL_REPORT_LIMITS,
+  validateLocalReportPayload,
+} from './security/localStatsReport.ts';
+import { QuestionAnalyticsService } from './questionAnalyticsService.ts';
+import { ApprovedAliasIndex } from './approvedAliasIndex.ts';
 import { EconomyRepository } from './db/economyRepository.ts';
 import { MatchRepository } from './db/matchRepository.ts';
 import { createDatabaseFromEnv } from './db/pool.ts';
@@ -77,6 +95,7 @@ export interface ServerSecurityOptions {
     generateQuestions?: RateLimitConfig;
     infiniteNext?: RateLimitConfig;
     validateAnswer?: RateLimitConfig;
+    localStatsReport?: RateLimitConfig;
     wsHandshake?: RateLimitConfig;
     wsMessagesPerSocket?: RateLimitConfig;
     wsRoomCreatePerIp?: RateLimitConfig;
@@ -100,6 +119,11 @@ export interface CreateAppServerOptions {
   reconcileOrphanedRooms?: boolean;
   googleClientId?: string | null;
   verifyGoogleIdToken?: GoogleIdTokenVerifier;
+  answerLearningService?: AnswerLearningService;
+  questionAnalyticsService?: QuestionAnalyticsService;
+  approvedAliasIndex?: ApprovedAliasIndex;
+  aiQuestionBankService?: AiQuestionBankService;
+  aiQuestionBankIndex?: AiQuestionBankIndex;
 }
 
 export interface AnimeTowerServerInstance {
@@ -108,6 +132,11 @@ export interface AnimeTowerServerInstance {
   roomWss: WebSocketServer;
   roomManager: RoomManager;
   database: DbQueryExecutor;
+  answerLearningService: AnswerLearningService;
+  questionAnalyticsService: QuestionAnalyticsService;
+  approvedAliasIndex: ApprovedAliasIndex;
+  aiQuestionBankService: AiQuestionBankService;
+  aiQuestionBankIndex: AiQuestionBankIndex;
   close: () => Promise<void>;
 }
 
@@ -198,6 +227,9 @@ export function createAnimeTowerServer(
   const validateAnswerLimiter = new MemoryRateLimiter(
     rl.validateAnswer ?? { windowMs: 60_000, maxRequests: 40 }
   );
+  const localStatsReportLimiter = new MemoryRateLimiter(
+    rl.localStatsReport ?? { windowMs: 60_000, maxRequests: 12 }
+  );
   const wsHandshakeLimiter = new MemoryRateLimiter(
     rl.wsHandshake ?? { windowMs: 60_000, maxRequests: 25 }
   );
@@ -218,6 +250,7 @@ export function createAnimeTowerServer(
     generateQuestionsLimiter,
     infiniteNextLimiter,
     validateAnswerLimiter,
+    localStatsReportLimiter,
     wsHandshakeLimiter,
     wsRoomCreateLimiter,
     wsRoomJoinLimiter,
@@ -244,6 +277,38 @@ export function createAnimeTowerServer(
   const matchRepo = new MatchRepository(database, economyRepo, progressionRepo);
   const rankingRepo = new RankingRepository(database);
   const roomSnapshotRepo = new RoomSnapshotRepository(database);
+  const answerLearningRepo = new AnswerLearningRepository(database);
+  const questionAnalyticsRepo = new QuestionAnalyticsRepository(database);
+  const aiQuestionBankRepo = new AiQuestionBankRepository(database);
+  const answerLearningService =
+    options.answerLearningService ??
+    new AnswerLearningService(
+      database.isConfigured() ? answerLearningRepo : null
+    );
+  const questionAnalyticsService =
+    options.questionAnalyticsService ??
+    new QuestionAnalyticsService(
+      database.isConfigured() ? questionAnalyticsRepo : null
+    );
+  const aiQuestionBankService =
+    options.aiQuestionBankService ??
+    new AiQuestionBankService(
+      database.isConfigured() ? aiQuestionBankRepo : null
+    );
+  const approvedAliasIndex =
+    options.approvedAliasIndex ??
+    new ApprovedAliasIndex(
+      database.isConfigured() ? answerLearningRepo : null
+    );
+  const aiQuestionBankIndex =
+    options.aiQuestionBankIndex ??
+    new AiQuestionBankIndex(
+      database.isConfigured() ? aiQuestionBankRepo : null
+    );
+  if (database.isConfigured()) {
+    void approvedAliasIndex.refreshNow();
+    void aiQuestionBankIndex.refreshNow();
+  }
 
   let cachedDbHealth: { value: Awaited<ReturnType<DbQueryExecutor['ping']>>; expiresAt: number } | null = null;
   const probeDatabaseHealthBounded = async (bypassCache: boolean) => {
@@ -286,11 +351,58 @@ export function createAnimeTowerServer(
     });
   }
 
-  const validateAnswer = options.validateAnswer ?? validateAnswerWithAI;
+  const baseValidateAnswer = options.validateAnswer ?? validateAnswerWithAI;
+  const validateAnswer: typeof validateAnswerWithAI = (params) =>
+    baseValidateAnswer({
+      ...params,
+      dynamicAliasesByCanonicalId:
+        params.dynamicAliasesByCanonicalId ??
+        approvedAliasIndex.getAliasesForTopic(params.question.topicId),
+      learningObserver:
+        params.learningObserver ??
+        ((outcome) => {
+          answerLearningService.recordGeminiOutcome(outcome);
+        }),
+    });
   const generateTowerQuestions =
     options.generateTowerQuestions ?? generateTowerQuestionsWithAI;
-  const generateInfiniteNext =
+  const baseGenerateInfiniteNext =
     options.generateInfiniteNext ?? generateInfiniteNextQuestionsWithAI;
+  const generateInfiniteNext: typeof generateInfiniteNextQuestionsWithAI = (
+    params
+  ) =>
+    baseGenerateInfiniteNext({
+      ...params,
+      aiQuestionBankIndex: params.aiQuestionBankIndex ?? aiQuestionBankIndex,
+      onPersistAiQuestionCandidate:
+        params.onPersistAiQuestionCandidate ??
+        ((candidate) => {
+          aiQuestionBankService.enqueueCandidate(candidate);
+        }),
+      onAiBankQuestionServed:
+        params.onAiBankQuestionServed ??
+        (({ topicId, questionKey }) => {
+          aiQuestionBankService.enqueueUsage({
+            topicId,
+            questionKey,
+            verifiedMatchObserved: false,
+          });
+        }),
+    });
+  const roomGenerateInfiniteNext: typeof generateInfiniteNextQuestionsWithAI = (
+    params
+  ) =>
+    baseGenerateInfiniteNext({
+      ...params,
+      aiQuestionBankIndex: params.aiQuestionBankIndex ?? aiQuestionBankIndex,
+      onPersistAiQuestionCandidate:
+        params.onPersistAiQuestionCandidate ??
+        ((candidate) => {
+          aiQuestionBankService.enqueueCandidate(candidate);
+        }),
+      // Online rooms account AI bank exposures exclusively on presentation via onPlayerQuestion.
+      onAiBankQuestionServed: params.onAiBankQuestionServed ?? (() => {}),
+    });
   const probeGemini = options.probeGemini ?? probeGeminiValidatorLive;
   const getHealthDiagnostics =
     options.getHealthDiagnostics ?? getGeminiHealthDiagnostics;
@@ -309,11 +421,54 @@ export function createAnimeTowerServer(
       }
     : undefined;
 
+  const seenVerifiedBankMatches = new Set<string>();
+  const recordVerifiedAiBankExposure = (
+    eventId: string,
+    question: Parameters<typeof questionAnalyticsService.recordPlayerQuestion>[0]['question']
+  ) => {
+    if (!question.id.includes('-inf-bank-')) return;
+    const questionKey = buildStableQuestionKey(
+      question.topicId,
+      question.prompt
+    );
+    const matchPrefix = eventId.split(/:r\d+/)[0] || eventId;
+    const matchDedupeKey = `${matchPrefix}|${questionKey}`;
+    if (!seenVerifiedBankMatches.has(matchDedupeKey)) {
+      if (seenVerifiedBankMatches.size >= 5_000) {
+        const oldest = seenVerifiedBankMatches.values().next().value;
+        if (oldest !== undefined) {
+          seenVerifiedBankMatches.delete(oldest);
+        }
+      }
+      seenVerifiedBankMatches.add(matchDedupeKey);
+      aiQuestionBankService.enqueueUsage({
+        topicId: question.topicId,
+        questionKey,
+        verifiedMatchObserved: true,
+      });
+    }
+  };
+
   const roomManager =
     options.roomManager ??
     new RoomManager({
       validateAnswer,
-      generateInfiniteNext,
+      getDynamicAliasesForTopic: (topicId) =>
+        approvedAliasIndex.getAliasesForTopic(topicId),
+      onQuestionAnalytics: (event) => {
+        questionAnalyticsService.recordQuestionOutcome(event);
+      },
+      onPlayerQuestion: (event) => {
+        questionAnalyticsService.recordPlayerQuestion(event);
+        if (event.trustLevel === 'server_verified') {
+          recordVerifiedAiBankExposure(event.eventId, event.question);
+        }
+      },
+      onAiBankQuestionExposed: ({ eventId, question }) => {
+        recordVerifiedAiBankExposure(eventId, question);
+      },
+      generateInfiniteNext: roomGenerateInfiniteNext,
+      aiQuestionBankIndex,
       persistenceHooks,
       ...options.roomManagerOptions,
     });
@@ -322,6 +477,10 @@ export function createAnimeTowerServer(
   const generateJsonParser = express.json({ limit: '16kb', strict: true });
   const infiniteNextJsonParser = express.json({ limit: '64kb', strict: true });
   const validateAnswerJsonParser = express.json({ limit: '48kb', strict: true });
+  const localStatsJsonParser = express.json({
+    limit: `${LOCAL_REPORT_LIMITS.maxBodyBytes}b`,
+    strict: true,
+  });
 
   app.get('/api/health', async (req, res) => {
     const clientIp = resolveExpressClientIp(req);
@@ -517,7 +676,13 @@ export function createAnimeTowerServer(
           return;
         }
 
-        const verdict = await validateAnswer(validated.value);
+        const verdict = await validateAnswer({
+          ...validated.value,
+          learningContext: {
+            accountPlayerId: null,
+            verifiedMatchKey: null,
+          },
+        });
         res.json(verdict);
       } catch (error) {
         logServerError('/api/answers/validate error', error);
@@ -532,6 +697,56 @@ export function createAnimeTowerServer(
           source: 'local',
           connectionError: true,
         });
+      }
+    }
+  );
+
+  // Local-mode (Classic / Infinite / Survival local / Versus local) aggregated reports.
+  // Everything is classified `low_confidence` by the SERVER; the browser can only report.
+  app.post(
+    '/api/stats/local-report',
+    createRateLimitMiddleware(localStatsReportLimiter, {
+      errorMessage:
+        'Demasiados reportes de estadísticas en poco tiempo. Espera unos segundos.',
+    }),
+    localStatsJsonParser,
+    (req, res) => {
+      try {
+        const validated = validateLocalReportPayload(req.body);
+        if (!validated.ok) {
+          res.status(validated.status).json({
+            error: validated.error,
+            code: validated.code,
+          });
+          return;
+        }
+
+        let queued = 0;
+        for (const entry of validated.value.entries) {
+          const accepted = questionAnalyticsService.recordPlayerQuestion({
+            eventId: entry.eventId,
+            question: entry.question,
+            floor: entry.floor,
+            questionOrigin: 'local',
+            trustLevel: 'low_confidence',
+            resolution: entry.resolution,
+            attempts: entry.attempts,
+            solveTimeMs: entry.solveTimeMs,
+            canonicalId: entry.canonicalId,
+          });
+          if (accepted) queued += 1;
+        }
+
+        // Acknowledge immediately: persistence is asynchronous and never blocks the client.
+        res.status(202).json({
+          accepted: queued,
+          rejected:
+            validated.value.rejectedEntries +
+            (validated.value.entries.length - queued),
+        });
+      } catch (error) {
+        logServerError('/api/stats/local-report error', error);
+        res.status(202).json({ accepted: 0, rejected: 0 });
       }
     }
   );
@@ -1123,11 +1338,19 @@ export function createAnimeTowerServer(
       activeSocketsByIp.clear();
       const shouldCloseDb = options.closeDatabaseOnShutdown ?? ownsDatabase;
       const finalize = () => {
-        if (shouldCloseDb) {
-          void database.close().finally(() => resolve());
-        } else {
-          resolve();
-        }
+        approvedAliasIndex.stop();
+        aiQuestionBankIndex.stop();
+        void Promise.allSettled([
+          answerLearningService.flushAndStop(3_000),
+          questionAnalyticsService.flushAndStop(3_000),
+          aiQuestionBankService.flushAndStop(3_000),
+        ]).finally(() => {
+          if (shouldCloseDb) {
+            void database.close().finally(() => resolve());
+          } else {
+            resolve();
+          }
+        });
       };
 
       roomWss.close(() => {
@@ -1145,6 +1368,11 @@ export function createAnimeTowerServer(
     roomWss,
     roomManager,
     database,
+    answerLearningService,
+    questionAnalyticsService,
+    approvedAliasIndex,
+    aiQuestionBankService,
+    aiQuestionBankIndex,
     close,
   };
 }

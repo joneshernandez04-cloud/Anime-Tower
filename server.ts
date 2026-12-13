@@ -90,7 +90,7 @@ async function startServer() {
         process.exit(0);
       }
     });
-    setTimeout(() => process.exit(0), 1500).unref();
+    setTimeout(() => process.exit(0), 5000).unref();
   };
 
   process.once('SIGTERM', shutdown);

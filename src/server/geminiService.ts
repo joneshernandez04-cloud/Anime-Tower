@@ -36,6 +36,12 @@ import type {
   ValidationResult,
 } from '../game/types.ts';
 import { formatSafeError, redactSensitiveText } from './security/safeLogger.ts';
+import type {
+  AnswerLearningContext,
+  RecordGeminiValidationOutcomeInput,
+} from './answerLearningService.ts';
+import type { AiQuestionBankIndex } from './aiQuestionBankService.ts';
+import type { SaveAiQuestionCandidateInput } from './db/aiQuestionBankRepository.ts';
 
 type FreeTierModel = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
 type RuntimeModelId = FreeTierModel | (string & {});
@@ -191,6 +197,7 @@ interface CachedValidationEntry {
   canonicalId: string;
   confidence: number;
   reason: string;
+  modelName?: string;
   cachedAt: number;
 }
 
@@ -1141,10 +1148,10 @@ async function auditInfiniteQuestionsFactually(
     topicMode: 'franchise' | 'category';
     candidates: StructuralCandidate[];
   }
-): Promise<Map<number, FactAuditQuestionResult>> {
+): Promise<{ audits: Map<number, FactAuditQuestionResult>; modelName: string }> {
   const { topicName, topicMode, candidates } = params;
   const results = new Map<number, FactAuditQuestionResult>();
-  if (candidates.length === 0) return results;
+  if (candidates.length === 0) return { audits: results, modelName: '' };
 
   const scopeRule =
     topicMode === 'franchise'
@@ -1269,7 +1276,7 @@ async function auditInfiniteQuestionsFactually(
       if (parsedAudit.audits.size === 0) {
         throw new Error('JSON_PARSE: Empty, duplicate, or malformed fact-audit payload');
       }
-      return parsedAudit;
+      return { ...parsedAudit, modelName: model };
     },
     { timeoutMs: 16_000, aiForDiscovery: ai, preferPinnedFirst: false }
   );
@@ -1277,7 +1284,7 @@ async function auditInfiniteQuestionsFactually(
   for (const [level, audit] of parsedResult.audits.entries()) {
     results.set(level, audit);
   }
-  return results;
+  return { audits: results, modelName: parsedResult.modelName };
 }
 
 export async function generateInfiniteNextQuestionsWithAI(params: {
@@ -1288,6 +1295,9 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
   askedPrompts?: string[];
   alreadyTargetedIds?: string[];
   useAiGeneration?: boolean;
+  aiQuestionBankIndex?: AiQuestionBankIndex;
+  onPersistAiQuestionCandidate?: (input: SaveAiQuestionCandidateInput) => void;
+  onAiBankQuestionServed?: (info: { topicId: string; questionKey: string }) => void;
 }): Promise<GenerateTowerResponse> {
   const topic = getTopicById(params.topicId);
   if (!topic) {
@@ -1362,6 +1372,17 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
         });
       }
     }
+    for (const prompt of askedPrompts) {
+      const alreadyCovered = knownAskedQuestions.some((q) =>
+        isNearDuplicatePrompt(prompt, [q.prompt])
+      );
+      if (!alreadyCovered) {
+        knownAskedQuestions.push({
+          prompt,
+          knownAnswers: [],
+        });
+      }
+    }
   }
   for (const lvl of localOnlyLevels) {
     const q = buildLocalQuestionForLevel(
@@ -1380,8 +1401,65 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
     }
   }
 
+  // Check persistent AI question bank in memory BEFORE calling Gemini (Floors 8+)
+  const bankFilledMap = new Map<number, TowerQuestion>(prefilledLocalMap);
+  const runningAskedForBank = [...runningAskedWithLocal];
+  const runningQuestionsForBank = [...knownAskedQuestions];
+  const remainingAiLevels: number[] = [];
+
+  for (const lvl of aiEligibleLevels) {
+    const picked = params.aiQuestionBankIndex?.selectCompatibleQuestion({
+      topicId: topic.id,
+      targetLevel: lvl,
+      usedAnswers,
+      askedQuestions: runningQuestionsForBank,
+    });
+    if (picked) {
+      bankFilledMap.set(lvl, picked.question);
+      runningAskedForBank.push(picked.question.prompt);
+      runningQuestionsForBank.push({
+        prompt: picked.question.prompt,
+        knownAnswers: picked.question.knownAnswers,
+      });
+      if (picked.question.mostObviousCanonicalId) {
+        runningTargetedWithLocal.push(picked.question.mostObviousCanonicalId);
+      }
+      try {
+        params.onAiBankQuestionServed?.({
+          topicId: topic.id,
+          questionKey: picked.entry.questionKey,
+        });
+      } catch {
+        // Bank usage tracking must never interrupt question delivery
+      }
+    } else {
+      remainingAiLevels.push(lvl);
+    }
+  }
+
+  if (remainingAiLevels.length === 0) {
+    return {
+      questions: requestedLevels.map((lvl) => bankFilledMap.get(lvl)!),
+      source: 'gemini',
+    };
+  }
+
   const ai = getGeminiClient();
   if (!ai) {
+    if (bankFilledMap.size > prefilledLocalMap.size) {
+      const hydratedOffline: TowerQuestion[] = [];
+      for (const lvl of requestedLevels) {
+        const ready = bankFilledMap.get(lvl);
+        if (ready) {
+          hydratedOffline.push(ready);
+        } else {
+          const fb = buildLocalQuestionForLevel(lvl, runningAskedForBank, runningTargetedWithLocal);
+          hydratedOffline.push(fb);
+          runningAskedForBank.push(fb.prompt);
+        }
+      }
+      return { questions: hydratedOffline, source: 'gemini' };
+    }
     return {
       questions: buildLocalBatch(requestedLevels),
       source: 'local',
@@ -1392,9 +1470,9 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
   // Analyze the player's answer history BEFORE generating Floor 8+
   const historyAnalysis = analyzeAnswerHistory({
     topicId: topic.id,
-    targetFloor: aiEligibleLevels[0],
+    targetFloor: remainingAiLevels[0],
     usedAnswers,
-    askedPrompts: runningAskedWithLocal,
+    askedPrompts: runningAskedForBank,
     alreadyTargetedIds: runningTargetedWithLocal,
     databasePool,
   });
@@ -1479,7 +1557,7 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
     specs: ReturnType<typeof buildFloorSpec>[],
     avoidPrompts: string[],
     correctiveNote?: string
-  ): Promise<RawInfiniteQuestion[]> => {
+  ): Promise<{ questions: RawInfiniteQuestion[]; modelName: string }> => {
     const userPrompt = JSON.stringify({
       topicName: topic.name,
       topicMode: topic.mode,
@@ -1580,14 +1658,20 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
         if (!rawText.trim()) {
           throw new Error('JSON_PARSE: Empty model response on infinite generation');
         }
-        return JSON.parse(extractJsonObjectText(rawText)) as {
-          questions?: RawInfiniteQuestion[];
+        return {
+          ...(JSON.parse(extractJsonObjectText(rawText)) as {
+            questions?: RawInfiniteQuestion[];
+          }),
+          modelName: model,
         };
       },
       { timeoutMs: 18_000, aiForDiscovery: ai, preferPinnedFirst: false }
     );
 
-    return Array.isArray(parsed.questions) ? parsed.questions : [];
+    return {
+      questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+      modelName: parsed.modelName,
+    };
   };
 
   const extractStructuralCandidate = (
@@ -1707,7 +1791,8 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
     rawBatch: RawInfiniteQuestion[],
     specs: ReturnType<typeof buildFloorSpec>[],
     runningAskedPrompts: string[],
-    runningAskedAnswerSets: KnownAnswer[][]
+    runningAskedAnswerSets: KnownAnswer[][],
+    generatorModelName: string
   ): Promise<{
     accepted: Map<number, TowerQuestion>;
     rejectedSpecs: ReturnType<typeof buildFloorSpec>[];
@@ -1749,12 +1834,15 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
 
     // Stage 2: Independent Gemini Factual Audit (fail-closed)
     let auditByLevel: Map<number, FactAuditQuestionResult>;
+    let auditorModelName = '';
     try {
-      auditByLevel = await auditInfiniteQuestionsFactually(ai, {
+      const auditOutcome = await auditInfiniteQuestionsFactually(ai, {
         topicName: topic.name,
         topicMode: topic.mode,
         candidates: structuralCandidates,
       });
+      auditByLevel = auditOutcome.audits;
+      auditorModelName = auditOutcome.modelName;
     } catch (auditError) {
       console.warn(
         '[ANIME TOWER] Infinite Stage 2 factual audit failed (fail-closed -> fallback):',
@@ -1850,7 +1938,7 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
       runningAskedPrompts.push(candidate.prompt);
       runningAskedAnswerSets.push(verifiedAnswers);
 
-      accepted.set(candidate.targetLevel, {
+      const acceptedQuestion: TowerQuestion = {
         id: `${topic.id}-inf-ai-${candidate.targetLevel}-${Date.now()}`,
         level: candidate.targetLevel,
         topicId: topic.id,
@@ -1874,7 +1962,30 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
         ],
         knownAnswers: verifiedAnswers,
         referenceNotes: String(candidate.raw.referenceNotes ?? '').trim(),
-      });
+      };
+      accepted.set(candidate.targetLevel, acceptedQuestion);
+
+      if (params.onPersistAiQuestionCandidate) {
+        try {
+          params.onPersistAiQuestionCandidate({
+            topicId: topic.id,
+            prompt: acceptedQuestion.prompt,
+            difficultyTag,
+            minFloor: candidate.targetLevel,
+            mostObviousAnswer: matchedObvious.canonicalName,
+            mostObviousCanonicalId: matchedObvious.canonicalId,
+            knownAnswers: verifiedAnswers,
+            canonEvidence: candidate.canonEvidenceByName,
+            thematicTags,
+            referenceNotes: acceptedQuestion.referenceNotes,
+            modelGenerator: generatorModelName,
+            modelAuditor: auditorModelName,
+            auditSummary: audit?.auditSummary ?? '',
+          });
+        } catch {
+          // Candidate persistence must never affect live generation
+        }
+      }
     }
 
     return { accepted, rejectedSpecs, rejectionNotes };
@@ -1883,25 +1994,26 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
   try {
     return await withGeminiConcurrencyLimit(async () => {
       const generationStartedAt = Date.now();
-      const initialSpecs = aiEligibleLevels.map((lvl, idx) =>
+      const initialSpecs = remainingAiLevels.map((lvl, idx) =>
         buildFloorSpec(lvl, idx)
       );
       const firstBatch = await requestBatchFromGemini(
         initialSpecs,
-        runningAskedWithLocal
+        runningAskedForBank
       );
 
-      const runningAskedPrompts = [...runningAskedWithLocal];
-      const runningAskedAnswerSets: KnownAnswer[][] = knownAskedQuestions.map(
+      const runningAskedPrompts = [...runningAskedForBank];
+      const runningAskedAnswerSets: KnownAnswer[][] = runningQuestionsForBank.map(
         (q) => q.knownAnswers
       );
-      const resultsByLevel = new Map<number, TowerQuestion>(prefilledLocalMap);
+      const resultsByLevel = new Map<number, TowerQuestion>(bankFilledMap);
 
       const firstEval = await evaluateBatchWithFactualAudit(
-        firstBatch,
+        firstBatch.questions,
         initialSpecs,
         runningAskedPrompts,
-        runningAskedAnswerSets
+        runningAskedAnswerSets,
+        firstBatch.modelName
       );
       for (const [lvl, q] of firstEval.accepted.entries()) {
         resultsByLevel.set(lvl, q);
@@ -1918,10 +2030,11 @@ export async function generateInfiniteNextQuestionsWithAI(params: {
           );
 
           const retryEval = await evaluateBatchWithFactualAudit(
-            retryBatch,
+            retryBatch.questions,
             firstEval.rejectedSpecs,
             runningAskedPrompts,
-            runningAskedAnswerSets
+            runningAskedAnswerSets,
+            retryBatch.modelName
           );
           for (const [lvl, q] of retryEval.accepted.entries()) {
             resultsByLevel.set(lvl, q);
@@ -2010,6 +2123,7 @@ interface GeminiValidationPayload {
   confidence: number;
   reason: string;
   alreadyUsed: boolean;
+  modelName?: string;
 }
 
 async function runGeminiJudge(
@@ -2119,10 +2233,27 @@ async function runGeminiJudge(
         confidence: Math.max(0, Math.min(1, Number(parsed.confidence ?? 0))),
         reason: String(parsed.reason ?? '').trim() || 'Evaluación completada.',
         alreadyUsed: Boolean(parsed.alreadyUsed),
+        modelName: model,
       };
     },
     { timeoutMs: 12_000, aiForDiscovery: ai, preferPinnedFirst: true }
   );
+}
+
+export type AnswerLearningObserver = (
+  outcome: RecordGeminiValidationOutcomeInput
+) => void;
+
+function emitLearningOutcomeSafe(
+  observer: AnswerLearningObserver | undefined,
+  outcome: RecordGeminiValidationOutcomeInput
+): void {
+  if (!observer) return;
+  try {
+    observer(outcome);
+  } catch {
+    // Learning persistence must never interfere with answer validation
+  }
 }
 
 export async function validateAnswerWithAI(params: {
@@ -2130,15 +2261,27 @@ export async function validateAnswerWithAI(params: {
   question: TowerQuestion;
   usedAnswers: UsedAnswerRecord[];
   confidenceThreshold?: number;
+  dynamicAliasesByCanonicalId?: ReadonlyMap<string, readonly string[]>;
+  learningContext?: AnswerLearningContext;
+  learningObserver?: AnswerLearningObserver;
 }): Promise<ValidationResult> {
-  const { userAnswer, question, usedAnswers } = params;
+  const {
+    userAnswer,
+    question,
+    usedAnswers,
+    dynamicAliasesByCanonicalId,
+    learningContext,
+    learningObserver,
+  } = params;
   const threshold = Math.max(
     0.55,
     Math.min(0.95, params.confidenceThreshold ?? 0.72)
   );
 
-  // 1. Instant local check for known answers & direct canonical collisions
-  const localHit = validateAnswerLocally(userAnswer, question, usedAnswers);
+  // 1. Instant local check for known answers, approved dynamic aliases & direct canonical collisions
+  const localHit = validateAnswerLocally(userAnswer, question, usedAnswers, {
+    dynamicAliasesByCanonicalId,
+  });
   if (localHit) {
     return localHit;
   }
@@ -2157,7 +2300,9 @@ export async function validateAnswerWithAI(params: {
         userAnswer,
         usedAnswers,
         cached.canonicalId,
-        cached.canonicalAnswer
+        cached.canonicalAnswer,
+        undefined,
+        dynamicAliasesByCanonicalId
       );
       if (cachedCollision) {
         return {
@@ -2171,6 +2316,17 @@ export async function validateAnswerWithAI(params: {
         };
       }
       if (cached.confidence >= threshold) {
+        emitLearningOutcomeSafe(learningObserver, {
+          userAnswer,
+          question,
+          isValid: true,
+          alreadyUsed: false,
+          canonicalAnswer: cached.canonicalAnswer,
+          confidence: cached.confidence,
+          modelName: cached.modelName ?? 'gemini-cache',
+          source: 'gemini_cache',
+          context: learningContext,
+        });
         return {
           isValid: true,
           canonicalAnswer: cached.canonicalAnswer,
@@ -2182,6 +2338,17 @@ export async function validateAnswerWithAI(params: {
         };
       }
     } else if (cached.confidence >= 0.65) {
+      emitLearningOutcomeSafe(learningObserver, {
+        userAnswer,
+        question,
+        isValid: false,
+        alreadyUsed: false,
+        canonicalAnswer: '',
+        confidence: cached.confidence,
+        modelName: cached.modelName ?? 'gemini-cache',
+        source: 'gemini_cache',
+        context: learningContext,
+      });
       return {
         isValid: false,
         canonicalAnswer: '',
@@ -2217,7 +2384,23 @@ export async function validateAnswerWithAI(params: {
   const inFlightKey = `${cacheKey}|${threshold.toFixed(2)}|${usedSignature}`;
   const existingInFlight = inFlightValidationCalls.get(inFlightKey);
   if (existingInFlight) {
-    return existingInFlight;
+    return existingInFlight.then((res) => {
+      if (!res.connectionError && !res.alreadyUsed && res.source === 'gemini') {
+        emitLearningOutcomeSafe(learningObserver, {
+          userAnswer,
+          question,
+          isValid: res.isValid,
+          alreadyUsed: res.alreadyUsed,
+          connectionError: res.connectionError,
+          canonicalAnswer: res.canonicalAnswer,
+          confidence: res.confidence,
+          modelName: aiDiagnosticState.lastSuccessModel ?? 'gemini',
+          source: 'gemini_cache',
+          context: learningContext,
+        });
+      }
+      return res;
+    });
   }
 
   const executeValidation = async (): Promise<ValidationResult> => {
@@ -2231,69 +2414,96 @@ export async function validateAnswerWithAI(params: {
         })
       );
 
+      const verdictModel = verdict.modelName ?? aiDiagnosticState.lastSuccessModel ?? 'gemini';
       const canonicalName = verdict.canonicalAnswer || userAnswer.trim();
-    const canonicalId = slugifyCanonicalId(canonicalName);
+      const canonicalId = slugifyCanonicalId(canonicalName);
 
-    // Deterministic guard: double-check canonical answer against usedAnswers locally
-    const collision = findUsedCollision(
-      userAnswer,
-      usedAnswers,
-      canonicalId,
-      canonicalName
-    );
-    if (verdict.alreadyUsed || collision) {
-      const matchedName = collision?.canonicalName ?? canonicalName;
-      return {
-        isValid: false,
-        canonicalAnswer: matchedName,
-        canonicalId: collision?.canonicalId ?? canonicalId,
-        confidence: Math.max(verdict.confidence, 0.9),
-        reason: collision
-          ? `Ya utilizaste "${collision.canonicalName}" en el nivel ${collision.level}. Prueba otra entidad.`
-          : verdict.reason || 'Esa respuesta ya fue utilizada en esta partida.',
-        alreadyUsed: true,
-        source: 'gemini',
-        doubleChecked: false,
-      };
-    }
-
-    if (verdict.isValid && verdict.confidence >= threshold) {
-      const finalReason = verdict.reason || `Respuesta aceptada: ${canonicalName}.`;
-      setCachedValidation(cacheKey, {
-        isValid: true,
-        canonicalAnswer: canonicalName,
+      // Deterministic guard: double-check canonical answer against usedAnswers locally
+      const collision = findUsedCollision(
+        userAnswer,
+        usedAnswers,
         canonicalId,
-        confidence: verdict.confidence,
-        reason: finalReason,
-        cachedAt: Date.now(),
-      });
-      return {
-        isValid: true,
-        canonicalAnswer: canonicalName,
-        canonicalId,
-        confidence: verdict.confidence,
-        reason: finalReason,
-        alreadyUsed: false,
-        source: 'gemini',
-        doubleChecked: false,
-      };
-    }
+        canonicalName,
+        undefined,
+        dynamicAliasesByCanonicalId
+      );
+      if (verdict.alreadyUsed || collision) {
+        const matchedName = collision?.canonicalName ?? canonicalName;
+        return {
+          isValid: false,
+          canonicalAnswer: matchedName,
+          canonicalId: collision?.canonicalId ?? canonicalId,
+          confidence: Math.max(verdict.confidence, 0.9),
+          reason: collision
+            ? `Ya utilizaste "${collision.canonicalName}" en el nivel ${collision.level}. Prueba otra entidad.`
+            : verdict.reason || 'Esa respuesta ya fue utilizada en esta partida.',
+          alreadyUsed: true,
+          source: 'gemini',
+          doubleChecked: false,
+        };
+      }
 
-    const rejectReason =
-      verdict.isValid && verdict.confidence < threshold
-        ? 'No hay suficiente certeza para validar esa respuesta. Intenta ser más específico.'
-        : verdict.reason || 'La respuesta no cumple con la pregunta actual.';
+      if (verdict.isValid && verdict.confidence >= threshold) {
+        const finalReason = verdict.reason || `Respuesta aceptada: ${canonicalName}.`;
+        setCachedValidation(cacheKey, {
+          isValid: true,
+          canonicalAnswer: canonicalName,
+          canonicalId,
+          confidence: verdict.confidence,
+          reason: finalReason,
+          modelName: verdictModel,
+          cachedAt: Date.now(),
+        });
+        emitLearningOutcomeSafe(learningObserver, {
+          userAnswer,
+          question,
+          isValid: true,
+          alreadyUsed: false,
+          canonicalAnswer: canonicalName,
+          confidence: verdict.confidence,
+          modelName: verdictModel,
+          source: 'gemini',
+          context: learningContext,
+        });
+        return {
+          isValid: true,
+          canonicalAnswer: canonicalName,
+          canonicalId,
+          confidence: verdict.confidence,
+          reason: finalReason,
+          alreadyUsed: false,
+          source: 'gemini',
+          doubleChecked: false,
+        };
+      }
 
-    if (!verdict.isValid && verdict.confidence >= 0.65) {
-      setCachedValidation(cacheKey, {
-        isValid: false,
-        canonicalAnswer: '',
-        canonicalId: '',
-        confidence: verdict.confidence,
-        reason: rejectReason,
-        cachedAt: Date.now(),
-      });
-    }
+      const rejectReason =
+        verdict.isValid && verdict.confidence < threshold
+          ? 'No hay suficiente certeza para validar esa respuesta. Intenta ser más específico.'
+          : verdict.reason || 'La respuesta no cumple con la pregunta actual.';
+
+      if (!verdict.isValid && verdict.confidence >= 0.65) {
+        setCachedValidation(cacheKey, {
+          isValid: false,
+          canonicalAnswer: '',
+          canonicalId: '',
+          confidence: verdict.confidence,
+          reason: rejectReason,
+          modelName: verdictModel,
+          cachedAt: Date.now(),
+        });
+        emitLearningOutcomeSafe(learningObserver, {
+          userAnswer,
+          question,
+          isValid: false,
+          alreadyUsed: false,
+          canonicalAnswer: '',
+          confidence: verdict.confidence,
+          modelName: verdictModel,
+          source: 'gemini',
+          context: learningContext,
+        });
+      }
 
     return {
       isValid: false,

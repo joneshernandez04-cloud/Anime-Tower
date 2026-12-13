@@ -86,6 +86,23 @@ function getClassicHydratedQuestionsForTopic(topicId: string): TowerQuestion[] {
 const thematicPoolCache = new Map<string, TowerQuestion[]>();
 
 /**
+ * Read-only catalog of every curated question the server may legitimately see for a topic:
+ * the thematic pool PLUS the classic hydrated tower bank. Used only to verify that reported
+ * questions exist; it does not influence question selection.
+ */
+export function getCuratedQuestionCatalogForTopic(topicId: string): TowerQuestion[] {
+  const byPrompt = new Map<string, TowerQuestion>();
+  for (const q of getThematicQuestionPool(topicId)) {
+    byPrompt.set(normalizeAnswerText(q.prompt), q);
+  }
+  for (const q of getClassicHydratedQuestionsForTopic(topicId)) {
+    const key = normalizeAnswerText(q.prompt);
+    if (!byPrompt.has(key)) byPrompt.set(key, q);
+  }
+  return Array.from(byPrompt.values());
+}
+
+/**
  * Returns the complete, conceptually deduplicated, difficulty-tagged thematic database pool
  * for a topic, combining expanded canon banks, closed-pool traps, deep Infinite Mode traps,
  * Kabloom trap upgrades, and base level questions without paraphrased duplicates.

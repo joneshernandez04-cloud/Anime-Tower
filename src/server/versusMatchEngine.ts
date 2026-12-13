@@ -27,10 +27,15 @@ import type {
   UsedAnswerRecord,
   ValidationResult,
 } from '../game/types.ts';
+import type { AiQuestionBankIndex } from './aiQuestionBankService.ts';
 import {
   generateInfiniteNextQuestionsWithAI,
   validateAnswerWithAI,
 } from './geminiService.ts';
+import type {
+  RecordPlayerQuestionInput,
+  RecordQuestionOutcomeInput,
+} from './questionAnalyticsService.ts';
 import { evaluateRoundEliminations } from './versusRanking.ts';
 import {
   getReferenceAnswersForReveal,
@@ -102,8 +107,16 @@ export interface VersusMatchEngineOptions {
   revealDurationMs?: number;
   rematchDurationMs?: number;
   maxLatencyCompensationMs?: number;
+  matchKey?: string;
+  getDynamicAliasesForTopic?: (
+    topicId: string
+  ) => ReadonlyMap<string, readonly string[]> | undefined;
+  onQuestionAnalytics?: (event: RecordQuestionOutcomeInput) => void;
+  onPlayerQuestion?: (event: RecordPlayerQuestionInput) => void;
   validateAnswer?: typeof validateAnswerWithAI;
   generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
+  aiQuestionBankIndex?: AiQuestionBankIndex;
+  onAiBankQuestionServed?: (info: { topicId: string; questionKey: string }) => void;
   questionQueue?: VersusInfiniteQuestionQueue;
   callbacks: VersusEngineCallbacks;
 }
@@ -131,12 +144,24 @@ export class VersusMatchEngine {
   private readonly revealDurationOverrideMs: number | null;
   private readonly rematchDurationMs: number | null;
   private readonly maxLatencyCompensationMs: number;
+  private readonly matchKey: string | null;
+  private readonly getDynamicAliasesForTopic?: (
+    topicId: string
+  ) => ReadonlyMap<string, readonly string[]> | undefined;
+  private readonly onQuestionAnalytics?: (event: RecordQuestionOutcomeInput) => void;
+  private readonly onPlayerQuestion?: (event: RecordPlayerQuestionInput) => void;
   private readonly validateAnswerFn: typeof validateAnswerWithAI;
   private readonly generateInfiniteNextFn: typeof generateInfiniteNextQuestionsWithAI;
+  private readonly aiQuestionBankIndex?: AiQuestionBankIndex;
+  private readonly onAiBankQuestionServed?: (info: {
+    topicId: string;
+    questionKey: string;
+  }) => void;
   private questionQueue: VersusInfiniteQuestionQueue;
   private readonly callbacks: VersusEngineCallbacks;
 
   private introEndsAt: number | null = null;
+  private roundStartedAtMs: number | null = null;
   private roundEndsAt: number | null = null;
   private revealEndsAt: number | null = null;
   private rematchEndsAt: number | null = null;
@@ -180,9 +205,15 @@ export class VersusMatchEngine {
       0,
       options.maxLatencyCompensationMs ?? MAX_VERSUS_LATENCY_COMPENSATION_MS
     );
+    this.matchKey = options.matchKey ?? null;
+    this.getDynamicAliasesForTopic = options.getDynamicAliasesForTopic;
+    this.onQuestionAnalytics = options.onQuestionAnalytics;
+    this.onPlayerQuestion = options.onPlayerQuestion;
     this.validateAnswerFn = options.validateAnswer ?? validateAnswerWithAI;
     this.generateInfiniteNextFn =
       options.generateInfiniteNext ?? generateInfiniteNextQuestionsWithAI;
+    this.aiQuestionBankIndex = options.aiQuestionBankIndex;
+    this.onAiBankQuestionServed = options.onAiBankQuestionServed;
     this.questionQueue =
       options.questionQueue ??
       new VersusInfiniteQuestionQueue({
@@ -190,6 +221,8 @@ export class VersusMatchEngine {
         useAi: this.useAi,
         recentPrompts: options.recentPrompts,
         generateInfiniteNext: this.generateInfiniteNextFn,
+        aiQuestionBankIndex: this.aiQuestionBankIndex,
+        onAiBankQuestionServed: this.onAiBankQuestionServed,
       });
     this.callbacks = options.callbacks;
   }
@@ -275,6 +308,8 @@ export class VersusMatchEngine {
         useAi: this.useAi,
         recentPrompts: prevRecent,
         generateInfiniteNext: this.generateInfiniteNextFn,
+        aiQuestionBankIndex: this.aiQuestionBankIndex,
+        onAiBankQuestionServed: this.onAiBankQuestionServed,
       });
     } else if (this.roundId > 0) {
       const prevRecent = this.questionQueue.getRecentPrompts();
@@ -284,6 +319,8 @@ export class VersusMatchEngine {
         useAi: this.useAi,
         recentPrompts: prevRecent,
         generateInfiniteNext: this.generateInfiniteNextFn,
+        aiQuestionBankIndex: this.aiQuestionBankIndex,
+        onAiBankQuestionServed: this.onAiBankQuestionServed,
       });
     }
 
@@ -414,11 +451,16 @@ export class VersusMatchEngine {
       return { accepted: false, reason: 'ROUND_NOT_OPEN' };
     }
 
+    const dynamicAliasesByCanonicalId = this.getDynamicAliasesForTopic?.(
+      question.topicId
+    );
+
     // 1. Instant synchronous local validation (zero latency compensation needed)
     const localVerdict = validateAnswerLocally(
       trimmed,
       question,
-      this.globalUsedAnswers
+      this.globalUsedAnswers,
+      { dynamicAliasesByCanonicalId }
     );
     if (localVerdict) {
       this.applyValidationVerdict(player, question, trimmed, now, localVerdict);
@@ -441,6 +483,13 @@ export class VersusMatchEngine {
         question,
         usedAnswers: this.globalUsedAnswers,
         confidenceThreshold: 0.72,
+        dynamicAliasesByCanonicalId,
+        learningContext: {
+          accountPlayerId: player.accountPlayerId ?? null,
+          verifiedMatchKey: this.matchKey
+            ? `${this.matchKey}:m${this.matchSeq}`
+            : null,
+        },
       });
     } catch {
       verdict = {
@@ -522,6 +571,18 @@ export class VersusMatchEngine {
       player.wrongAttempts += 1;
       player.wrongAttemptsCurrentRound += 1;
       player.currentStreak = 0;
+      this.emitQuestionAnalyticsSafe({
+        eventId: `vs:${this.matchKey ?? 'room'}:m${this.matchSeq}:r${this.roundId}:p${player.id}:w${player.wrongAttemptsCurrentRound}`,
+        question,
+        floor: question.level,
+        trustLevel: 'server_verified',
+        outcome: 'wrong',
+        canonicalId: null,
+        responseTimeMs:
+          this.roundStartedAtMs !== null
+            ? Math.max(0, submittedAtMs - this.roundStartedAtMs)
+            : null,
+      });
       this.callbacks.onPrivatePlayerMessage(player.id, {
         type: 'versus:answer-feedback',
         roundId: this.roundId,
@@ -560,6 +621,19 @@ export class VersusMatchEngine {
       player.fastestSeconds === null
         ? usedSec
         : Math.min(player.fastestSeconds, usedSec);
+
+    this.emitQuestionAnalyticsSafe({
+      eventId: `vs:${this.matchKey ?? 'room'}:m${this.matchSeq}:r${this.roundId}:p${player.id}:ok`,
+      question,
+      floor: question.level,
+      trustLevel: 'server_verified',
+      outcome: 'correct',
+      canonicalId: verdict.canonicalId || null,
+      responseTimeMs:
+        this.roundStartedAtMs !== null
+          ? Math.max(0, submittedAtMs - this.roundStartedAtMs)
+          : null,
+    });
 
     this.callbacks.onPrivatePlayerMessage(player.id, {
       type: 'versus:answer-feedback',
@@ -878,7 +952,9 @@ export class VersusMatchEngine {
     this.askedPromptsInMatch.push(question.prompt);
 
     this.matchPhase = this.isSuddenDeath ? 'sudden_death' : 'round_open';
-    this.roundEndsAt = Date.now() + this.roundDurationMs;
+    const now = Date.now();
+    this.roundStartedAtMs = now;
+    this.roundEndsAt = now + this.roundDurationMs;
     this.callbacks.onStateChanged();
 
     this.roundTimer = setTimeout(() => {
@@ -980,6 +1056,7 @@ export class VersusMatchEngine {
 
       if (player.hasSolvedCurrentRound && player.solvedRecord) {
         rankingInputs.push({ id: player.id, isCorrect: true });
+        this.emitPlayerQuestionSafe(player, 'solved', player.solvedRecord.canonicalId);
 
         const cid = player.solvedRecord.canonicalId;
         const existingGroup = groupMap.get(cid);
@@ -1006,6 +1083,22 @@ export class VersusMatchEngine {
         }
       } else {
         rankingInputs.push({ id: player.id, isCorrect: false });
+        this.emitPlayerQuestionSafe(
+          player,
+          player.wrongAttemptsCurrentRound > 0 ? 'failed' : 'no_response',
+          null
+        );
+        if (player.wrongAttemptsCurrentRound === 0 && this.currentQuestion) {
+          this.emitQuestionAnalyticsSafe({
+            eventId: `vs:${this.matchKey ?? 'room'}:m${this.matchSeq}:r${this.roundId}:p${player.id}:noresp`,
+            question: this.currentQuestion,
+            floor: this.currentQuestion.level,
+            trustLevel: 'server_verified',
+            outcome: 'no_response',
+            canonicalId: null,
+            responseTimeMs: null,
+          });
+        }
         noAnswerPlayerIds.push(player.id);
       }
     }
@@ -1505,6 +1598,46 @@ export class VersusMatchEngine {
     if (this.graceTimer) {
       clearTimeout(this.graceTimer);
       this.graceTimer = null;
+    }
+  }
+
+  private emitPlayerQuestionSafe(
+    player: VersusEnginePlayer,
+    resolution: 'solved' | 'failed' | 'no_response',
+    canonicalId: string | null
+  ): void {
+    if (!this.onPlayerQuestion || !this.currentQuestion) return;
+    try {
+      const attempts =
+        resolution === 'solved'
+          ? player.wrongAttemptsCurrentRound + 1
+          : player.wrongAttemptsCurrentRound;
+      this.onPlayerQuestion({
+        eventId: `vs:${this.matchKey ?? 'room'}:m${this.matchSeq}:r${this.roundId}:p${player.id}`,
+        question: this.currentQuestion,
+        floor: this.currentQuestion.level,
+        trustLevel: 'server_verified',
+        resolution,
+        attempts,
+        solveTimeMs:
+          resolution === 'solved' &&
+          this.roundStartedAtMs !== null &&
+          player.answeredAtMs !== null
+            ? Math.max(0, player.answeredAtMs - this.roundStartedAtMs)
+            : null,
+        canonicalId,
+      });
+    } catch {
+      // Analytics must never interrupt match progression
+    }
+  }
+
+  private emitQuestionAnalyticsSafe(event: RecordQuestionOutcomeInput): void {
+    if (!this.onQuestionAnalytics) return;
+    try {
+      this.onQuestionAnalytics(event);
+    } catch {
+      // Analytics must never interrupt match progression
     }
   }
 

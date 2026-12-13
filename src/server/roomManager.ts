@@ -44,6 +44,7 @@ import type {
   OnlineTopicSelectionMode,
   ServerRoomMessage,
 } from '../game/roomTypes.ts';
+import type { AiQuestionBankIndex } from './aiQuestionBankService.ts';
 import { VersusMatchEngine } from './versusMatchEngine.ts';
 import type { VersusInfiniteQuestionQueue } from './versusQuestionProvider.ts';
 import type {
@@ -59,6 +60,10 @@ import {
   generateInfiniteNextQuestionsWithAI,
   validateAnswerWithAI,
 } from './geminiService.ts';
+import type {
+  RecordPlayerQuestionInput,
+  RecordQuestionOutcomeInput,
+} from './questionAnalyticsService.ts';
 import type { ServerVerifiedMatchInput } from './db/matchRepository.ts';
 import type { UpsertRoomSnapshotInput } from './db/roomSnapshotRepository.ts';
 import { logServerWarn, safeSecretEquals } from './security/safeLogger.ts';
@@ -130,6 +135,8 @@ interface InternalRoom {
   towerHistory: SurvivalTowerRecord[];
   eliminationCount: number;
   turnEndsAt: number | null;
+  turnStartedAtMs?: number | null;
+  turnWrongAttempts?: number;
   remainingMsWhileValidating: number | null;
   introEndsAt: number | null;
   introSource: 'manual' | 'roulette' | null;
@@ -236,7 +243,18 @@ export class RoomManager {
     versusQuestionQueue?: VersusInfiniteQuestionQueue;
     lobbyDisconnectGraceMs?: number;
     validateAnswer?: typeof validateAnswerWithAI;
+    getDynamicAliasesForTopic?: (
+      topicId: string
+    ) => ReadonlyMap<string, readonly string[]> | undefined;
+    onQuestionAnalytics?: (event: RecordQuestionOutcomeInput) => void;
+    onPlayerQuestion?: (event: RecordPlayerQuestionInput) => void;
+    onAiBankQuestionExposed?: (info: {
+      eventId: string;
+      question: TowerQuestion;
+    }) => void;
     generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
+    aiQuestionBankIndex?: AiQuestionBankIndex;
+    onAiBankQuestionServed?: (info: { topicId: string; questionKey: string }) => void;
     persistenceHooks?: RoomPersistenceHooks;
   };
 
@@ -251,7 +269,18 @@ export class RoomManager {
       versusQuestionQueue?: VersusInfiniteQuestionQueue;
       lobbyDisconnectGraceMs?: number;
       validateAnswer?: typeof validateAnswerWithAI;
+      getDynamicAliasesForTopic?: (
+        topicId: string
+      ) => ReadonlyMap<string, readonly string[]> | undefined;
+      onQuestionAnalytics?: (event: RecordQuestionOutcomeInput) => void;
+      onPlayerQuestion?: (event: RecordPlayerQuestionInput) => void;
+      onAiBankQuestionExposed?: (info: {
+        eventId: string;
+        question: TowerQuestion;
+      }) => void;
       generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
+      aiQuestionBankIndex?: AiQuestionBankIndex;
+      onAiBankQuestionServed?: (info: { topicId: string; questionKey: string }) => void;
       persistenceHooks?: RoomPersistenceHooks;
     } = {}
   ) {
@@ -271,6 +300,24 @@ export class RoomManager {
     }
     this.rooms.clear();
     this.socketMembership.clear();
+  }
+
+  private emitPlayerQuestionSafe(event: RecordPlayerQuestionInput): void {
+    if (!this.options.onPlayerQuestion) return;
+    try {
+      this.options.onPlayerQuestion(event);
+    } catch {
+      // Analytics must never interrupt room gameplay
+    }
+  }
+
+  private emitQuestionAnalyticsSafe(event: RecordQuestionOutcomeInput): void {
+    if (!this.options.onQuestionAnalytics) return;
+    try {
+      this.options.onQuestionAnalytics(event);
+    } catch {
+      // Analytics must never interrupt room gameplay
+    }
   }
 
   public getActiveRoomCount(): number {
@@ -1187,6 +1234,13 @@ export class RoomManager {
         question: currentQuestion,
         usedAnswers: room.usedAnswers,
         confidenceThreshold: 0.72,
+        dynamicAliasesByCanonicalId: this.options.getDynamicAliasesForTopic?.(
+          currentQuestion.topicId
+        ),
+        learningContext: {
+          accountPlayerId: player.accountPlayerId ?? null,
+          verifiedMatchKey: `online:${room.roomId}:m${room.seriesMatchesPlayed}`,
+        },
       });
     } catch {
       verdict = {
@@ -1242,6 +1296,19 @@ export class RoomManager {
     if (!verdict.isValid) {
       player.wrongAttempts += 1;
       player.currentStreak = 0;
+      room.turnWrongAttempts = (room.turnWrongAttempts ?? 0) + 1;
+      this.emitQuestionAnalyticsSafe({
+        eventId: `sv:${room.roomId}:m${room.seriesMatchesPlayed}:r${room.roundNumber}:f${currentQuestion.level}:p${player.id}:w${player.wrongAttempts}`,
+        question: currentQuestion,
+        floor: currentQuestion.level,
+        trustLevel: 'server_verified',
+        outcome: 'wrong',
+        canonicalId: null,
+        responseTimeMs:
+          room.turnStartedAtMs != null
+            ? Math.max(0, Date.now() - room.turnStartedAtMs)
+            : null,
+      });
       this.pushFeedback(room, {
         type: 'invalid',
         message: verdict.reason || 'Respuesta incorrecta. ¡Sigue intentando!',
@@ -1288,6 +1355,33 @@ export class RoomManager {
       player.fastestSeconds === null
         ? timeUsedSec
         : Math.min(player.fastestSeconds, timeUsedSec);
+
+    this.emitQuestionAnalyticsSafe({
+      eventId: `sv:${room.roomId}:m${room.seriesMatchesPlayed}:r${room.roundNumber}:f${currentQuestion.level}:p${player.id}:ok`,
+      question: currentQuestion,
+      floor: currentQuestion.level,
+      trustLevel: 'server_verified',
+      outcome: 'correct',
+      canonicalId: verdict.canonicalId || null,
+      responseTimeMs:
+        room.turnStartedAtMs != null
+          ? Math.max(0, Date.now() - room.turnStartedAtMs)
+          : null,
+    });
+
+    this.emitPlayerQuestionSafe({
+      eventId: `sv:${room.roomId}:m${room.seriesMatchesPlayed}:r${room.roundNumber}:f${currentQuestion.level}:p${player.id}:turn`,
+      question: currentQuestion,
+      floor: currentQuestion.level,
+      trustLevel: 'server_verified',
+      resolution: 'solved',
+      attempts: (room.turnWrongAttempts ?? 0) + 1,
+      solveTimeMs:
+        room.turnStartedAtMs != null
+          ? Math.max(0, Date.now() - room.turnStartedAtMs)
+          : null,
+      canonicalId: verdict.canonicalId || null,
+    });
 
     room.floors = [
       ...room.floors.filter((f) => f.level !== currentQuestion.level),
@@ -1737,6 +1831,8 @@ export class RoomManager {
   }
 
   private startTurnTimer(room: InternalRoom): void {
+    room.turnStartedAtMs = Date.now();
+    room.turnWrongAttempts = 0;
     this.resumeTurnTimer(room, QUESTION_TIME_LIMIT_SECONDS * 1000);
   }
 
@@ -1775,6 +1871,46 @@ export class RoomManager {
     const decisivePrompt = room.currentQuestion?.prompt ?? '';
     const decisiveTopicId = room.currentTopicId ?? 'naruto';
     const decisiveTopicName = room.currentTopicName ?? 'Anime';
+    if (reason === 'timeout' && room.currentQuestion) {
+      this.emitQuestionAnalyticsSafe({
+        eventId: `sv:${room.roomId}:m${room.seriesMatchesPlayed}:r${room.roundNumber}:f${decisiveFloor}:p${fallenPlayer.id}:timeout`,
+        question: room.currentQuestion,
+        floor: decisiveFloor,
+        trustLevel: 'server_verified',
+        outcome: 'no_response',
+        canonicalId: null,
+        responseTimeMs: null,
+      });
+      // Timeout resolves this player's exposure: with prior wrong tries it is a failure,
+      // otherwise a pure no-response. A forfeit is deliberately NOT recorded as either.
+      this.emitPlayerQuestionSafe({
+        eventId: `sv:${room.roomId}:m${room.seriesMatchesPlayed}:r${room.roundNumber}:f${decisiveFloor}:p${fallenPlayer.id}:turn`,
+        question: room.currentQuestion,
+        floor: decisiveFloor,
+        trustLevel: 'server_verified',
+        resolution: (room.turnWrongAttempts ?? 0) > 0 ? 'failed' : 'no_response',
+        attempts: room.turnWrongAttempts ?? 0,
+        solveTimeMs: null,
+        canonicalId: null,
+      });
+    } else if (
+      reason === 'forfeit' &&
+      room.phase === 'playing' &&
+      room.currentQuestion &&
+      room.turnStartedAtMs != null
+    ) {
+      // A presented question forfeited mid-turn still counts as an AI bank exposure
+      // without polluting question_performance_stats with synthetic failed/no_response outcomes.
+      try {
+        this.options.onAiBankQuestionExposed?.({
+          eventId: `sv:${room.roomId}:m${room.seriesMatchesPlayed}:r${room.roundNumber}:f${decisiveFloor}:p${fallenPlayer.id}:turn`,
+          question: room.currentQuestion,
+        });
+      } catch {
+        // Bank exposure tracking must never interrupt room forfeit resolution
+      }
+    }
+    room.turnStartedAtMs = null;
     const decisiveValidAnswers = getDecisiveValidAnswers(
       room.currentQuestion,
       room.usedAnswers
@@ -2492,8 +2628,14 @@ export class RoomManager {
       revealDurationMs: this.options.versusRevealDurationMs,
       rematchDurationMs: this.options.versusRematchDurationMs,
       maxLatencyCompensationMs: this.options.versusMaxLatencyCompensationMs,
+      matchKey: `online:${room.roomId}:s${room.seriesMatchesPlayed}`,
+      getDynamicAliasesForTopic: this.options.getDynamicAliasesForTopic,
+      onQuestionAnalytics: this.options.onQuestionAnalytics,
+      onPlayerQuestion: this.options.onPlayerQuestion,
       validateAnswer: this.options.validateAnswer,
       generateInfiniteNext: this.options.generateInfiniteNext,
+      aiQuestionBankIndex: this.options.aiQuestionBankIndex,
+      onAiBankQuestionServed: this.options.onAiBankQuestionServed,
       questionQueue: this.options.versusQuestionQueue,
       callbacks: {
         onMatchStarted: () => {

@@ -61,6 +61,89 @@ export function levenshteinDistance(a: string, b: string): number {
   return prev[b.length];
 }
 
+/**
+ * Optimal string alignment (restricted Damerau-Levenshtein) distance,
+ * treating adjacent character transpositions (e.g. "naurto" -> "naruto") as 1 edit.
+ */
+export function damerauLevenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  const lenA = a.length;
+  const lenB = b.length;
+  const dp: number[][] = Array.from({ length: lenA + 1 }, () =>
+    new Array<number>(lenB + 1).fill(0)
+  );
+
+  for (let i = 0; i <= lenA; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= lenB; j += 1) dp[0][j] = j;
+
+  for (let i = 1; i <= lenA; i += 1) {
+    for (let j = 1; j <= lenB; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+      if (
+        i > 1 &&
+        j > 1 &&
+        a[i - 1] === b[j - 2] &&
+        a[i - 2] === b[j - 1]
+      ) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+    }
+  }
+
+  return dp[lenA][lenB];
+}
+
+/**
+ * Collapses consecutive repeated ASCII letters (e.g. "narutto" -> "naruto",
+ * "vegeeta" -> "vegeta", "zollo" -> "zolo") while preserving digits.
+ */
+export function collapseRepeatedChars(normalized: string): string {
+  return normalized.replace(/([a-z])\1+/g, '$1');
+}
+
+/**
+ * Secondary romanization/phonetic fold applied only with an edit penalty:
+ * - collapses repeated letters
+ * - ph -> f, ck -> k
+ * - y -> i (e.g. "lufy" -> "lufi")
+ */
+export function phoneticFoldKey(normalized: string): string {
+  return collapseRepeatedChars(normalized)
+    .replace(/ph/g, 'f')
+    .replace(/ck/g, 'k')
+    .replace(/y/g, 'i');
+}
+
+function isPureTransposition(a: string, b: string): boolean {
+  if (a.length !== b.length || a === b) return false;
+  if (damerauLevenshteinDistance(a, b) !== 1) return false;
+  return a.split('').sort().join('') === b.split('').sort().join('');
+}
+
+function isSingleLiquidSwap(a: string, b: string): boolean {
+  if (a.length !== b.length || a === b) return false;
+  let diffs = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] === b[i]) continue;
+    const pair = `${a[i]}${b[i]}`;
+    if (pair !== 'lr' && pair !== 'rl') {
+      return false;
+    }
+    diffs += 1;
+    if (diffs > 1) return false;
+  }
+  return diffs === 1;
+}
+
 export function compactAnswerKey(normalized: string): string {
   return normalized.replace(/\s+/g, '');
 }
@@ -161,13 +244,17 @@ function getSameWordCountFuzzyDistance(
       return null;
     }
 
-    const d = levenshteinDistance(a, b);
+    const d = damerauLevenshteinDistance(a, b);
     // Even for 5+ char words, allow at most 1 typo per token (blocks Gohan/Goten=2, Naruto/Boruto=2, Illumi/Milluki=2)
     if (d > 1) {
-      return null;
+      const aCollapsed = collapseRepeatedChars(a);
+      const bCollapsed = collapseRepeatedChars(b);
+      if (aCollapsed !== bCollapsed) {
+        return null;
+      }
     }
 
-    totalDist += d;
+    totalDist += Math.min(d, 1);
     if (totalDist > 2 || differingTokens > 2) {
       return null;
     }
@@ -226,18 +313,43 @@ export function getVariantMatchDistance(
   let bestDist: number | null = null;
 
   // Single-word typo tolerance (guarded for short tokens & initial letter)
-  // Requiring minLen >= 6 and matching first letter prevents distinct 5-6 char
-  // anime names from colliding (e.g. "Hanami" vs "Nanami", "Yandere" vs "Dandere",
-  // "Shiro" vs "Shiroe", "Genos" vs "Genus").
+  // - < 4 chars: never fuzzy-match (prevents Mai/Maki, Gon/Ging collisions)
+  // - 4-5 chars: allow ONLY repeat-collapsed exact match ("zoro"=="zorro"),
+  //   phonetic fold ("lufi"=="lufy"), single liquid l<->r swap ("zolo"=="zoro"),
+  //   or pure adjacent transposition at len>=5 (blocks Genos/Genus, Shiro/Shiroe)
+  // - 6+ chars: allow Damerau-Levenshtein (1 edit for 6-9 chars, 2 edits for 10+ chars)
+  //   plus repeat-collapsed / phonetic equivalences
   if (inputTokens.length === 1 && variantTokens.length === 1) {
     const maxLen = Math.max(inputNorm.length, variantNorm.length);
     const minLen = Math.min(inputNorm.length, variantNorm.length);
-    if (minLen >= 6 && inputNorm[0] === variantNorm[0]) {
-      const allowedEdits = maxLen >= 10 ? 2 : 1;
-      if (Math.abs(inputNorm.length - variantNorm.length) <= allowedEdits) {
-        const dist = levenshteinDistance(inputNorm, variantNorm);
-        if (dist <= allowedEdits) {
-          bestDist = dist;
+    if (minLen >= 4 && inputNorm[0] === variantNorm[0]) {
+      const inputCollapsed = collapseRepeatedChars(inputNorm);
+      const variantCollapsed = collapseRepeatedChars(variantNorm);
+      if (inputCollapsed === variantCollapsed) {
+        return 0.25;
+      }
+
+      const inputPhonetic = phoneticFoldKey(inputNorm);
+      const variantPhonetic = phoneticFoldKey(variantNorm);
+      if (inputPhonetic === variantPhonetic) {
+        return 0.45;
+      }
+
+      if (isSingleLiquidSwap(inputPhonetic, variantPhonetic)) {
+        return 0.55;
+      }
+
+      if (minLen >= 5 && isPureTransposition(inputNorm, variantNorm)) {
+        return 0.6;
+      }
+
+      if (minLen >= 6) {
+        const allowedEdits = maxLen >= 10 ? 2 : 1;
+        if (Math.abs(inputNorm.length - variantNorm.length) <= allowedEdits) {
+          const dist = damerauLevenshteinDistance(inputNorm, variantNorm);
+          if (dist <= allowedEdits) {
+            bestDist = dist;
+          }
         }
       }
     }
@@ -254,7 +366,7 @@ export function getVariantMatchDistance(
         Math.abs(inputCompact.length - variantCompact.length) <=
         allowedCompactEdits
       ) {
-        const compactDist = levenshteinDistance(inputCompact, variantCompact);
+        const compactDist = damerauLevenshteinDistance(inputCompact, variantCompact);
         if (compactDist <= allowedCompactEdits) {
           bestDist =
             bestDist === null ? compactDist : Math.min(bestDist, compactDist);
@@ -305,7 +417,7 @@ function matchesDirectCollisionVariant(
   const variantTokens = variantNorm.split(' ').filter(Boolean);
   // For single words, require length >= 7 so short distinct names (Shiro/Shiroe, Genus/Genos) never collide
   if (inputTokens.length === 1 && variantTokens.length === 1) {
-    return Math.min(inputNorm.length, variantNorm.length) >= 7 && dist === 1;
+    return Math.min(inputNorm.length, variantNorm.length) >= 7 && dist <= 1;
   }
 
   // For multi-word phrases, require exact match on the final word (or first word >= 7 chars if only 1 edit)
@@ -330,35 +442,114 @@ function matchesDirectCollisionVariant(
   return dist <= 1;
 }
 
+export interface QuestionContextualCandidate {
+  entry: KnownAnswer;
+  staticVariantsNorm: string[];
+  dynamicVariantsNorm: string[];
+}
+
+/**
+ * Builds the bounded contextual candidate set strictly from the current
+ * question's `knownAnswers` and optional server-approved dynamic aliases
+ * for those same `canonicalId`s (never scanning the global catalog).
+ */
+export function buildQuestionCandidateContext(
+  knownAnswers: readonly KnownAnswer[],
+  dynamicAliasesByCanonicalId?: ReadonlyMap<string, readonly string[]>
+): QuestionContextualCandidate[] {
+  return knownAnswers.map((entry) => {
+    const staticVariantsNorm = [entry.canonicalName, ...entry.aliases]
+      .map(normalizeAnswerText)
+      .filter(Boolean);
+    const dynamicRaw = dynamicAliasesByCanonicalId?.get(entry.canonicalId) ?? [];
+    const dynamicVariantsNorm = dynamicRaw
+      .map(normalizeAnswerText)
+      .filter(Boolean);
+    return {
+      entry,
+      staticVariantsNorm,
+      dynamicVariantsNorm,
+    };
+  });
+}
+
 export function findMatchingKnownAnswer(
   rawInput: string,
-  knownAnswers: KnownAnswer[]
+  knownAnswers: KnownAnswer[],
+  dynamicAliasesByCanonicalId?: ReadonlyMap<string, readonly string[]>
 ): KnownAnswer | null {
   const inputNorm = normalizeAnswerText(rawInput);
   if (!inputNorm) return null;
 
-  let bestEntry: KnownAnswer | null = null;
-  let bestDistance = Number.POSITIVE_INFINITY;
+  const contextCandidates = buildQuestionCandidateContext(
+    knownAnswers,
+    dynamicAliasesByCanonicalId
+  );
 
-  for (const entry of knownAnswers) {
-    const candidates = [entry.canonicalName, ...entry.aliases];
-    for (const candidate of candidates) {
-      const dist = getVariantMatchDistance(
-        inputNorm,
-        normalizeAnswerText(candidate)
-      );
-      if (dist === null) continue;
-      if (dist === 0) {
-        return entry;
-      }
-      if (dist < bestDistance) {
-        bestDistance = dist;
-        bestEntry = entry;
+  // Stage 2: Exact match against static canonical names & static aliases of this question
+  const staticExactMatches = new Map<string, KnownAnswer>();
+  for (const ctx of contextCandidates) {
+    for (const variantNorm of ctx.staticVariantsNorm) {
+      if (getVariantMatchDistance(inputNorm, variantNorm) === 0) {
+        staticExactMatches.set(ctx.entry.canonicalId, ctx.entry);
+        break;
       }
     }
   }
+  if (staticExactMatches.size === 1) {
+    return Array.from(staticExactMatches.values())[0];
+  }
+  if (staticExactMatches.size >= 2) {
+    return null;
+  }
 
-  return bestEntry;
+  // Stage 3: Exact match against approved dynamic aliases (scoped to this question's entities)
+  const dynamicExactMatches = new Map<string, KnownAnswer>();
+  for (const ctx of contextCandidates) {
+    for (const variantNorm of ctx.dynamicVariantsNorm) {
+      if (getVariantMatchDistance(inputNorm, variantNorm) === 0) {
+        dynamicExactMatches.set(ctx.entry.canonicalId, ctx.entry);
+        break;
+      }
+    }
+  }
+  if (dynamicExactMatches.size === 1) {
+    return Array.from(dynamicExactMatches.values())[0];
+  }
+  if (dynamicExactMatches.size >= 2) {
+    return null;
+  }
+
+  // Stage 4: Contextual orthographic & phonetic comparison within the question's entities
+  const scoredMatches: Array<{ entry: KnownAnswer; distance: number }> = [];
+  for (const ctx of contextCandidates) {
+    let entryBestDist = Number.POSITIVE_INFINITY;
+    for (const variantNorm of [...ctx.staticVariantsNorm, ...ctx.dynamicVariantsNorm]) {
+      const dist = getVariantMatchDistance(inputNorm, variantNorm);
+      if (dist !== null && dist < entryBestDist) {
+        entryBestDist = dist;
+      }
+    }
+    if (Number.isFinite(entryBestDist)) {
+      scoredMatches.push({ entry: ctx.entry, distance: entryBestDist });
+    }
+  }
+
+  if (scoredMatches.length === 0) {
+    return null;
+  }
+
+  scoredMatches.sort((a, b) => a.distance - b.distance);
+
+  // Stage 5: Ambiguity guard within the question context (defer to Gemini on close ties)
+  if (
+    scoredMatches.length >= 2 &&
+    scoredMatches[1].distance - scoredMatches[0].distance <= 0.5
+  ) {
+    return null;
+  }
+
+  return scoredMatches[0].entry;
 }
 
 /**
@@ -372,7 +563,8 @@ export function findUsedCollision(
   usedAnswers: UsedAnswerRecord[],
   resolvedCanonicalId?: string,
   resolvedCanonicalName?: string,
-  resolvedAliases?: string[]
+  resolvedAliases?: string[],
+  dynamicAliasesByCanonicalId?: ReadonlyMap<string, readonly string[]>
 ): UsedAnswerRecord | null {
   const inputNorm = normalizeAnswerText(rawInput);
   const resolvedNameNorm = resolvedCanonicalName
@@ -400,7 +592,14 @@ export function findUsedCollision(
       return used;
     }
 
-    const usedVariants = [used.canonicalName, used.rawInput, ...used.aliases]
+    const usedDynamicAliases =
+      dynamicAliasesByCanonicalId?.get(used.canonicalId) ?? [];
+    const usedVariants = [
+      used.canonicalName,
+      used.rawInput,
+      ...used.aliases,
+      ...usedDynamicAliases,
+    ]
       .map(normalizeAnswerText)
       .filter(Boolean);
 
@@ -472,14 +671,20 @@ export function findUsedCollision(
   return null;
 }
 
+export interface ValidateLocalAnswerOptions {
+  dynamicAliasesByCanonicalId?: ReadonlyMap<string, readonly string[]>;
+}
+
 /**
- * Evaluates a user's answer strictly against the local database and used-answer ledger.
- * Returns null if the answer is not in the local known-answers list (so Gemini can judge it).
+ * Evaluates a user's answer strictly against the local database, approved dynamic
+ * aliases (when provided by the server), and the used-answer ledger.
+ * Returns null if the answer is not conclusively resolved locally (so Gemini can judge it).
  */
 export function validateAnswerLocally(
   rawInput: string,
   question: TowerQuestion,
-  usedAnswers: UsedAnswerRecord[]
+  usedAnswers: UsedAnswerRecord[],
+  options?: ValidateLocalAnswerOptions
 ): ValidationResult | null {
   const trimmed = rawInput.trim();
   if (!trimmed) {
@@ -494,15 +699,27 @@ export function validateAnswerLocally(
     };
   }
 
-  // First check known answers for this question
-  const knownMatch = findMatchingKnownAnswer(trimmed, question.knownAnswers);
+  // First check known answers (+ server-approved dynamic aliases for this topic)
+  const dynamicAliasesMap = options?.dynamicAliasesByCanonicalId;
+  const knownMatch = findMatchingKnownAnswer(
+    trimmed,
+    question.knownAnswers,
+    dynamicAliasesMap
+  );
   if (knownMatch) {
+    const extraDynamic = dynamicAliasesMap?.get(knownMatch.canonicalId) ?? [];
+    const combinedAliases =
+      extraDynamic.length > 0
+        ? [...knownMatch.aliases, ...extraDynamic]
+        : knownMatch.aliases;
+
     const collision = findUsedCollision(
       trimmed,
       usedAnswers,
       knownMatch.canonicalId,
       knownMatch.canonicalName,
-      knownMatch.aliases
+      combinedAliases,
+      dynamicAliasesMap
     );
     if (collision) {
       return {
@@ -528,7 +745,14 @@ export function validateAnswerLocally(
   }
 
   // Even if not in this question's knownAnswers list, check if it directly repeats a used answer
-  const directCollision = findUsedCollision(trimmed, usedAnswers);
+  const directCollision = findUsedCollision(
+    trimmed,
+    usedAnswers,
+    undefined,
+    undefined,
+    undefined,
+    dynamicAliasesMap
+  );
   if (directCollision) {
     return {
       isValid: false,

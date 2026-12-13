@@ -138,6 +138,11 @@ import {
   fetchCloudProfileStats,
   type AuthSessionState,
 } from './services/persistenceApi';
+import {
+  buildReportFromGameSummary,
+  buildReportFromVersusSummary,
+  sendLocalStatsReport,
+} from './services/localStatsReporter';
 
 type ActiveModal = 'none' | 'stats' | 'how-to-play' | 'settings';
 
@@ -548,6 +553,7 @@ export default function App() {
       setIsPaused(false);
       setScreen('results');
 
+      sendLocalStatsReport(buildReportFromGameSummary(finalSummary));
       const ownerPrefix = isAccountSession
         ? authSession.player!.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) ||
           'acct'
@@ -602,6 +608,7 @@ export default function App() {
       setLastVersusSummary(summary);
       setIsPaused(false);
       setScreen('versus-results');
+      sendLocalStatsReport(buildReportFromVersusSummary(summary));
     },
     [versusStartingTeam]
   );
