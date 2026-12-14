@@ -64,6 +64,7 @@ import type {
   RecordPlayerQuestionInput,
   RecordQuestionOutcomeInput,
 } from './questionAnalyticsService.ts';
+import type { OnlineOutcomeStatus } from '../game/economyRules.ts';
 import type { ServerVerifiedMatchInput } from './db/matchRepository.ts';
 import type { UpsertRoomSnapshotInput } from './db/roomSnapshotRepository.ts';
 import { logServerWarn, safeSecretEquals } from './security/safeLogger.ts';
@@ -102,6 +103,7 @@ interface InternalPlayer extends OnlineRoomPlayer {
   wrongAttempts: number;
   currentStreak: number;
   bestStreak: number;
+  outcomeStatus: OnlineOutcomeStatus;
   socket: RoomSocketLike | null;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -122,6 +124,7 @@ interface InternalRoom {
   seriesMatchesPlayed: number;
   matchStartedAt: number | null;
   players: InternalPlayer[];
+  departedPlayers: InternalPlayer[];
   activePlayerId: string | null;
   activeFloorNumber: number;
   currentTopicId: string | null;
@@ -167,13 +170,17 @@ export function isValidRoomCode(code: string): boolean {
   return /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(code);
 }
 
-export function sanitizePlayerName(raw: unknown, fallback: string): string {
+export function sanitizePlayerName(
+  raw: unknown,
+  fallback: string,
+  maxLength = 18
+): string {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw
     .replace(/[\u0000-\u001F\u007F<>]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 18);
+    .slice(0, maxLength);
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
@@ -362,11 +369,22 @@ export class RoomManager {
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
       accountPlayerId?: string | null;
+      accountUsername?: string | null;
+      needsUsernameSetup?: boolean;
       unlockedAvatarIds?: string[];
     },
     socket: RoomSocketLike
   ): { code: string; playerId: string; playerToken: string; state: OnlineRoomState } | null {
     this.detachSocketIfNeeded(socket);
+
+    if (params.accountPlayerId && params.needsUsernameSetup) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'USERNAME_SETUP_REQUIRED',
+        message: 'Debes configurar tu nombre de usuario permanente antes de crear una sala.',
+      });
+      return null;
+    }
 
     if (this.rooms.size >= MAX_ACTIVE_ROOMS) {
       this.cleanupIdleRooms();
@@ -405,10 +423,10 @@ export class RoomManager {
     const code = this.generateUniqueCode();
     const hostId = `p_${crypto.randomBytes(6).toString('hex')}`;
     const hostToken = crypto.randomBytes(16).toString('hex');
-    const hostName = sanitizePlayerName(
-      params.playerName,
-      'Jugador 1'
-    );
+    const hostName =
+      params.accountPlayerId && params.accountUsername
+        ? sanitizePlayerName(params.accountUsername, 'Jugador 1', 24)
+        : sanitizePlayerName(params.playerName, 'Jugador 1', 18);
     const unlockedAvatarIds = params.unlockedAvatarIds ?? [DEFAULT_AVATAR_ID];
     const resolvedAvatarId = resolveAuthorizedAvatar(
       params.avatarId,
@@ -440,6 +458,7 @@ export class RoomManager {
       wrongAttempts: 0,
       currentStreak: 0,
       bestStreak: 0,
+      outcomeStatus: 'completed',
       socket,
       disconnectTimer: null,
     };
@@ -460,6 +479,7 @@ export class RoomManager {
       seriesMatchesPlayed: 0,
       matchStartedAt: null,
       players: [hostPlayer],
+      departedPlayers: [],
       activePlayerId: null,
       activeFloorNumber: 1,
       currentTopicId: null,
@@ -512,11 +532,22 @@ export class RoomManager {
       playerName: string;
       avatarId?: string;
       accountPlayerId?: string | null;
+      accountUsername?: string | null;
+      needsUsernameSetup?: boolean;
       unlockedAvatarIds?: string[];
     },
     socket: RoomSocketLike
   ): { code: string; playerId: string; playerToken: string; state: OnlineRoomState } | null {
     this.detachSocketIfNeeded(socket);
+
+    if (params.accountPlayerId && params.needsUsernameSetup) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'USERNAME_SETUP_REQUIRED',
+        message: 'Debes configurar tu nombre de usuario permanente antes de unirte a una sala.',
+      });
+      return null;
+    }
 
     const code = normalizeRoomCode(params.code);
     if (!isValidRoomCode(code)) {
@@ -561,7 +592,10 @@ export class RoomManager {
     const playerId = `p_${crypto.randomBytes(6).toString('hex')}`;
     const playerToken = crypto.randomBytes(16).toString('hex');
     const defaultName = `Jugador ${nextSlot + 1}`;
-    const playerName = sanitizePlayerName(params.playerName, defaultName);
+    const playerName =
+      params.accountPlayerId && params.accountUsername
+        ? sanitizePlayerName(params.accountUsername, defaultName, 24)
+        : sanitizePlayerName(params.playerName, defaultName, 18);
     const unlockedAvatarIds = params.unlockedAvatarIds ?? [DEFAULT_AVATAR_ID];
     const resolvedAvatarId = resolveAuthorizedAvatar(
       params.avatarId,
@@ -593,6 +627,7 @@ export class RoomManager {
       wrongAttempts: 0,
       currentStreak: 0,
       bestStreak: 0,
+      outcomeStatus: 'completed',
       socket,
       disconnectTimer: null,
     };
@@ -1518,6 +1553,7 @@ export class RoomManager {
     room.isValidating = false;
     room.isTransitioning = false;
     room.matchStartedAt = Date.now();
+    room.departedPlayers = [];
 
     for (const p of room.players) {
       p.lives = room.initialLives;
@@ -1532,6 +1568,7 @@ export class RoomManager {
       p.wrongAttempts = 0;
       p.currentStreak = 0;
       p.bestStreak = 0;
+      p.outcomeStatus = 'completed';
     }
 
     // Alternate starter on rematches
@@ -1928,6 +1965,8 @@ export class RoomManager {
     ];
 
     if (room.mode === 'versus') {
+      fallenPlayer.outcomeStatus =
+        reason === 'forfeit' ? 'forfeited' : 'eliminated';
       const winner =
         room.players.find((p) => p.id !== fallenPlayer.id) ?? fallenPlayer;
       winner.wins += 1;
@@ -1972,6 +2011,8 @@ export class RoomManager {
     const justEliminated = fallenPlayer.lives === 0;
     if (justEliminated && !fallenPlayer.eliminated) {
       fallenPlayer.eliminated = true;
+      fallenPlayer.outcomeStatus =
+        reason === 'forfeit' ? 'forfeited' : 'eliminated';
       room.eliminationCount += 1;
       fallenPlayer.eliminatedAtOrder = room.eliminationCount;
     }
@@ -2041,15 +2082,18 @@ export class RoomManager {
         actorSlot: fallenPlayer.slot,
       });
       this.broadcastState(room);
-      const rankedInternal = [...room.players].sort((a, b) => {
-        if (!a.eliminated && b.eliminated) return -1;
-        if (a.eliminated && !b.eliminated) return 1;
-        const ordA = a.eliminatedAtOrder ?? Number.MAX_SAFE_INTEGER;
-        const ordB = b.eliminatedAtOrder ?? Number.MAX_SAFE_INTEGER;
-        if (ordA !== ordB) return ordB - ordA;
-        if (a.score !== b.score) return b.score - a.score;
-        return b.floorsCleared - a.floorsCleared;
-      });
+      const rankedInternal = [
+        ...[...room.players].sort((a, b) => {
+          if (!a.eliminated && b.eliminated) return -1;
+          if (a.eliminated && !b.eliminated) return 1;
+          const ordA = a.eliminatedAtOrder ?? Number.MAX_SAFE_INTEGER;
+          const ordB = b.eliminatedAtOrder ?? Number.MAX_SAFE_INTEGER;
+          if (ordA !== ordB) return ordB - ordA;
+          if (a.score !== b.score) return b.score - a.score;
+          return b.floorsCleared - a.floorsCleared;
+        }),
+        ...(room.departedPlayers ?? []),
+      ];
       this.emitMatchFinished(room, rankedInternal, winner.id, reason);
       this.emitSnapshot(room);
       return;
@@ -2157,6 +2201,10 @@ export class RoomManager {
       explicitLeave
     ) {
       // If active player explicitly leaves mid-match, treat as forfeit so the room doesn't stall
+      removed.outcomeStatus = 'disconnected';
+      if (room.mode === 'survival') {
+        (room.departedPlayers ??= []).push(removed);
+      }
       if (room.mode === 'versus' || room.players.filter((p) => !p.eliminated).length <= 1) {
         const winner = room.players.find((p) => !p.eliminated) ?? room.players[0];
         this.clearRoomTimers(room);
@@ -2184,7 +2232,14 @@ export class RoomManager {
           totalTowersPlayed: Math.max(1, room.towerHistory.length),
           towerHistory: [...room.towerHistory],
         };
-        finishedByLeave = { winner, ordered: [winner, removed] };
+        finishedByLeave = {
+          winner,
+          ordered: [
+            winner,
+            ...room.players.filter((p) => p.id !== winner.id),
+            ...(room.departedPlayers ?? []),
+          ],
+        };
       } else if (room.activePlayerId === playerId) {
         const nextLiving = room.players.find((p) => !p.eliminated);
         room.activePlayerId = nextLiving?.id ?? null;
@@ -2438,8 +2493,8 @@ export class RoomManager {
     const topicId = room.currentTopicId ?? room.selectedTopicId ?? 'naruto';
     const topicName =
       room.currentTopicName ?? getTopicById(topicId)?.name ?? 'Anime';
-    const totalFloorsCleared = room.players.reduce(
-      (sum, p) => sum + p.floorsCleared,
+    const totalFloorsCleared = orderedPlayers.reduce(
+      (sum, p) => sum + (Number.isFinite(p.floorsCleared) ? p.floorsCleared : 0),
       0
     );
 
@@ -2451,6 +2506,8 @@ export class RoomManager {
       roomCode: room.code,
       totalFloorsCleared,
       durationMs: Math.max(0, finishedMs - startedMs),
+      validRounds: room.roundNumber,
+      isTie: false,
       startedAt: new Date(startedMs).toISOString(),
       finishedAt: new Date(finishedMs).toISOString(),
       metadata: {
@@ -2475,6 +2532,7 @@ export class RoomManager {
         won: p.id === winnerId,
         completedTower: false,
         rankLabel: p.id === winnerId ? 'Campeón Online' : `Puesto #${idx + 1}`,
+        outcomeStatus: p.outcomeStatus,
       })),
     };
 
@@ -2617,6 +2675,7 @@ export class RoomManager {
     room.introSource = source;
     room.activePlayerId = null;
     room.matchStartedAt = Date.now();
+    room.departedPlayers = [];
 
     const engine = new VersusMatchEngine({
       topicId: topic.id,
@@ -2640,6 +2699,7 @@ export class RoomManager {
       callbacks: {
         onMatchStarted: () => {
           room.matchStartedAt = Date.now();
+    room.departedPlayers = [];
         },
         onPrivatePlayerMessage: (playerId, message) => {
           const target = room.players.find((p) => p.id === playerId);
@@ -2795,6 +2855,8 @@ export class RoomManager {
       roomCode: room.code,
       totalFloorsCleared,
       durationMs: Math.max(0, finishedMs - startedMs),
+      validRounds: roundNumber,
+      isTie,
       startedAt: new Date(startedMs).toISOString(),
       finishedAt: new Date(finishedMs).toISOString(),
       metadata: {
@@ -2825,6 +2887,7 @@ export class RoomManager {
             : isTie && placement === 1
               ? 'Empate #1'
               : `Puesto #${placement}`,
+          outcomeStatus: p.outcomeStatus,
         };
       }),
     };

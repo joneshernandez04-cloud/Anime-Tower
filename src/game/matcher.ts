@@ -558,6 +558,16 @@ export function findMatchingKnownAnswer(
  * space-stripped forms, and canonical IDs) without falsely blocking
  * distinct characters or siblings.
  */
+const CANONICAL_ID_EQUIVALENCE_MAP: ReadonlyMap<string, string> = new Map([
+  ['re-zero-starting-life-in-another-world', 're-zero'],
+  ['re-zero-kara-hajimeru-isekai-seikatsu', 're-zero'],
+]);
+
+function resolveEquivalentCanonicalId(value: string): string {
+  const slug = slugifyCanonicalId(value);
+  return CANONICAL_ID_EQUIVALENCE_MAP.get(slug) ?? slug;
+}
+
 export function findUsedCollision(
   rawInput: string,
   usedAnswers: UsedAnswerRecord[],
@@ -567,14 +577,15 @@ export function findUsedCollision(
   dynamicAliasesByCanonicalId?: ReadonlyMap<string, readonly string[]>
 ): UsedAnswerRecord | null {
   const inputNorm = normalizeAnswerText(rawInput);
+  const inputEquivId = inputNorm ? resolveEquivalentCanonicalId(inputNorm) : '';
   const resolvedNameNorm = resolvedCanonicalName
     ? normalizeAnswerText(resolvedCanonicalName)
     : '';
   const hasResolvedEntity = Boolean(resolvedCanonicalId);
   const resolvedIdNorm = resolvedCanonicalId
-    ? slugifyCanonicalId(resolvedCanonicalId)
+    ? resolveEquivalentCanonicalId(resolvedCanonicalId)
     : resolvedNameNorm
-      ? slugifyCanonicalId(resolvedNameNorm)
+      ? resolveEquivalentCanonicalId(resolvedNameNorm)
       : '';
   const resolvedIdCompact = resolvedIdNorm.replace(/-/g, '');
   const resolvedAliasNorms = (resolvedAliases ?? [])
@@ -582,12 +593,15 @@ export function findUsedCollision(
     .filter(Boolean);
 
   for (const used of usedAnswers) {
-    const usedIdNorm = slugifyCanonicalId(used.canonicalId || used.canonicalName);
+    const usedIdNorm = resolveEquivalentCanonicalId(
+      used.canonicalId || used.canonicalName
+    );
     const usedIdCompact = usedIdNorm.replace(/-/g, '');
     if (
-      resolvedIdNorm &&
-      (usedIdNorm === resolvedIdNorm ||
-        (resolvedIdCompact.length >= 4 && usedIdCompact === resolvedIdCompact))
+      (resolvedIdNorm &&
+        (usedIdNorm === resolvedIdNorm ||
+          (resolvedIdCompact.length >= 4 && usedIdCompact === resolvedIdCompact))) ||
+      (inputEquivId && inputEquivId === usedIdNorm)
     ) {
       return used;
     }

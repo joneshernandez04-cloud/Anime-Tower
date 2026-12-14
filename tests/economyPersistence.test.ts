@@ -154,6 +154,8 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
       '006_question_analytics.sql',
       '007_question_analytics_players.sql',
       '008_ai_question_bank.sql',
+      '009_username_identity.sql',
+      '010_online_rewards.sql',
     ]);
 
     // Re-running migrations must be 100% idempotent
@@ -168,6 +170,8 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
       '006_question_analytics.sql',
       '007_question_analytics_players.sql',
       '008_ai_question_bank.sql',
+      '009_username_identity.sql',
+      '010_online_rewards.sql',
     ]);
 
     // Verify legacy account received wallet (balance 0, classic_climber) and default avatar automatically

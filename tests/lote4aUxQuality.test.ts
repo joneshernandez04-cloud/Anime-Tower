@@ -415,10 +415,11 @@ describe('Lote 4A · UX-06 Results screen consistency (header, arena backdrop, a
 describe('Lote 4A · UX-07 StatsModal guest mode clean UX & zero technical DB copy', () => {
   it('removes PostgreSQL and DATABASE_URL jargon, guards rankings fetch, and disables account form cleanly', () => {
     const modalsSrc = readProjectFile('src/components/Modals.tsx');
+    const authPanelSrc = readProjectFile('src/components/AuthPanel.tsx');
     expect(modalsSrc).not.toContain('PostgreSQL');
     expect(modalsSrc).not.toContain('DATABASE_URL');
     expect(modalsSrc).toContain('if (!persistenceEnabled)');
-    expect(modalsSrc).toContain('disabled={authBusy || !persistenceEnabled}');
+    expect(authPanelSrc).toContain('disabled={authBusy || !persistenceEnabled}');
     expect(modalsSrc).toContain('rankings-local-mode-notice');
     expect(modalsSrc).toContain('account-local-mode-notice');
 

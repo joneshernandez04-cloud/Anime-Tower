@@ -2,6 +2,25 @@
 
 Todos los cambios notables de **ANIME TOWER** se documentan en este archivo.
 
+## [1.3.2] - 2026-12-14
+
+### Identidad, bienvenida y experiencia de usuario (M1)
+
+- **Nombre de usuario permanente y cambio gratuito único (`009_username_identity.sql`)**: configuración inicial obligatoria tras autenticación con Google cuando corresponde, actualización atómica vía `POST /api/profile/username` (`SELECT ... FOR UPDATE`, unicidad `409 USERNAME_TAKEN`) y opción en `StatsModal` para usar el único cambio gratuito disponible.
+- **Identidad autoritativa y sincronización WebSocket**: propagación de `accountUsername` en salas online (solo lectura para cuentas autenticadas), resguardo `USERNAME_SETUP_REQUIRED` y revalidación de sesión por cookie `HttpOnly` en `room:create` y `room:join` sin requerir reinicio manual.
+- **Pantalla de bienvenida y simplificación de interfaz**: resolución previa de `/api/auth/me` (`authResolved`) con `WelcomeScreen` y `AuthPanel` compartido, compatibilidad con enlaces `?room=XXXXXX`, `ModeSelector` limpio solo con nombres e iconos de los cuatro modos, y `SettingsModal` simplificado a los tres controles de audio conservando las preferencias internas.
+
+### Calidad del validador y normalización del catálogo (M2)
+
+- **Rigor semántico del validador y protección de `alias_candidates`**: rechazo de títulos, cargos y descripciones genéricas no identificativas (como «segundo rey mago») tanto en el juez Gemini como en el filtro `isDescriptiveOrRoleNonAlias` antes de proponer candidatos de alias.
+- **Normalización determinista**: equivalencia determinista de variantes de *Re:ZERO* en `usedAnswers` y catálogo, corrección de entidades/acentos (*KonoSuba*, *Übel*, *Capitán Ginyu*) y revalidación de colisiones en caché de respuestas.
+
+### Recompensas online en Fragmentos de Torre (M3-B y Preproducción R1)
+
+- **Liquidación atómica para Versus Online y Survival Online (`010_online_rewards.sql`)**: concesión exclusiva en Fragmentos de Torre (`OnlineMatchSettlementService` + `EconomyRepository.grantOnlineMatchRewardsInTx`) con clave de idempotencia global `online_reward:${matchId}:${playerId}`, bloqueos ordenados de `player_wallets` y exclusión de invitados.
+- **Elegibilidad, rondas y límites antiabuso**: mínimo 2 participantes, al menos 1 cuenta autenticada, duración >= 20s, >= 2 rondas reales (`room.roundNumber` en Survival Online) y >= 1 acierto; cero Fragmentos por `forfeit` o `disconnected`; ventanas móviles de 300 Fragmentos/24h, 10 partidas/hora, 45s de enfriamiento y 3 partidas/24h por pareja canónica.
+- **Endurecimiento de `POST /api/matches/record`**: rechazo explícito (`400 MODE_NOT_ELIGIBLE`) para envíos cliente de `versus` y `survival`, manteniendo intacto el registro autoritativo del servidor.
+
 ## [1.3.1] - 2026-12-13
 
 > **Nota de activación:** Los componentes persistentes introducidos en esta versión dependen de las migraciones `005`–`008` en PostgreSQL/Neon. Hasta que se apliquen en producción, el servidor opera de forma segura con degradación automática sin bloquear partidas.

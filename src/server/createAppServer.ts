@@ -31,6 +31,7 @@ import { QuestionAnalyticsService } from './questionAnalyticsService.ts';
 import { ApprovedAliasIndex } from './approvedAliasIndex.ts';
 import { EconomyRepository } from './db/economyRepository.ts';
 import { MatchRepository } from './db/matchRepository.ts';
+import { OnlineMatchSettlementService } from './onlineMatchSettlementService.ts';
 import { createDatabaseFromEnv } from './db/pool.ts';
 import { ProgressionRepository } from './db/progressionRepository.ts';
 import { RankingRepository } from './db/rankingRepository.ts';
@@ -407,6 +408,12 @@ export function createAnimeTowerServer(
   const getHealthDiagnostics =
     options.getHealthDiagnostics ?? getGeminiHealthDiagnostics;
 
+  const onlineMatchSettlementService = new OnlineMatchSettlementService(
+    database,
+    matchRepo,
+    economyRepo
+  );
+
   const persistenceHooks = database.isConfigured()
     ? {
         onSnapshot: (snapshot: Parameters<RoomSnapshotRepository['upsertSnapshot']>[0]) =>
@@ -417,7 +424,7 @@ export function createAnimeTowerServer(
           reason?: string
         ) => roomSnapshotRepo.markRoomStatus(roomCode, status, reason ?? null),
         onMatchFinished: (input: Parameters<MatchRepository['recordServerVerifiedMatch']>[0]) =>
-          matchRepo.recordServerVerifiedMatch(input).then(() => undefined),
+          onlineMatchSettlementService.settleMatch(input).then(() => undefined),
       }
     : undefined;
 
@@ -869,7 +876,10 @@ export function createAnimeTowerServer(
     WebSocket,
     {
       ip: string;
+      sessionToken: string | null;
       accountPlayerId: string | null;
+      accountUsername: string | null;
+      needsUsernameSetup: boolean;
       unlockedAvatarIds: string[];
       isAlive: boolean;
       cleanedUp: boolean;
@@ -931,6 +941,8 @@ export function createAnimeTowerServer(
 
       const completeUpgrade = (
         accountPlayerId: string | null,
+        accountUsername: string | null,
+        needsUsernameSetup: boolean,
         unlockedAvatarIds: string[]
       ) => {
         if (socket.destroyed) return;
@@ -944,7 +956,10 @@ export function createAnimeTowerServer(
           activeSocketsByIp.set(clientIp, latestForIp + 1);
           socketMeta.set(ws, {
             ip: clientIp,
+            sessionToken,
             accountPlayerId,
+            accountUsername,
+            needsUsernameSetup,
             unlockedAvatarIds,
             isAlive: true,
             cleanedUp: false,
@@ -961,7 +976,7 @@ export function createAnimeTowerServer(
         : null;
 
       if (!sessionToken) {
-        completeUpgrade(null, ['classic_climber']);
+        completeUpgrade(null, null, false, ['classic_climber']);
         return;
       }
 
@@ -972,34 +987,61 @@ export function createAnimeTowerServer(
           .resolveSession(sessionToken)
           .then(async (player) => {
             if (!player) {
-              return { accountPlayerId: null, unlockedAvatarIds: ['classic_climber'] };
+              return {
+                accountPlayerId: null,
+                accountUsername: null,
+                needsUsernameSetup: false,
+                unlockedAvatarIds: ['classic_climber'],
+              };
             }
             try {
               const eco = await economyRepo.getPlayerEconomyState(player.id);
               return {
                 accountPlayerId: player.id,
+                accountUsername: player.username,
+                needsUsernameSetup: Boolean(player.needsUsernameSetup),
                 unlockedAvatarIds: eco.unlockedAvatarIds,
               };
             } catch {
               return {
                 accountPlayerId: player.id,
+                accountUsername: player.username,
+                needsUsernameSetup: Boolean(player.needsUsernameSetup),
                 unlockedAvatarIds: ['classic_climber'],
               };
             }
           })
           .catch(() => ({
             accountPlayerId: null,
+            accountUsername: null,
+            needsUsernameSetup: false,
             unlockedAvatarIds: ['classic_climber'],
           })),
-        new Promise<{ accountPlayerId: null; unlockedAvatarIds: string[] }>((resolve) => {
+        new Promise<{
+          accountPlayerId: null;
+          accountUsername: null;
+          needsUsernameSetup: false;
+          unlockedAvatarIds: string[];
+        }>((resolve) => {
           const t = setTimeout(
-            () => resolve({ accountPlayerId: null, unlockedAvatarIds: ['classic_climber'] }),
+            () =>
+              resolve({
+                accountPlayerId: null,
+                accountUsername: null,
+                needsUsernameSetup: false,
+                unlockedAvatarIds: ['classic_climber'],
+              }),
             1500
           );
           if (typeof t.unref === 'function') t.unref();
         }),
-      ]).then(({ accountPlayerId, unlockedAvatarIds }) => {
-        completeUpgrade(accountPlayerId, unlockedAvatarIds);
+      ]).then(({ accountPlayerId, accountUsername, needsUsernameSetup, unlockedAvatarIds }) => {
+        completeUpgrade(
+          accountPlayerId,
+          accountUsername,
+          needsUsernameSetup,
+          unlockedAvatarIds
+        );
       });
     } catch {
       socket.destroy();
@@ -1067,7 +1109,42 @@ export function createAnimeTowerServer(
       meta.isAlive = true;
     });
 
-    ws.on('message', (raw) => {
+    const refreshSocketIdentity = async (
+      targetMeta: NonNullable<ReturnType<typeof socketMeta.get>>
+    ): Promise<void> => {
+      if (!targetMeta.sessionToken || !database.isConfigured()) {
+        return;
+      }
+      try {
+        const player = await Promise.race([
+          authRepo.resolveSession(targetMeta.sessionToken),
+          new Promise<null>((resolve) => {
+            const t = setTimeout(() => resolve(null), 1500);
+            if (typeof t.unref === 'function') t.unref();
+          }),
+        ]);
+        if (!player) {
+          targetMeta.accountPlayerId = null;
+          targetMeta.accountUsername = null;
+          targetMeta.needsUsernameSetup = false;
+          targetMeta.unlockedAvatarIds = ['classic_climber'];
+          return;
+        }
+        targetMeta.accountPlayerId = player.id;
+        targetMeta.accountUsername = player.username;
+        targetMeta.needsUsernameSetup = Boolean(player.needsUsernameSetup);
+        try {
+          const eco = await economyRepo.getPlayerEconomyState(player.id);
+          targetMeta.unlockedAvatarIds = eco.unlockedAvatarIds;
+        } catch {
+          // Keep existing unlockedAvatarIds if economy lookup fails transiently
+        }
+      } catch {
+        // Keep fail-closed existing metadata on transient DB error
+      }
+    };
+
+    ws.on('message', async (raw) => {
       meta.isAlive = true;
 
       // Per-socket message flood protection
@@ -1117,6 +1194,15 @@ export function createAnimeTowerServer(
             );
             return;
           }
+          await refreshSocketIdentity(meta);
+          if (meta.accountPlayerId && meta.needsUsernameSetup) {
+            sendWsError(
+              ws,
+              'USERNAME_SETUP_REQUIRED',
+              'Debes configurar tu nombre de usuario permanente antes de crear una sala.'
+            );
+            return;
+          }
           roomManager.createRoom(
             {
               mode: msg.mode,
@@ -1128,6 +1214,8 @@ export function createAnimeTowerServer(
               poolFilter: msg.poolFilter,
               initialLives: msg.initialLives,
               accountPlayerId: meta.accountPlayerId,
+              accountUsername: meta.accountUsername,
+              needsUsernameSetup: meta.needsUsernameSetup,
               unlockedAvatarIds: meta.unlockedAvatarIds,
             },
             ws
@@ -1144,12 +1232,23 @@ export function createAnimeTowerServer(
             );
             return;
           }
+          await refreshSocketIdentity(meta);
+          if (meta.accountPlayerId && meta.needsUsernameSetup) {
+            sendWsError(
+              ws,
+              'USERNAME_SETUP_REQUIRED',
+              'Debes configurar tu nombre de usuario permanente antes de unirte a una sala.'
+            );
+            return;
+          }
           roomManager.joinRoom(
             {
               code: msg.code,
               playerName: msg.playerName,
               avatarId: msg.avatarId,
               accountPlayerId: meta.accountPlayerId,
+              accountUsername: meta.accountUsername,
+              needsUsernameSetup: meta.needsUsernameSetup,
               unlockedAvatarIds: meta.unlockedAvatarIds,
             },
             ws

@@ -24,6 +24,10 @@ export interface AccountProfile {
   email?: string | null;
   hasPassword?: boolean;
   hasGoogleLinked?: boolean;
+  needsUsernameSetup?: boolean;
+  freeUsernameChangesUsed?: number;
+  canChangeUsernameFree?: boolean;
+  usernameChangedAt?: string | null;
   role: 'player' | 'admin';
   createdAt: string;
   lastLoginAt: string | null;
@@ -313,6 +317,19 @@ export async function linkGoogleAccount(params: {
 export async function logoutAccount(): Promise<ApiResult<{ authenticated: false }>> {
   return requestJson('/api/auth/logout', {
     method: 'POST',
+  });
+}
+
+export async function updateAccountUsername(username: string): Promise<
+  ApiResult<{
+    ok: true;
+    changed: boolean;
+    player: AccountProfile;
+  }>
+> {
+  return requestJson('/api/profile/username', {
+    method: 'POST',
+    body: JSON.stringify({ username }),
   });
 }
 

@@ -4,6 +4,7 @@ import type {
   ValidatedLocalMigrationPayload,
 } from '../security/authSecurity.ts';
 import type { ProgressionDelta } from '../../game/progressionCatalog.ts';
+import type { OnlineOutcomeStatus } from '../../game/economyRules.ts';
 import type {
   EconomyRepository,
   PersistedMatchRewardOutcome,
@@ -43,6 +44,7 @@ export interface ServerVerifiedParticipantInput {
   won: boolean;
   completedTower?: boolean;
   rankLabel?: string;
+  outcomeStatus?: OnlineOutcomeStatus;
 }
 
 export interface ServerVerifiedMatchInput {
@@ -53,6 +55,8 @@ export interface ServerVerifiedMatchInput {
   roomCode: string;
   totalFloorsCleared: number;
   durationMs: number;
+  validRounds?: number;
+  isTie?: boolean;
   startedAt?: string;
   finishedAt?: string;
   metadata?: Record<string, unknown>;
@@ -430,12 +434,20 @@ export class MatchRepository {
   public async recordServerVerifiedMatch(
     input: ServerVerifiedMatchInput
   ): Promise<RecordMatchResult> {
+    return this.db.withTransaction((tx) =>
+      this.recordServerVerifiedMatchInTx(tx, input)
+    );
+  }
+
+  public async recordServerVerifiedMatchInTx(
+    tx: DbTransactionClient,
+    input: ServerVerifiedMatchInput
+  ): Promise<RecordMatchResult> {
     const matchId = crypto.randomUUID();
     const finishedAt = input.finishedAt ?? new Date().toISOString();
     const startedAt = input.startedAt ?? finishedAt;
 
-    return this.db.withTransaction(async (tx) => {
-      const inserted = await tx.query<{ id: string }>(
+    const inserted = await tx.query<{ id: string }>(
         `
         INSERT INTO matches (
           id, idempotency_key, mode, topic_id, topic_name, room_code,
@@ -482,15 +494,17 @@ export class MatchRepository {
         const safeStreak = Math.max(0, Math.floor(participant.maxStreak));
         const safeFloor = Math.max(0, Math.floor(participant.floorReached));
         const winInt = participant.won ? 1 : 0;
+        const outcomeStatus: OnlineOutcomeStatus =
+          participant.outcomeStatus ?? 'completed';
 
         await tx.query(
           `
           INSERT INTO match_participants (
             id, match_id, player_id, seat_index, display_label,
             score, correct_answers, total_answers, max_streak, floor_reached,
-            placement, won, completed_tower, rank_label
+            placement, won, completed_tower, rank_label, outcome_status
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
           `,
           [
             participantId,
@@ -507,6 +521,7 @@ export class MatchRepository {
             participant.won,
             Boolean(participant.completedTower),
             participant.rankLabel ?? (participant.won ? 'Campeón Online' : 'Participante'),
+            outcomeStatus,
           ]
         );
 
@@ -588,7 +603,6 @@ export class MatchRepository {
         duplicate: false,
         verificationSource: 'server_verified',
       };
-    });
   }
 
   /**

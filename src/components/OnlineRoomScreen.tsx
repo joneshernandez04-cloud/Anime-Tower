@@ -46,6 +46,7 @@ import { VersusPodiumView } from './versus-online/VersusPodiumView';
 interface OnlineRoomScreenProps {
   initialMode?: OnlineRoomMode;
   initialRoomCode?: string;
+  accountUsername?: string | null;
   activeAvatarId?: string;
   unlockedAvatarIds?: readonly string[];
   onSelectAvatar?: (avatarId: string) => void;
@@ -111,6 +112,7 @@ async function copyTextSafely(text: string): Promise<boolean> {
 export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   initialMode = 'versus',
   initialRoomCode = '',
+  accountUsername = null,
   activeAvatarId,
   unlockedAvatarIds,
   onSelectAvatar,
@@ -534,7 +536,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     setIsConnecting(true);
     clientRef.current?.createRoom({
       mode: createMode,
-      playerName: hostNameInput.trim() || 'Jugador 1',
+      playerName: accountUsername || hostNameInput.trim() || 'Jugador 1',
       ...(activeAvatarId ? { avatarId: activeAvatarId } : {}),
     });
   };
@@ -550,7 +552,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     setIsConnecting(true);
     clientRef.current?.joinRoom(
       cleaned,
-      joinNameInput.trim() || 'Invitado',
+      accountUsername || joinNameInput.trim() || 'Invitado',
       activeAvatarId
     );
   };
@@ -892,16 +894,30 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     >
                       TU NOMBRE EN LA PARTIDA
                     </label>
-                    <input
-                      id="join-player-name"
-                      data-testid="online-join-name-input"
-                      type="text"
-                      maxLength={18}
-                      value={joinNameInput}
-                      onChange={(e) => setJoinNameInput(e.target.value)}
-                      placeholder="Ej: Sasuke, Nami, Gojo..."
-                      className="rpg-input mt-1.5 h-12 w-full px-4 font-pixel-body text-base font-bold"
-                    />
+                    {accountUsername ? (
+                      <div
+                        data-testid="online-authenticated-username-join"
+                        className="rpg-inset mt-1.5 flex h-12 items-center justify-between px-4"
+                      >
+                        <span className="font-pixel-body text-base font-bold text-[#FFFDF7]">
+                          {accountUsername}
+                        </span>
+                        <span className="font-pixel-hud text-xs tracking-wider text-[#77D8D5] uppercase">
+                          Cuenta
+                        </span>
+                      </div>
+                    ) : (
+                      <input
+                        id="join-player-name"
+                        data-testid="online-join-name-input"
+                        type="text"
+                        maxLength={18}
+                        value={joinNameInput}
+                        onChange={(e) => setJoinNameInput(e.target.value)}
+                        placeholder="Ej: Sasuke, Nami, Gojo..."
+                        className="rpg-input mt-1.5 h-12 w-full px-4 font-pixel-body text-base font-bold"
+                      />
+                    )}
                   </div>
 
                   <button
@@ -986,16 +1002,30 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     >
                       TU NOMBRE DE ANFITRIÓN
                     </label>
-                    <input
-                      id="create-player-name"
-                      data-testid="online-create-name-input"
-                      type="text"
-                      maxLength={18}
-                      value={hostNameInput}
-                      onChange={(e) => setHostNameInput(e.target.value)}
-                      placeholder="Jugador 1"
-                      className="rpg-input mt-1.5 h-12 w-full px-4 font-pixel-body text-base font-bold"
-                    />
+                    {accountUsername ? (
+                      <div
+                        data-testid="online-authenticated-username-create"
+                        className="rpg-inset mt-1.5 flex h-12 items-center justify-between px-4"
+                      >
+                        <span className="font-pixel-body text-base font-bold text-[#FFFDF7]">
+                          {accountUsername}
+                        </span>
+                        <span className="font-pixel-hud text-xs tracking-wider text-[#77D8D5] uppercase">
+                          Cuenta
+                        </span>
+                      </div>
+                    ) : (
+                      <input
+                        id="create-player-name"
+                        data-testid="online-create-name-input"
+                        type="text"
+                        maxLength={18}
+                        value={hostNameInput}
+                        onChange={(e) => setHostNameInput(e.target.value)}
+                        placeholder="Jugador 1"
+                        className="rpg-input mt-1.5 h-12 w-full px-4 font-pixel-body text-base font-bold"
+                      />
+                    )}
                   </div>
 
                   <p className="font-pixel-body text-xs sm:text-sm leading-relaxed text-[#D8CCB6]">

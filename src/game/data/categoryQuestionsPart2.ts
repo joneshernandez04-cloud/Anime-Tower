@@ -1103,7 +1103,7 @@ export const CATEGORY_QUESTIONS_PART_2: Record<string, RawLevelQuestion[]> = {
       obviousAnswers: ['Sword Art Online', 'Re:Zero', 'Mushoku Tensei', 'Overlord'],
       answers: [
         ['Sword Art Online', 'SAO'],
-        ['Re:Zero', 'Re Zero'],
+        ['Re:Zero', 'Re Zero', 'Re:ZERO -Starting Life in Another World', 'Re:ZERO -Starting Life in Another World-', 'Re:Zero kara Hajimeru Isekai Seikatsu'],
         ['Mushoku Tensei'],
         ['Overlord'],
         ['KonoSuba'],

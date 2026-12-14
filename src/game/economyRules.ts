@@ -802,3 +802,322 @@ export function buildAvatarEconomyView(params: {
     missingFragments,
   };
 }
+
+/* ============================================================================
+   M3-B: ONLINE MULTIPLAYER REWARDS (Versus Online & Survival Online)
+   ============================================================================ */
+
+export type OnlineRewardMode = 'versus' | 'survival';
+export type OnlineOutcomeStatus =
+  | 'completed'
+  | 'eliminated'
+  | 'forfeited'
+  | 'disconnected';
+
+export type OnlineRewardStatus =
+  | 'none'
+  | 'granted'
+  | 'ineligible'
+  | 'capped'
+  | 'guest';
+
+export type OnlineRewardBreakdownCode =
+  | 'online_participation'
+  | 'online_correct_answers'
+  | 'online_floors_cleared'
+  | 'online_victory'
+  | 'online_second_place'
+  | 'online_tie_first';
+
+export interface OnlineRewardBreakdownLine {
+  code: OnlineRewardBreakdownCode;
+  label: string;
+  amount: number;
+}
+
+export const ONLINE_REWARD_CONFIG = {
+  versus: {
+    participation: 10,
+    perCorrectAnswer: 2,
+    correctAnswerCap: 20,
+    win2Players: 25,
+    win3To4Players: 35,
+    secondPlace3To4Players: 12,
+    tieFirstPlace: 15,
+    maxPerPlayer: 65,
+  },
+  survival: {
+    participation: 10,
+    perCorrectFloor: 3,
+    performanceCap: 24,
+    win2Players: 25,
+    win3To4Players: 35,
+    secondPlace3To4Players: 12,
+    maxPerPlayer: 70,
+  },
+} as const;
+
+export const ONLINE_ANTI_ABUSE_LIMITS = {
+  minParticipants: 2,
+  minAuthenticatedParticipants: 1,
+  minDurationMs: 20_000,
+  minValidRounds: 2,
+  minCorrectAnswers: 1,
+  minTotalAnswers: 1,
+  maxDailyOnlineFragments24h: 300,
+  maxRewardedOnlineMatchesPerHour: 10,
+  cooldownSecondsBetweenRewards: 45,
+  maxPairRewardedMatches24h: 3,
+} as const;
+
+export type OnlineIneligibilityReason =
+  | 'NOT_AUTHENTICATED_GUEST'
+  | 'INSUFFICIENT_PARTICIPANTS'
+  | 'NO_AUTHENTICATED_PARTICIPANTS'
+  | 'DURATION_TOO_SHORT'
+  | 'INSUFFICIENT_ROUNDS'
+  | 'PLAYER_FORFEITED'
+  | 'PLAYER_DISCONNECTED'
+  | 'ZERO_CORRECT_ANSWERS'
+  | 'ZERO_TOTAL_ANSWERS'
+  | 'HOURLY_MATCH_CAP_REACHED'
+  | 'COOLDOWN_ACTIVE'
+  | 'PAIR_DAILY_CAP_REACHED'
+  | 'DAILY_FRAGMENT_CAP_REACHED';
+
+export interface OnlineMatchEligibilityInput {
+  mode: OnlineRewardMode;
+  participantCount: number;
+  authenticatedParticipantCount: number;
+  durationMs: number;
+  validRounds: number;
+  isTie?: boolean;
+}
+
+export interface OnlineParticipantRewardInput {
+  playerId: string | null;
+  correctAnswers: number;
+  totalAnswers: number;
+  floorsCleared: number;
+  placement: number;
+  won: boolean;
+  outcomeStatus: OnlineOutcomeStatus;
+}
+
+export interface OnlineRewardCalculation {
+  eligible: boolean;
+  rawFragments: number;
+  cappedFragments: number;
+  maxModeFragments: number;
+  breakdown: OnlineRewardBreakdownLine[];
+  nonGrantReason?: OnlineIneligibilityReason;
+}
+
+/**
+ * Evaluates whether an online match as a whole meets the server-verified
+ * minimum conditions to grant Fragmentos de Torre.
+ */
+export function evaluateOnlineMatchEligibility(
+  match: OnlineMatchEligibilityInput
+): { eligible: true } | { eligible: false; reason: OnlineIneligibilityReason } {
+  if (match.participantCount < ONLINE_ANTI_ABUSE_LIMITS.minParticipants) {
+    return { eligible: false, reason: 'INSUFFICIENT_PARTICIPANTS' };
+  }
+  if (
+    match.authenticatedParticipantCount <
+    ONLINE_ANTI_ABUSE_LIMITS.minAuthenticatedParticipants
+  ) {
+    return { eligible: false, reason: 'NO_AUTHENTICATED_PARTICIPANTS' };
+  }
+  if (match.durationMs < ONLINE_ANTI_ABUSE_LIMITS.minDurationMs) {
+    return { eligible: false, reason: 'DURATION_TOO_SHORT' };
+  }
+  if (match.validRounds < ONLINE_ANTI_ABUSE_LIMITS.minValidRounds) {
+    return { eligible: false, reason: 'INSUFFICIENT_ROUNDS' };
+  }
+  return { eligible: true };
+}
+
+/**
+ * Pure, deterministic calculation of Fragmentos de Torre for a single
+ * participant in a server-verified Versus Online or Survival Online match.
+ * Does not apply rolling DB anti-abuse quotas (handled transactionally).
+ */
+export function calculateOnlineParticipantReward(
+  match: OnlineMatchEligibilityInput,
+  participant: OnlineParticipantRewardInput
+): OnlineRewardCalculation {
+  const maxModeFragments =
+    match.mode === 'versus'
+      ? ONLINE_REWARD_CONFIG.versus.maxPerPlayer
+      : ONLINE_REWARD_CONFIG.survival.maxPerPlayer;
+
+  if (!participant.playerId) {
+    return {
+      eligible: false,
+      rawFragments: 0,
+      cappedFragments: 0,
+      maxModeFragments,
+      breakdown: [],
+      nonGrantReason: 'NOT_AUTHENTICATED_GUEST',
+    };
+  }
+
+  const matchCheck = evaluateOnlineMatchEligibility(match);
+  if (!matchCheck.eligible) {
+    return {
+      eligible: false,
+      rawFragments: 0,
+      cappedFragments: 0,
+      maxModeFragments,
+      breakdown: [],
+      nonGrantReason: matchCheck.reason,
+    };
+  }
+
+  if (participant.outcomeStatus === 'forfeited') {
+    return {
+      eligible: false,
+      rawFragments: 0,
+      cappedFragments: 0,
+      maxModeFragments,
+      breakdown: [],
+      nonGrantReason: 'PLAYER_FORFEITED',
+    };
+  }
+
+  if (participant.outcomeStatus === 'disconnected') {
+    return {
+      eligible: false,
+      rawFragments: 0,
+      cappedFragments: 0,
+      maxModeFragments,
+      breakdown: [],
+      nonGrantReason: 'PLAYER_DISCONNECTED',
+    };
+  }
+
+  const safeCorrect = Math.max(0, Math.floor(participant.correctAnswers));
+  const safeTotal = Math.max(0, Math.floor(participant.totalAnswers));
+  const safeFloors = Math.max(0, Math.floor(participant.floorsCleared));
+
+  if (safeTotal < ONLINE_ANTI_ABUSE_LIMITS.minTotalAnswers) {
+    return {
+      eligible: false,
+      rawFragments: 0,
+      cappedFragments: 0,
+      maxModeFragments,
+      breakdown: [],
+      nonGrantReason: 'ZERO_TOTAL_ANSWERS',
+    };
+  }
+
+  if (safeCorrect < ONLINE_ANTI_ABUSE_LIMITS.minCorrectAnswers) {
+    return {
+      eligible: false,
+      rawFragments: 0,
+      cappedFragments: 0,
+      maxModeFragments,
+      breakdown: [],
+      nonGrantReason: 'ZERO_CORRECT_ANSWERS',
+    };
+  }
+
+  const breakdown: OnlineRewardBreakdownLine[] = [];
+
+  if (match.mode === 'versus') {
+    const cfg = ONLINE_REWARD_CONFIG.versus;
+    breakdown.push({
+      code: 'online_participation',
+      label: 'Participación válida (Versus Online)',
+      amount: cfg.participation,
+    });
+
+    const perfBonus = Math.min(
+      cfg.correctAnswerCap,
+      safeCorrect * cfg.perCorrectAnswer
+    );
+    if (perfBonus > 0) {
+      breakdown.push({
+        code: 'online_correct_answers',
+        label: `Respuestas correctas (${safeCorrect})`,
+        amount: perfBonus,
+      });
+    }
+
+    if (match.isTie && participant.placement === 1) {
+      breakdown.push({
+        code: 'online_tie_first',
+        label: 'Empate en 1.er lugar',
+        amount: cfg.tieFirstPlace,
+      });
+    } else if (participant.won) {
+      const winBonus =
+        match.participantCount >= 3 ? cfg.win3To4Players : cfg.win2Players;
+      breakdown.push({
+        code: 'online_victory',
+        label:
+          match.participantCount >= 3
+            ? 'Victoria (3–4 jugadores)'
+            : 'Victoria (2 jugadores)',
+        amount: winBonus,
+      });
+    } else if (participant.placement === 2 && match.participantCount >= 3) {
+      breakdown.push({
+        code: 'online_second_place',
+        label: '2.º lugar (3–4 jugadores)',
+        amount: cfg.secondPlace3To4Players,
+      });
+    }
+  } else {
+    const cfg = ONLINE_REWARD_CONFIG.survival;
+    breakdown.push({
+      code: 'online_participation',
+      label: 'Participación válida (Survival Online)',
+      amount: cfg.participation,
+    });
+
+    const perfUnits = Math.max(safeCorrect, safeFloors);
+    const perfBonus = Math.min(
+      cfg.performanceCap,
+      perfUnits * cfg.perCorrectFloor
+    );
+    if (perfBonus > 0) {
+      breakdown.push({
+        code: 'online_floors_cleared',
+        label: `Rondas/pisos superados (${perfUnits})`,
+        amount: perfBonus,
+      });
+    }
+
+    if (participant.won) {
+      const winBonus =
+        match.participantCount >= 3 ? cfg.win3To4Players : cfg.win2Players;
+      breakdown.push({
+        code: 'online_victory',
+        label:
+          match.participantCount >= 3
+            ? 'Victoria (3–4 jugadores)'
+            : 'Victoria (2 jugadores)',
+        amount: winBonus,
+      });
+    } else if (participant.placement === 2 && match.participantCount >= 3) {
+      breakdown.push({
+        code: 'online_second_place',
+        label: '2.º lugar (3–4 jugadores)',
+        amount: cfg.secondPlace3To4Players,
+      });
+    }
+  }
+
+  const rawFragments = breakdown.reduce((sum, item) => sum + item.amount, 0);
+  const cappedFragments = Math.min(maxModeFragments, rawFragments);
+
+  return {
+    eligible: true,
+    rawFragments,
+    cappedFragments,
+    maxModeFragments,
+    breakdown,
+  };
+}

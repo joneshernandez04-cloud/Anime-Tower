@@ -427,7 +427,7 @@ export const FRANCHISE_QUESTIONS_PART_1: Record<string, RawLevelQuestion[]> = {
         ['Moro'],
         ['Emperador Pilaf', 'Pilaf'],
         ['Tao Pai Pai'],
-        ['Capitan Ginyu', 'Ginyu'],
+        ['Capitán Ginyu', 'Capitan Ginyu', 'Ginyu'],
         ['Dr. Gero', 'Androide 20'],
         ['Babidi'],
         ['Dabura'],

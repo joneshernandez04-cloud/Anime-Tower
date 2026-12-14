@@ -7,6 +7,7 @@ import {
   VERSUS_REVEAL_SCHEDULE,
   computeVersusRevealDurationMs,
 } from '../game/versusRevealSchedule.ts';
+import type { OnlineOutcomeStatus } from '../game/economyRules.ts';
 import type {
   OnlineRoomPlayer,
   OnlineRoomResult,
@@ -75,6 +76,7 @@ export interface VersusEnginePlayer {
   wins: number;
   rematchVote: 'pending' | 'accepted' | 'declined';
   hasLeftSpectator: boolean;
+  outcomeStatus: OnlineOutcomeStatus;
 }
 
 export interface VersusEngineCallbacks {
@@ -379,6 +381,7 @@ export class VersusMatchEngine {
       wins: rp.wins,
       rematchVote: 'pending',
       hasLeftSpectator: false,
+      outcomeStatus: 'completed',
     }));
 
     this.participantsArchive = [...this.players];
@@ -883,6 +886,7 @@ export class VersusMatchEngine {
         lp.eliminatedAtOrder = this.eliminationOrderCounter;
         lp.placement = sharedPlace;
         lp.won = false;
+        lp.outcomeStatus = 'disconnected';
       }
       if (remaining.length <= 1) {
         if (remaining.length === 1) {
@@ -1189,6 +1193,7 @@ export class VersusMatchEngine {
         player.currentStreak = 0;
         player.placement = evaluation.placementsByPlayerId[elimId] ?? null;
         player.won = false;
+        player.outcomeStatus = 'eliminated';
         eliminatedPlayerIds.push(elimId);
       }
     }
@@ -1339,6 +1344,7 @@ export class VersusMatchEngine {
     player.currentStreak = 0;
     player.placement = survivorsCount + 1;
     player.won = false;
+    player.outcomeStatus = reason === 'forfeit' ? 'forfeited' : 'disconnected';
     if (reason === 'disconnect') {
       player.hasLeftSpectator = true;
     }

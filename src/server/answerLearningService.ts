@@ -95,6 +95,205 @@ function getTopicEntityIndex(topicId: string): TopicEntityIndex {
   return index;
 }
 
+const ORDINAL_TOKENS = new Set([
+  'primer',
+  'primero',
+  'primera',
+  'segundo',
+  'segunda',
+  'tercer',
+  'tercero',
+  'tercera',
+  'cuarto',
+  'cuarta',
+  'quinto',
+  'quinta',
+  'sexto',
+  'sexta',
+  'septimo',
+  'septima',
+  'octavo',
+  'octava',
+  'noveno',
+  'novena',
+  'decimo',
+  'decima',
+  '1ro',
+  '2do',
+  '3ro',
+  'first',
+  'second',
+  'third',
+]);
+
+const DESCRIPTIVE_STARTERS = new Set([
+  'el',
+  'la',
+  'los',
+  'las',
+  'un',
+  'una',
+  'unos',
+  'unas',
+  'aquel',
+  'aquella',
+  'ese',
+  'esa',
+  'the',
+  'a',
+  'an',
+]);
+
+const RELATIONSHIP_OR_ROLE_CONNECTORS = new Set(['de', 'del', 'of']);
+const GENERIC_ROLE_OR_RELATION_NOUNS = new Set([
+  'rey',
+  'reina',
+  'hokage',
+  'kazekage',
+  'mizukage',
+  'tsuchikage',
+  'raikage',
+  'capitan',
+  'comandante',
+  'general',
+  'lider',
+  'jefe',
+  'maestro',
+  'maestra',
+  'profesor',
+  'profesora',
+  'hermano',
+  'hermana',
+  'padre',
+  'madre',
+  'hijo',
+  'hija',
+  'tio',
+  'tia',
+  'abuelo',
+  'abuela',
+  'esposo',
+  'esposa',
+  'novio',
+  'novia',
+  'amigo',
+  'amiga',
+  'rival',
+  'discipulo',
+  'discipula',
+  'aprendiz',
+  'portador',
+  'portadora',
+  'usuario',
+  'usuaria',
+  'dueno',
+  'duena',
+  'miembro',
+  'integrante',
+  'personaje',
+  'protagonista',
+  'antagonista',
+  'villano',
+  'villana',
+  'heroe',
+  'heroina',
+]);
+
+const GENERIC_ROLE_MODIFIERS = new Set([
+  'mayor',
+  'menor',
+  'mago',
+  'maga',
+  'supremo',
+  'suprema',
+  'principal',
+  'secundario',
+  'secundaria',
+  'legendario',
+  'legendaria',
+  'fuerte',
+  'oscuro',
+  'oscura',
+  'blanco',
+  'blanca',
+  'negro',
+  'negra',
+]);
+
+/**
+ * Distinguishes descriptive phrases, indirect clues, and ordinal/role titles
+ * (e.g. "segundo rey mago", "el hermano de asta", "hermano mayor", "hokage")
+ * from genuine entity aliases without banning words globally when they are
+ * part of the entity's own name.
+ */
+export function isDescriptiveOrRoleNonAlias(
+  aliasNormalized: string,
+  canonicalName: string
+): boolean {
+  const words = aliasNormalized.split(' ').filter(Boolean);
+  if (words.length === 0) return true;
+
+  const canonicalWords = normalizeAnswerText(canonicalName)
+    .split(' ')
+    .filter(Boolean);
+  const canonicalWordSet = new Set(canonicalWords);
+
+  // Single generic role/relation noun not present in the canonical name (e.g. "hokage", "capitan")
+  if (
+    words.length === 1 &&
+    GENERIC_ROLE_OR_RELATION_NOUNS.has(words[0]) &&
+    !canonicalWordSet.has(words[0])
+  ) {
+    return true;
+  }
+
+  // Two-word generic role + modifier/role phrase (e.g. "hermano mayor", "rey mago")
+  if (
+    words.length === 2 &&
+    GENERIC_ROLE_OR_RELATION_NOUNS.has(words[0]) &&
+    !canonicalWordSet.has(words[0]) &&
+    (GENERIC_ROLE_MODIFIERS.has(words[1]) || GENERIC_ROLE_OR_RELATION_NOUNS.has(words[1]))
+  ) {
+    return true;
+  }
+
+  // Long multi-word descriptions that are far longer than the canonical name
+  if (words.length >= 6 && words.length > canonicalWords.length + 2) {
+    return true;
+  }
+
+  // Ordinal + title/role phrase not present in the canonical entity's own name
+  if (
+    words.length >= 2 &&
+    ORDINAL_TOKENS.has(words[0]) &&
+    !canonicalWordSet.has(words[0])
+  ) {
+    return true;
+  }
+
+  // Article/demonstrative descriptive phrase ("el ...", "un ...") unless canonical starts the same way
+  if (
+    words.length >= 2 &&
+    DESCRIPTIVE_STARTERS.has(words[0]) &&
+    canonicalWords[0] !== words[0]
+  ) {
+    return true;
+  }
+
+  // "<role/relation> de/del/of <other>" indirect reference not part of canonical name
+  for (let i = 0; i < words.length - 1; i += 1) {
+    if (
+      GENERIC_ROLE_OR_RELATION_NOUNS.has(words[i]) &&
+      RELATIONSHIP_OR_ROLE_CONNECTORS.has(words[i + 1]) &&
+      !canonicalWordSet.has(words[i])
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function buildStableQuestionKey(topicId: string, prompt: string): string {
   const normPrompt = normalizeAnswerText(prompt);
   return crypto
@@ -272,6 +471,10 @@ export class AnswerLearningService {
         input.canonicalAnswer
       );
       if (resolution.status !== 'resolved') {
+        return;
+      }
+
+      if (isDescriptiveOrRoleNonAlias(normalizedInput, resolution.canonicalName)) {
         return;
       }
 

@@ -29,6 +29,9 @@ interface PlayerRow {
   role: 'player' | 'admin';
   created_at: Date | string;
   last_login_at: Date | string | null;
+  needs_username_setup?: boolean;
+  free_username_changes_used?: number;
+  username_changed_at?: Date | string | null;
   has_google_linked?: boolean;
 }
 
@@ -45,6 +48,11 @@ function toPublicProfile(
     has_google_linked?: boolean;
   }
 ): PlayerPublicProfile {
+  const needsUsernameSetup = Boolean(row.needs_username_setup);
+  const freeUsernameChangesUsed = Math.max(
+    0,
+    Number(row.free_username_changes_used ?? 0)
+  );
   return {
     id: row.id,
     username: row.username,
@@ -53,6 +61,10 @@ function toPublicProfile(
     hasPassword:
       row.has_password ?? Boolean(row.password_hash && row.password_salt),
     hasGoogleLinked: Boolean(row.has_google_linked),
+    needsUsernameSetup,
+    freeUsernameChangesUsed,
+    canChangeUsernameFree: !needsUsernameSetup && freeUsernameChangesUsed < 1,
+    usernameChangedAt: toIso(row.username_changed_at),
     role: row.role === 'admin' ? 'admin' : 'player',
     createdAt: toIso(row.created_at) ?? new Date().toISOString(),
     lastLoginAt: toIso(row.last_login_at),
@@ -264,6 +276,7 @@ export class AuthRepository {
       `
       SELECT p.id, p.username, p.username_normalized, p.display_name, p.email,
              p.password_hash, p.password_salt, p.role, p.created_at, p.last_login_at,
+             p.needs_username_setup, p.free_username_changes_used, p.username_changed_at,
              EXISTS (
                SELECT 1 FROM player_identities pi
                WHERE pi.player_id = p.id AND pi.provider = 'google'
@@ -336,6 +349,7 @@ export class AuthRepository {
         `
         SELECT p.id, p.username, p.username_normalized, p.display_name, p.email,
                p.password_hash, p.password_salt, p.role, p.created_at, p.last_login_at,
+               p.needs_username_setup, p.free_username_changes_used, p.username_changed_at,
                (p.password_hash IS NOT NULL AND p.password_salt IS NOT NULL) AS has_password
         FROM player_identities pi
         INNER JOIN players p ON p.id = pi.player_id
@@ -410,10 +424,13 @@ export class AuthRepository {
         `
         INSERT INTO players (
           id, username, username_normalized, display_name, email, email_normalized,
-          password_hash, password_salt, role, created_at, updated_at, last_login_at
+          password_hash, password_salt, role, needs_username_setup, free_username_changes_used,
+          created_at, updated_at, last_login_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, 'player', $7, $7, $7)
-        RETURNING id, username, display_name, email, role, created_at, last_login_at
+        VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, 'player', TRUE, 0, $7, $7, $7)
+        RETURNING id, username, display_name, email, role,
+                  needs_username_setup, free_username_changes_used, username_changed_at,
+                  created_at, last_login_at
         `,
         [
           playerId,
@@ -479,7 +496,9 @@ export class AuthRepository {
         const playerRes = await tx.query<PlayerRow>(
         `
         SELECT id, username, username_normalized, display_name, email, email_normalized,
-               password_hash, password_salt, role, created_at, last_login_at
+               password_hash, password_salt, role,
+               needs_username_setup, free_username_changes_used, username_changed_at,
+               created_at, last_login_at
         FROM players
         WHERE id = $1
         FOR UPDATE
@@ -630,6 +649,7 @@ export class AuthRepository {
     >(
       `
       SELECT s.id AS session_id, p.id, p.username, p.display_name, p.email, p.role,
+             p.needs_username_setup, p.free_username_changes_used, p.username_changed_at,
              p.created_at, p.last_login_at,
              (p.password_hash IS NOT NULL AND p.password_salt IS NOT NULL) AS has_password,
              EXISTS (
@@ -696,5 +716,146 @@ export class AuthRepository {
       `
     );
     return res.rowCount;
+  }
+
+  /**
+   * Configures the initial permanent username (when needs_username_setup = TRUE,
+   * without consuming the free change) or applies the single free username change
+   * atomically under SELECT ... FOR UPDATE.
+   */
+  public async updateUsername(params: {
+    playerId: string;
+    username: string;
+    usernameNormalized: string;
+  }): Promise<
+    | { ok: true; changed: boolean; player: PlayerPublicProfile }
+    | {
+        ok: false;
+        code: 'PLAYER_NOT_FOUND' | 'USERNAME_CHANGE_LIMIT_REACHED';
+        status: 404 | 403;
+        error: string;
+      }
+  > {
+    const nowIso = new Date().toISOString();
+
+    try {
+      return await this.db.withTransaction(async (tx) => {
+        const currentRes = await tx.query<
+          PlayerRow & { has_password: boolean; has_google_linked: boolean }
+        >(
+          `
+          SELECT p.id, p.username, p.username_normalized, p.display_name, p.email, p.email_normalized,
+                 p.password_hash, p.password_salt, p.role,
+                 p.needs_username_setup, p.free_username_changes_used, p.username_changed_at,
+                 p.created_at, p.last_login_at,
+                 (p.password_hash IS NOT NULL AND p.password_salt IS NOT NULL) AS has_password,
+                 EXISTS (
+                   SELECT 1 FROM player_identities pi
+                   WHERE pi.player_id = p.id AND pi.provider = 'google'
+                 ) AS has_google_linked
+          FROM players p
+          WHERE p.id = $1
+          FOR UPDATE
+          `,
+          [params.playerId]
+        );
+
+        if (currentRes.rows.length === 0) {
+          return {
+            ok: false,
+            code: 'PLAYER_NOT_FOUND',
+            status: 404,
+            error: 'No se encontró la cuenta del jugador.',
+          };
+        }
+
+        const row = currentRes.rows[0];
+        const needsSetup = Boolean(row.needs_username_setup);
+        const changesUsed = Math.max(0, Number(row.free_username_changes_used ?? 0));
+
+        // Same normalized username: confirm initial setup if pending, otherwise do not consume free change.
+        if (row.username_normalized === params.usernameNormalized) {
+          if (!needsSetup && row.username === params.username) {
+            return {
+              ok: true,
+              changed: false,
+              player: toPublicProfile(row),
+            };
+          }
+          const updatedSame = await tx.query<PlayerRow>(
+            `
+            UPDATE players
+            SET username = $2,
+                display_name = CASE WHEN display_name = username THEN $2 ELSE display_name END,
+                needs_username_setup = FALSE,
+                username_changed_at = CASE WHEN needs_username_setup THEN $3 ELSE username_changed_at END,
+                updated_at = $3
+            WHERE id = $1
+            RETURNING id, username, display_name, email, role,
+                      needs_username_setup, free_username_changes_used, username_changed_at,
+                      created_at, last_login_at
+            `,
+            [params.playerId, params.username, nowIso]
+          );
+          return {
+            ok: true,
+            changed: true,
+            player: toPublicProfile({
+              ...updatedSame.rows[0],
+              has_password: row.has_password,
+              has_google_linked: row.has_google_linked,
+            }),
+          };
+        }
+
+        if (!needsSetup && changesUsed >= 1) {
+          return {
+            ok: false,
+            code: 'USERNAME_CHANGE_LIMIT_REACHED',
+            status: 403,
+            error: 'Ya utilizaste tu único cambio gratuito de nombre de usuario.',
+          };
+        }
+
+        const updated = await tx.query<PlayerRow>(
+          `
+          UPDATE players
+          SET username = $2,
+              username_normalized = $3,
+              display_name = CASE WHEN display_name = username THEN $2 ELSE display_name END,
+              needs_username_setup = FALSE,
+              free_username_changes_used = CASE
+                WHEN needs_username_setup THEN free_username_changes_used
+                ELSE free_username_changes_used + 1
+              END,
+              username_changed_at = $4,
+              updated_at = $4
+          WHERE id = $1
+          RETURNING id, username, display_name, email, role,
+                    needs_username_setup, free_username_changes_used, username_changed_at,
+                    created_at, last_login_at
+          `,
+          [params.playerId, params.username, params.usernameNormalized, nowIso]
+        );
+
+        return {
+          ok: true,
+          changed: true,
+          player: toPublicProfile({
+            ...updated.rows[0],
+            has_password: row.has_password,
+            has_google_linked: row.has_google_linked,
+          }),
+        };
+      });
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
+        throw new DatabaseConflictError(
+          'Ese nombre de usuario ya está registrado. Elige otro distinto.',
+          'USERNAME_TAKEN'
+        );
+      }
+      throw error;
+    }
   }
 }

@@ -6,14 +6,21 @@ import {
 } from '../../game/avatarCatalog.ts';
 import {
   calculateMatchReward,
+  calculateOnlineParticipantReward,
   ECONOMY_CURRENCY_NAME,
   evaluateAvatarPurchase,
   getDefaultUnlockedAvatarIds,
   normalizeUnlockedAvatarIds,
+  ONLINE_ANTI_ABUSE_LIMITS,
   resolveSafeActiveAvatarId,
   type EconomyMatchInput,
   type EconomyNonGrantReason,
   type EconomyTransactionKind,
+  type OnlineIneligibilityReason,
+  type OnlineOutcomeStatus,
+  type OnlineRewardBreakdownLine,
+  type OnlineRewardMode,
+  type OnlineRewardStatus,
   type RewardBreakdownLine,
 } from '../../game/economyRules.ts';
 import type {
@@ -904,4 +911,489 @@ export class EconomyRepository {
       transactionId: existing?.id ?? null,
     };
   }
+
+  /**
+   * Atomically settles server-verified Fragmentos de Torre rewards for all
+   * participants of an online match inside the caller's PostgreSQL transaction.
+   *
+   * Security & financial integrity guarantees:
+   * - Global idempotency key per (match, player): `online_reward:${matchId}:${playerId}`.
+   * - Deterministic ascending lock order on `player_wallets` (`SELECT ... FOR UPDATE`)
+   *   across all eligible authenticated participants to prevent deadlocks.
+   * - Rolling 24h (300 fragments), 60m (10 matches), 45s cooldown, and 24h pair cap (3 matches).
+   * - Guests never receive wallets, transactions, or pair records.
+   */
+  public async grantOnlineMatchRewardsInTx(
+    tx: DbTransactionClient,
+    params: {
+      matchId: string;
+      mode: OnlineRewardMode;
+      topicId: string;
+      topicName: string;
+      roomCode: string;
+      durationMs: number;
+      validRounds: number;
+      isTie: boolean;
+      participants: Array<{
+        playerId: string | null;
+        seatIndex: number;
+        correctAnswers: number;
+        totalAnswers: number;
+        floorsCleared: number;
+        placement: number;
+        won: boolean;
+        outcomeStatus: OnlineOutcomeStatus;
+      }>;
+      nowMs?: number;
+    }
+  ): Promise<OnlineMatchRewardSettlementOutcome> {
+    const nowMs =
+      params.nowMs !== undefined && Number.isFinite(params.nowMs)
+        ? params.nowMs
+        : Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const hourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
+    const dayAgoIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+    const cooldownAgoIso = new Date(
+      nowMs - ONLINE_ANTI_ABUSE_LIMITS.cooldownSecondsBetweenRewards * 1000
+    ).toISOString();
+
+    const authenticatedCount = params.participants.filter(
+      (p) => Boolean(p.playerId)
+    ).length;
+
+    const matchEligibilityInput = {
+      mode: params.mode,
+      participantCount: params.participants.length,
+      authenticatedParticipantCount: authenticatedCount,
+      durationMs: params.durationMs,
+      validRounds: params.validRounds,
+      isTie: params.isTie,
+    };
+
+    const pureCalculations = params.participants.map((participant) => ({
+      participant,
+      calc: calculateOnlineParticipantReward(matchEligibilityInput, {
+        playerId: participant.playerId,
+        correctAnswers: participant.correctAnswers,
+        totalAnswers: participant.totalAnswers,
+        floorsCleared: participant.floorsCleared,
+        placement: participant.placement,
+        won: participant.won,
+        outcomeStatus: participant.outcomeStatus,
+      }),
+    }));
+
+    // Deterministic ascending lock order across all eligible authenticated players
+    const eligiblePlayerIds = Array.from(
+      new Set(
+        pureCalculations
+          .filter((entry) => entry.calc.eligible && entry.participant.playerId)
+          .map((entry) => entry.participant.playerId as string)
+      )
+    ).sort((a, b) => a.localeCompare(b));
+
+    const walletBalanceByPlayer = new Map<string, number>();
+    const quotaBlockByPlayer = new Map<string, OnlineIneligibilityReason>();
+    const remainingDailyByPlayer = new Map<string, number>();
+
+    for (const playerId of eligiblePlayerIds) {
+      await this.ensurePlayerEconomyInitializedInTx(tx, playerId, nowIso);
+
+      const walletRes = await tx.query<WalletRow>(
+        `
+        SELECT player_id, balance, lifetime_earned, lifetime_spent, active_avatar_id, updated_at
+        FROM player_wallets
+        WHERE player_id = $1
+        FOR UPDATE
+        `,
+        [playerId]
+      );
+      walletBalanceByPlayer.set(playerId, toInt(walletRes.rows[0]?.balance));
+
+      const quotaRes = await tx.query<{
+        hourly_count: string | number;
+        daily_fragments: string | number;
+        cooldown_hits: string | number;
+      }>(
+        `
+        SELECT
+          COUNT(*) FILTER (WHERE created_at >= $2)::int AS hourly_count,
+          COALESCE(SUM(delta) FILTER (WHERE created_at >= $3), 0)::bigint AS daily_fragments,
+          COUNT(*) FILTER (WHERE created_at >= $4)::int AS cooldown_hits
+        FROM economy_transactions
+        WHERE player_id = $1
+          AND kind = 'match_reward'
+          AND trust_level = 'server_verified'
+          AND created_at >= $3
+        `,
+        [playerId, hourAgoIso, dayAgoIso, cooldownAgoIso]
+      );
+
+      const hourlyCount = toInt(quotaRes.rows[0]?.hourly_count);
+      const dailyFragments = toInt(quotaRes.rows[0]?.daily_fragments);
+      const cooldownHits = toInt(quotaRes.rows[0]?.cooldown_hits);
+
+      if (cooldownHits > 0) {
+        quotaBlockByPlayer.set(playerId, 'COOLDOWN_ACTIVE');
+      } else if (
+        hourlyCount >= ONLINE_ANTI_ABUSE_LIMITS.maxRewardedOnlineMatchesPerHour
+      ) {
+        quotaBlockByPlayer.set(playerId, 'HOURLY_MATCH_CAP_REACHED');
+      } else if (
+        dailyFragments >= ONLINE_ANTI_ABUSE_LIMITS.maxDailyOnlineFragments24h
+      ) {
+        quotaBlockByPlayer.set(playerId, 'DAILY_FRAGMENT_CAP_REACHED');
+      } else {
+        remainingDailyByPlayer.set(
+          playerId,
+          Math.max(
+            0,
+            ONLINE_ANTI_ABUSE_LIMITS.maxDailyOnlineFragments24h - dailyFragments
+          )
+        );
+      }
+    }
+
+    // Evaluate rolling 24h pair cap across ALL authenticated participants in the match
+    // (including ineligible/forfeited/disconnected accounts to prevent win-trading bypasses)
+    const allAuthPlayerIds = Array.from(
+      new Set(
+        params.participants
+          .map((p) => p.playerId)
+          .filter((id): id is string => Boolean(id))
+      )
+    ).sort((a, b) => a.localeCompare(b));
+    const pairBlockedIds = new Set<string>();
+
+    for (let i = 0; i < allAuthPlayerIds.length; i += 1) {
+      for (let j = i + 1; j < allAuthPlayerIds.length; j += 1) {
+        const playerA = allAuthPlayerIds[i];
+        const playerB = allAuthPlayerIds[j];
+        const pairRes = await tx.query<{ cnt: string | number }>(
+          `
+          SELECT COUNT(*)::int AS cnt
+          FROM online_reward_pair_grants
+          WHERE player_a_id = $1
+            AND player_b_id = $2
+            AND granted_at >= $3
+          `,
+          [playerA, playerB, dayAgoIso]
+        );
+        if (
+          toInt(pairRes.rows[0]?.cnt) >=
+          ONLINE_ANTI_ABUSE_LIMITS.maxPairRewardedMatches24h
+        ) {
+          pairBlockedIds.add(playerA);
+          pairBlockedIds.add(playerB);
+        }
+      }
+    }
+
+    const participantOutcomes: OnlineParticipantRewardOutcome[] = [];
+    const actuallyRewardedPlayerIds: string[] = [];
+
+    for (const { participant, calc } of pureCalculations) {
+      if (!participant.playerId) {
+        await tx.query(
+          `
+          UPDATE match_participants
+          SET reward_fragments = 0, reward_status = 'guest'
+          WHERE match_id = $1 AND seat_index = $2
+          `,
+          [params.matchId, participant.seatIndex]
+        );
+        participantOutcomes.push({
+          playerId: null,
+          seatIndex: participant.seatIndex,
+          granted: false,
+          duplicate: false,
+          grantedFragments: 0,
+          rawFragments: 0,
+          newBalance: null,
+          rewardStatus: 'guest',
+          breakdown: [],
+          nonGrantReason: 'NOT_AUTHENTICATED_GUEST',
+          transactionId: null,
+        });
+        continue;
+      }
+
+      const playerId = participant.playerId;
+
+      // Check idempotency BEFORE quota/pair checks so retries never overwrite settled records
+      const idempotencyKey = `online_reward:${params.matchId}:${playerId}`;
+      const existingTx = await tx.query<TransactionRow>(
+        `
+        SELECT id, player_id, idempotency_key, kind, trust_level, delta,
+               balance_after, source_ref, description, metadata, created_at
+        FROM economy_transactions
+        WHERE idempotency_key = $1
+        LIMIT 1
+        `,
+        [idempotencyKey]
+      );
+
+      if (existingTx.rows.length > 0) {
+        const existingBalance =
+          walletBalanceByPlayer.get(playerId) ??
+          toInt(existingTx.rows[0].balance_after);
+        participantOutcomes.push({
+          playerId,
+          seatIndex: participant.seatIndex,
+          granted: false,
+          duplicate: true,
+          grantedFragments: 0,
+          rawFragments: toInt(existingTx.rows[0].delta),
+          newBalance: existingBalance,
+          rewardStatus: 'granted',
+          breakdown: calc.breakdown,
+          transactionId: existingTx.rows[0].id,
+        });
+        continue;
+      }
+
+      if (!calc.eligible) {
+        await tx.query(
+          `
+          UPDATE match_participants
+          SET reward_fragments = 0, reward_status = 'ineligible'
+          WHERE match_id = $1 AND seat_index = $2
+          `,
+          [params.matchId, participant.seatIndex]
+        );
+        participantOutcomes.push({
+          playerId,
+          seatIndex: participant.seatIndex,
+          granted: false,
+          duplicate: false,
+          grantedFragments: 0,
+          rawFragments: 0,
+          newBalance: null,
+          rewardStatus: 'ineligible',
+          breakdown: [],
+          nonGrantReason: calc.nonGrantReason,
+          transactionId: null,
+        });
+        continue;
+      }
+
+      const currentBalance = walletBalanceByPlayer.get(playerId) ?? 0;
+      const quotaReason = quotaBlockByPlayer.get(playerId);
+      if (quotaReason) {
+        await tx.query(
+          `
+          UPDATE match_participants
+          SET reward_fragments = 0, reward_status = 'capped'
+          WHERE match_id = $1 AND seat_index = $2
+          `,
+          [params.matchId, participant.seatIndex]
+        );
+        participantOutcomes.push({
+          playerId,
+          seatIndex: participant.seatIndex,
+          granted: false,
+          duplicate: false,
+          grantedFragments: 0,
+          rawFragments: calc.cappedFragments,
+          newBalance: currentBalance,
+          rewardStatus: 'capped',
+          breakdown: calc.breakdown,
+          nonGrantReason: quotaReason,
+          transactionId: null,
+        });
+        continue;
+      }
+
+      if (pairBlockedIds.has(playerId)) {
+        await tx.query(
+          `
+          UPDATE match_participants
+          SET reward_fragments = 0, reward_status = 'capped'
+          WHERE match_id = $1 AND seat_index = $2
+          `,
+          [params.matchId, participant.seatIndex]
+        );
+        participantOutcomes.push({
+          playerId,
+          seatIndex: participant.seatIndex,
+          granted: false,
+          duplicate: false,
+          grantedFragments: 0,
+          rawFragments: calc.cappedFragments,
+          newBalance: currentBalance,
+          rewardStatus: 'capped',
+          breakdown: calc.breakdown,
+          nonGrantReason: 'PAIR_DAILY_CAP_REACHED',
+          transactionId: null,
+        });
+        continue;
+      }
+
+      const remainingDaily = remainingDailyByPlayer.get(playerId) ?? 0;
+      const grantedFragments = Math.min(calc.cappedFragments, remainingDaily);
+      const cappedByDaily = grantedFragments < calc.cappedFragments;
+
+      if (grantedFragments <= 0) {
+        await tx.query(
+          `
+          UPDATE match_participants
+          SET reward_fragments = 0, reward_status = 'capped'
+          WHERE match_id = $1 AND seat_index = $2
+          `,
+          [params.matchId, participant.seatIndex]
+        );
+        participantOutcomes.push({
+          playerId,
+          seatIndex: participant.seatIndex,
+          granted: false,
+          duplicate: false,
+          grantedFragments: 0,
+          rawFragments: calc.cappedFragments,
+          newBalance: currentBalance,
+          rewardStatus: 'capped',
+          breakdown: calc.breakdown,
+          nonGrantReason: 'DAILY_FRAGMENT_CAP_REACHED',
+          transactionId: null,
+        });
+        continue;
+      }
+
+      const newBalance = currentBalance + grantedFragments;
+      walletBalanceByPlayer.set(playerId, newBalance);
+      remainingDailyByPlayer.set(
+        playerId,
+        Math.max(0, remainingDaily - grantedFragments)
+      );
+
+      await tx.query(
+        `
+        UPDATE player_wallets
+        SET
+          balance = balance + $2,
+          lifetime_earned = lifetime_earned + $2,
+          updated_at = $3
+        WHERE player_id = $1
+        `,
+        [playerId, grantedFragments, nowIso]
+      );
+
+      const txId = crypto.randomUUID();
+      const modeLabel =
+        params.mode === 'versus' ? 'Versus Online' : 'Survival Online';
+      const description = `${modeLabel} · ${params.topicName} (${
+        participant.won ? 'Victoria' : `Puesto #${participant.placement}`
+      })`;
+
+      await tx.query(
+        `
+        INSERT INTO economy_transactions (
+          id, player_id, idempotency_key, kind, trust_level, delta,
+          balance_after, source_ref, description, metadata, created_at
+        )
+        VALUES ($1, $2, $3, 'match_reward', 'server_verified', $4, $5, $6, $7, $8::jsonb, $9)
+        `,
+        [
+          txId,
+          playerId,
+          idempotencyKey,
+          grantedFragments,
+          newBalance,
+          params.matchId,
+          description,
+          JSON.stringify({
+            mode: params.mode,
+            topicId: params.topicId,
+            roomCode: params.roomCode,
+            placement: participant.placement,
+            won: participant.won,
+            correctAnswers: participant.correctAnswers,
+            floorsCleared: participant.floorsCleared,
+            cappedByDailyLimit: cappedByDaily,
+            breakdown: calc.breakdown,
+          }),
+          nowIso,
+        ]
+      );
+
+      const status: OnlineRewardStatus = cappedByDaily ? 'capped' : 'granted';
+      await tx.query(
+        `
+        UPDATE match_participants
+        SET reward_fragments = $3, reward_status = $4
+        WHERE match_id = $1 AND seat_index = $2
+        `,
+        [params.matchId, participant.seatIndex, grantedFragments, status]
+      );
+
+      actuallyRewardedPlayerIds.push(playerId);
+      participantOutcomes.push({
+        playerId,
+        seatIndex: participant.seatIndex,
+        granted: true,
+        duplicate: false,
+        grantedFragments,
+        rawFragments: calc.cappedFragments,
+        newBalance,
+        rewardStatus: status,
+        breakdown: calc.breakdown,
+        transactionId: txId,
+      });
+    }
+
+    // Record canonical pairs (player_a_id < player_b_id) whenever at least one
+    // member of an authenticated pair in this match actually received rewards
+    const rewardedSet = new Set(actuallyRewardedPlayerIds);
+
+    for (let i = 0; i < allAuthPlayerIds.length; i += 1) {
+      for (let j = i + 1; j < allAuthPlayerIds.length; j += 1) {
+        const playerA = allAuthPlayerIds[i];
+        const playerB = allAuthPlayerIds[j];
+        if (!rewardedSet.has(playerA) && !rewardedSet.has(playerB)) {
+          continue;
+        }
+        await tx.query(
+          `
+          INSERT INTO online_reward_pair_grants (
+            id, match_id, player_a_id, player_b_id, mode, granted_at
+          )
+          VALUES ($1, $2, $3, $4, $5, $6)
+          ON CONFLICT (match_id, player_a_id, player_b_id) DO NOTHING
+          `,
+          [
+            crypto.randomUUID(),
+            params.matchId,
+            playerA,
+            playerB,
+            params.mode,
+            nowIso,
+          ]
+        );
+      }
+    }
+
+    return {
+      matchId: params.matchId,
+      participants: participantOutcomes,
+    };
+  }
+}
+
+export interface OnlineParticipantRewardOutcome {
+  playerId: string | null;
+  seatIndex: number;
+  granted: boolean;
+  duplicate: boolean;
+  grantedFragments: number;
+  rawFragments: number;
+  newBalance: number | null;
+  rewardStatus: OnlineRewardStatus;
+  breakdown: OnlineRewardBreakdownLine[];
+  nonGrantReason?: OnlineIneligibilityReason;
+  transactionId: string | null;
+}
+
+export interface OnlineMatchRewardSettlementOutcome {
+  matchId: string;
+  participants: OnlineParticipantRewardOutcome[];
 }

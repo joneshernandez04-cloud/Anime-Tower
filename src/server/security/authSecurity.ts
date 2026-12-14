@@ -257,6 +257,43 @@ function cleanText(raw: string, maxLen: number): string {
 const USERNAME_REGEX = /^[a-zA-Z0-9_-]{3,24}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export interface ValidatedUsernameUpdatePayload {
+  username: string;
+  usernameNormalized: string;
+}
+
+export function validateUsernameUpdatePayload(
+  body: unknown
+): ValidationOutcome<ValidatedUsernameUpdatePayload> {
+  if (!isPlainObject(body)) {
+    return { ok: false, status: 400, code: 'INVALID_BODY', error: 'Cuerpo JSON inválido.' };
+  }
+  if (hasUnexpectedKey(body, new Set(['username']))) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'UNKNOWN_FIELD',
+      error: 'La solicitud contiene campos no permitidos.',
+    };
+  }
+  if (typeof body.username !== 'string' || !USERNAME_REGEX.test(body.username.trim())) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_USERNAME',
+      error: 'El usuario debe tener entre 3 y 24 caracteres (letras, números, _ o -).',
+    };
+  }
+  const username = body.username.trim();
+  return {
+    ok: true,
+    value: {
+      username,
+      usernameNormalized: username.toLowerCase(),
+    },
+  };
+}
+
 export interface ValidatedRegisterPayload {
   username: string;
   usernameNormalized: string;
@@ -512,7 +549,8 @@ export interface ValidatedClientMatchPayload {
   durationMs: number;
 }
 
-const VALID_MATCH_MODES = new Set(['classic', 'infinite', 'versus', 'survival']);
+const VALID_CLIENT_MATCH_MODES = new Set(['classic', 'infinite']);
+const SERVER_VERIFIED_ONLY_MODES = new Set(['versus', 'survival']);
 
 export function validateClientMatchPayload(
   body: unknown
@@ -554,7 +592,18 @@ export function validateClientMatchPayload(
       error: 'Clave de idempotencia inválida.',
     };
   }
-  if (typeof body.mode !== 'string' || !VALID_MATCH_MODES.has(body.mode)) {
+  if (typeof body.mode !== 'string') {
+    return { ok: false, status: 400, code: 'INVALID_MODE', error: 'Modo de juego inválido.' };
+  }
+  if (SERVER_VERIFIED_ONLY_MODES.has(body.mode)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'MODE_NOT_ELIGIBLE',
+      error: 'Los modos Versus y Supervivencia solo se registran de forma autoritativa en el servidor.',
+    };
+  }
+  if (!VALID_CLIENT_MATCH_MODES.has(body.mode)) {
     return { ok: false, status: 400, code: 'INVALID_MODE', error: 'Modo de juego inválido.' };
   }
   if (typeof body.topicId !== 'string' || body.topicId.length > 64) {

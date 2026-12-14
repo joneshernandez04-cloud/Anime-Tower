@@ -73,6 +73,10 @@ export interface PlayerPublicProfile {
   email?: string | null;
   hasPassword?: boolean;
   hasGoogleLinked?: boolean;
+  needsUsernameSetup?: boolean;
+  freeUsernameChangesUsed?: number;
+  canChangeUsernameFree?: boolean;
+  usernameChangedAt?: string | null;
   role: 'player' | 'admin';
   createdAt: string;
   lastLoginAt: string | null;

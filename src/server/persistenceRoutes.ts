@@ -27,6 +27,7 @@ import {
   validateLocalMigrationPayload,
   validateLoginPayload,
   validateRegisterPayload,
+  validateUsernameUpdatePayload,
 } from './security/authSecurity.ts';
 import {
   createGoogleIdTokenVerifier,
@@ -508,6 +509,66 @@ export function mountPersistenceRoutes(
   );
 
   /* -------------------- PROFILE, STATS & HISTORY ROUTES -------------------- */
+
+  app.post(
+    '/api/profile/username',
+    createRateLimitMiddleware(authSessionLimiter, {
+      errorMessage: 'Demasiados cambios de nombre seguidos. Espera unos segundos.',
+    }),
+    csrfGuard,
+    authJsonParser,
+    async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!db.isConfigured()) {
+        res.status(503).json({
+          error: 'La persistencia en base de datos no está configurada.',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+
+      const validated = validateUsernameUpdatePayload(req.body);
+      if (!validated.ok) {
+        res.status(validated.status).json({
+          error: validated.error,
+          code: validated.code,
+        });
+        return;
+      }
+
+      try {
+        const player = await resolveAuthenticatedPlayer(req);
+        if (!player) {
+          res.status(401).json({
+            error: 'Debes iniciar sesión para configurar o cambiar tu nombre de usuario.',
+            code: 'UNAUTHENTICATED',
+          });
+          return;
+        }
+
+        const outcome = await authRepo.updateUsername({
+          playerId: player.id,
+          username: validated.value.username,
+          usernameNormalized: validated.value.usernameNormalized,
+        });
+        if (!outcome.ok) {
+          res.status(outcome.status).json({
+            error: outcome.error,
+            code: outcome.code,
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          changed: outcome.changed,
+          player: outcome.player,
+        });
+      } catch (error) {
+        handlePersistenceError('/api/profile/username error', error, res);
+      }
+    }
+  );
 
   app.get(
     '/api/profile/stats',

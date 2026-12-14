@@ -6,20 +6,19 @@ import { useMobileKeyboardViewport } from '../hooks/useMobileKeyboardViewport';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import {
-  authenticateWithGoogle,
   fetchCloudMatchHistory,
   fetchCloudProfileStats,
   fetchCompetitiveRankings,
   linkGoogleAccount,
-  loginAccount,
   logoutAccount,
   migrateLocalStatsToAccount,
-  registerAccount,
+  updateAccountUsername,
   type AuthSessionState,
   type CloudMatchHistoryItem,
   type CloudPlayerStats,
   type CompetitiveRankingRow,
 } from '../services/persistenceApi';
+import { AuthPanel } from './AuthPanel';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface ModalShellProps {
@@ -118,12 +117,11 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     account: null,
     rankings: null,
   });
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [username, setUsername] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [showLinkPanel, setShowLinkPanel] = useState(false);
+  const [showUsernameChangeForm, setShowUsernameChangeForm] = useState(false);
+  const [newUsernameInput, setNewUsernameInput] = useState('');
+  const [usernameBusy, setUsernameBusy] = useState(false);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -199,79 +197,6 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     };
   }, [activeTab, rankingScope, persistenceEnabled]);
 
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!persistenceEnabled) return;
-    setAuthBusy(true);
-    setAuthError(null);
-    setAuthMessage(null);
-    const res =
-      authMode === 'register'
-        ? await registerAccount({
-            username: username.trim(),
-            displayName: displayName.trim() || undefined,
-            email: email.trim() || undefined,
-            password,
-          })
-        : await loginAccount({
-            username: username.trim(),
-            password,
-          });
-    setAuthBusy(false);
-
-    if (!res.ok || !res.data?.player) {
-      setAuthError(res.error ?? 'No se pudo completar la autenticación.');
-      return;
-    }
-
-    setPassword('');
-    setAuthMessage(
-      authMode === 'register'
-        ? `Cuenta @${res.data.player.username} creada y sesión iniciada.`
-        : `Sesión iniciada como ${res.data.player.displayName}.`
-    );
-    onAuthSessionChange?.({
-      authenticated: true,
-      mode: 'account',
-      persistenceEnabled: true,
-      googleAuthEnabled,
-      googleClientId,
-      player: res.data.player,
-    });
-    await refreshCloudProfile();
-  };
-
-  const handleGoogleCredential = async (credential: string) => {
-    if (!persistenceEnabled || !googleAuthEnabled) return;
-    setAuthBusy(true);
-    setAuthError(null);
-    setAuthMessage(null);
-    const res = await authenticateWithGoogle(credential);
-    setAuthBusy(false);
-
-    if (!res.ok || !res.data?.player) {
-      setAuthError(
-        res.error ?? 'No se pudo completar el acceso con Google.'
-      );
-      return;
-    }
-
-    setAuthMessage(
-      res.data.isNewAccount
-        ? `Cuenta @${res.data.player.username} creada con Google.`
-        : `Sesión iniciada con Google como ${res.data.player.displayName}.`
-    );
-    onAuthSessionChange?.({
-      authenticated: true,
-      mode: 'account',
-      persistenceEnabled: true,
-      googleAuthEnabled,
-      googleClientId,
-      player: res.data.player,
-    });
-    await refreshCloudProfile();
-  };
-
   const handleLinkGoogleCredential = async (credential: string) => {
     if (!persistenceEnabled || !googleAuthEnabled || !authSession?.player) return;
     setAuthBusy(true);
@@ -314,6 +239,8 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     setCloudStats(null);
     setCloudHistory([]);
     setShowLinkPanel(false);
+    setShowUsernameChangeForm(false);
+    setUsernameError(null);
     setAuthMessage('Sesión cerrada. Sigues jugando en modo invitado.');
     onAuthSessionChange?.({
       authenticated: false,
@@ -322,6 +249,45 @@ export const StatsModal: React.FC<StatsModalProps> = ({
       googleAuthEnabled,
       googleClientId,
       player: null,
+    });
+  };
+
+  const handleFreeUsernameChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authSession?.player || !persistenceEnabled) return;
+    const trimmed = newUsernameInput.trim();
+    if (!/^[a-zA-Z0-9_-]{3,24}$/.test(trimmed)) {
+      setUsernameError(
+        'El nombre debe tener entre 3 y 24 caracteres (solo letras, números, _ o -).'
+      );
+      return;
+    }
+
+    setUsernameBusy(true);
+    setUsernameError(null);
+    setAuthMessage(null);
+    const res = await updateAccountUsername(trimmed);
+    setUsernameBusy(false);
+
+    if (!res.ok || !res.data?.player) {
+      setUsernameError(
+        res.error ?? 'No se pudo cambiar el nombre de usuario.'
+      );
+      return;
+    }
+
+    setShowUsernameChangeForm(false);
+    setNewUsernameInput('');
+    setAuthMessage(
+      `Nombre de usuario actualizado a @${res.data.player.username}.`
+    );
+    onAuthSessionChange?.({
+      authenticated: true,
+      mode: 'account',
+      persistenceEnabled: true,
+      googleAuthEnabled,
+      googleClientId,
+      player: res.data.player,
     });
   };
 
@@ -591,169 +557,19 @@ export const StatsModal: React.FC<StatsModalProps> = ({
           )}
 
           {!isAuthenticated ? (
-            <div className="space-y-4">
-              {/* Method 1: Google Identity Services */}
-              <div className="rpg-inset space-y-2.5 p-4">
-                <p className="font-pixel-title text-xs text-[#77D8D5]">
-                  ACCESO RÁPIDO CON GOOGLE
-                </p>
-                {persistenceEnabled && googleAuthEnabled ? (
-                  <GoogleSignInButton
-                    clientId={googleClientId}
-                    disabled={authBusy}
-                    onCredential={(cred) => void handleGoogleCredential(cred)}
-                    onUnavailable={(msg) => setAuthError(msg)}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    disabled
-                    data-testid="google-signin-button"
-                    className="rpg-btn rpg-btn-slate min-h-[44px] w-full justify-center px-4 py-2 text-xs opacity-65 cursor-not-allowed"
-                  >
-                    CONTINUAR CON GOOGLE
-                  </button>
-                )}
-                {!googleAuthEnabled && (
-                  <p className="font-pixel-body text-xs text-[#9BB0D4]">
-                    Acceso con Google no disponible por ahora; puedes usar tu contraseña o jugar como invitado.
-                  </p>
-                )}
-              </div>
-
-              {/* Method 2: Traditional Username/Email + Password */}
-              <form onSubmit={handleAuthSubmit} className="rpg-inset p-4">
-                <fieldset
-                  disabled={authBusy || !persistenceEnabled}
-                  className="space-y-3 border-0 p-0 m-0 disabled:opacity-65"
-                >
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      aria-pressed={authMode === 'login'}
-                      onClick={() => setAuthMode('login')}
-                      className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
-                        authMode === 'login' ? 'rpg-btn-gold' : 'rpg-btn-slate'
-                      }`}
-                    >
-                      INICIAR SESIÓN
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={authMode === 'register'}
-                      onClick={() => setAuthMode('register')}
-                      className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
-                        authMode === 'register' ? 'rpg-btn-gold' : 'rpg-btn-slate'
-                      }`}
-                    >
-                      CREAR CUENTA
-                    </button>
-                  </div>
-
-                  <div
-                    className={`grid grid-cols-1 gap-3 ${
-                      authMode === 'register' ? 'sm:grid-cols-2' : ''
-                    }`}
-                  >
-                    <label className="block">
-                      <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                        {authMode === 'login'
-                          ? 'Usuario o correo'
-                          : 'Usuario (3-24 caracteres)'}
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        minLength={3}
-                        maxLength={authMode === 'login' ? 120 : 24}
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        placeholder={
-                          authMode === 'login'
-                            ? 'ej. shinobi_99 o correo@ejemplo.com'
-                            : 'ej. shinobi_99'
-                        }
-                        className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
-                      />
-                    </label>
-
-                    {authMode === 'register' && (
-                      <label className="block">
-                        <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                          Nombre visible (opcional)
-                        </span>
-                        <input
-                          type="text"
-                          maxLength={24}
-                          value={displayName}
-                          onChange={(e) => setDisplayName(e.target.value)}
-                          placeholder="ej. Itachi"
-                          className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
-                        />
-                      </label>
-                    )}
-                  </div>
-
-                  {authMode === 'register' && (
-                    <label className="block">
-                      <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                        Correo electrónico (opcional)
-                      </span>
-                      <input
-                        type="email"
-                        maxLength={120}
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="ej. jugador@ejemplo.com"
-                        className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
-                      />
-                    </label>
-                  )}
-
-                  <label className="block">
-                    <span className="block font-pixel-body text-xs text-[#C4D0E5]">
-                      Contraseña (mín. 8 caracteres)
-                    </span>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      maxLength={128}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="rpg-input mt-1 w-full min-h-[44px] px-3 py-2 text-base disabled:opacity-60 disabled:cursor-not-allowed"
-                    />
-                  </label>
-
-                  <button
-                    type="submit"
-                    disabled={authBusy || !persistenceEnabled}
-                    className="rpg-btn rpg-btn-gold min-h-[44px] px-4 py-2 text-xs disabled:opacity-50"
-                  >
-                    {authBusy
-                      ? 'PROCESANDO...'
-                      : authMode === 'register'
-                        ? 'CREAR CUENTA'
-                        : 'ENTRAR'}
-                  </button>
-                </fieldset>
-              </form>
-
-              {/* Method 3: Continue as Guest */}
-              <div className="rpg-inset flex flex-wrap items-center justify-between gap-3 p-4">
-                <p className="font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
-                  ¿Prefieres jugar sin cuenta? Tu progreso local sigue disponible en este navegador.
-                </p>
-                <button
-                  type="button"
-                  data-testid="continue-as-guest-btn"
-                  onClick={onClose}
-                  className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 text-xs shrink-0"
-                >
-                  CONTINUAR COMO INVITADO
-                </button>
-              </div>
-            </div>
+            <AuthPanel
+              variant="modal"
+              persistenceEnabled={persistenceEnabled}
+              googleAuthEnabled={googleAuthEnabled}
+              googleClientId={googleClientId}
+              onAuthenticated={(nextSession, _player, msg) => {
+                setAuthError(null);
+                setAuthMessage(msg);
+                onAuthSessionChange?.(nextSession);
+                void refreshCloudProfile();
+              }}
+              onContinueAsGuest={onClose}
+            />
           ) : (
             <div className="space-y-4">
               <div className="rpg-inset flex flex-wrap items-center justify-between gap-3 p-4">
@@ -825,6 +641,103 @@ export const StatsModal: React.FC<StatsModalProps> = ({
                   />
                 </div>
               )}
+
+              {/* Single Free Username Change */}
+              <div
+                data-testid="username-change-section"
+                className="rpg-inset space-y-2.5 p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-pixel-body text-xs sm:text-sm font-bold text-[#F2E8D5]">
+                      Nombre de usuario en salas:{' '}
+                      <span className="text-[#F0C66A]">
+                        @{authSession?.player?.username}
+                      </span>
+                    </p>
+                    {(authSession?.player?.freeUsernameChangesUsed ?? 0) === 0 ? (
+                      <p
+                        data-testid="free-username-available-notice"
+                        className="font-pixel-body text-xs text-[#77D8D5]"
+                      >
+                        Dispones de 1 cambio gratuito de nombre de usuario.
+                      </p>
+                    ) : (
+                      <p
+                        data-testid="free-username-used-notice"
+                        className="font-pixel-body text-xs text-[#9BB0D4]"
+                      >
+                        Cambio gratuito ya utilizado.
+                      </p>
+                    )}
+                  </div>
+
+                  {(authSession?.player?.freeUsernameChangesUsed ?? 0) === 0 ? (
+                    <button
+                      type="button"
+                      data-testid="open-free-username-change-btn"
+                      onClick={() => {
+                        setShowUsernameChangeForm((v) => !v);
+                        setUsernameError(null);
+                        setNewUsernameInput(authSession?.player?.username ?? '');
+                      }}
+                      className="rpg-btn rpg-btn-gold min-h-[40px] px-3 py-1.5 text-xs"
+                    >
+                      {showUsernameChangeForm ? 'CANCELAR' : 'CAMBIAR NOMBRE (1 GRATIS)'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="disabled-free-username-change-btn"
+                      disabled
+                      className="rpg-btn rpg-btn-slate min-h-[40px] px-3 py-1.5 text-xs opacity-50 cursor-not-allowed"
+                    >
+                      CAMBIO UTILIZADO
+                    </button>
+                  )}
+                </div>
+
+                {showUsernameChangeForm &&
+                  (authSession?.player?.freeUsernameChangesUsed ?? 0) === 0 && (
+                    <form
+                      onSubmit={handleFreeUsernameChange}
+                      data-testid="free-username-change-form"
+                      className="space-y-2.5 border-t border-[#394D70]/70 pt-2.5"
+                    >
+                      {usernameError && (
+                        <p
+                          role="alert"
+                          data-testid="free-username-change-error"
+                          className="font-pixel-body text-xs text-[#FFB4B4]"
+                        >
+                          {usernameError}
+                        </p>
+                      )}
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          type="text"
+                          data-testid="free-username-change-input"
+                          required
+                          minLength={3}
+                          maxLength={24}
+                          value={newUsernameInput}
+                          onChange={(e) => setNewUsernameInput(e.target.value)}
+                          disabled={usernameBusy}
+                          placeholder="Nuevo nombre (3–24 caracteres)"
+                          className="rpg-input min-h-[44px] flex-1 px-3 py-2 text-sm font-bold"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="free-username-change-submit"
+                          disabled={usernameBusy}
+                          className="rpg-btn rpg-btn-gold min-h-[44px] px-4 py-2 text-xs shrink-0 disabled:opacity-55"
+                        >
+                          {usernameBusy ? 'GUARDANDO...' : 'CONFIRMAR CAMBIO'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+              </div>
 
               {localInspection && localInspection.hasMigratableData && (
                 <div className="rpg-panel-gold flex flex-wrap items-center justify-between gap-3 p-3.5">
@@ -1091,7 +1004,7 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
 interface SettingsModalProps {
   settings: GameSettings;
   onUpdateSettings: (next: GameSettings) => void;
-  onClearStats: () => void;
+  onClearStats?: () => void;
   onClose: () => void;
 }
 
@@ -1117,16 +1030,12 @@ const PixelToggle: React.FC<{
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onUpdateSettings,
-  onClearStats,
   onClose,
 }) => {
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [resetDone, setResetDone] = useState(false);
-
   return (
     <ModalShell
       title="Configuración"
-      subtitle="Ajusta el sonido, las reglas de tiempo y los datos guardados"
+      subtitle="Ajusta la música y los efectos de sonido"
       onClose={onClose}
     >
       <div className="space-y-4">
@@ -1217,159 +1126,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               });
             }}
           />
-        </div>
-
-        {/* Timeout Mode */}
-        <div className="rpg-inset px-4 py-3.5">
-          <p className="font-pixel-body text-base font-bold text-[#FFFDF7]">
-            Al agotarse el tiempo (0s)
-          </p>
-          <p className="mt-0.5 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
-            Elige si el fallo por tiempo termina la partida al estilo Kabloom o te permite continuar al siguiente piso.
-          </p>
-          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <button
-              type="button"
-              aria-pressed={settings.timeoutMode === 'end-run'}
-              onClick={() =>
-                onUpdateSettings({ ...settings, timeoutMode: 'end-run' })
-              }
-              className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold ${
-                settings.timeoutMode === 'end-run'
-                  ? 'rpg-btn-cyan'
-                  : 'rpg-btn-slate text-[#C4D0E5]'
-              }`}
-            >
-              Terminar partida (Clásico)
-            </button>
-            <button
-              type="button"
-              aria-pressed={settings.timeoutMode === 'continue'}
-              onClick={() =>
-                onUpdateSettings({ ...settings, timeoutMode: 'continue' })
-              }
-              className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold ${
-                settings.timeoutMode === 'continue'
-                  ? 'rpg-btn-cyan'
-                  : 'rpg-btn-slate text-[#C4D0E5]'
-              }`}
-            >
-              Avanzar al siguiente nivel
-            </button>
-          </div>
-        </div>
-
-        {/* AI Question Generation Toggle */}
-        <div className="rpg-inset flex items-center justify-between gap-4 px-4 py-3.5">
-          <div>
-            <p className="font-pixel-body text-base font-bold text-[#FFFDF7]">
-              Generación dinámica de preguntas con IA
-            </p>
-            <p className="mt-0.5 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
-              Genera preguntas adaptativas con IA a partir del piso 8 según tus respuestas (los pisos 1–7 siempre usan el banco local).
-            </p>
-          </div>
-          <PixelToggle
-            checked={settings.useAiGeneration}
-            label="Generación dinámica de preguntas con IA"
-            onToggle={() =>
-              onUpdateSettings({
-                ...settings,
-                useAiGeneration: !settings.useAiGeneration,
-              })
-            }
-          />
-        </div>
-
-        {/* AI Confidence Threshold */}
-        <div className="rpg-inset px-4 py-3.5">
-          <div className="flex items-center justify-between">
-            <label
-              htmlFor="confidence-slider"
-              className="font-pixel-body text-base font-bold text-[#FFFDF7]"
-            >
-              Umbral de exigencia del validador IA
-            </label>
-            <span className="font-pixel-hud text-2xl leading-none text-[#77D8D5]">
-              {Math.round(settings.confidenceThreshold * 100)}%
-            </span>
-          </div>
-          <input
-            id="confidence-slider"
-            type="range"
-            min={60}
-            max={90}
-            step={2}
-            value={Math.round(settings.confidenceThreshold * 100)}
-            onChange={(e) =>
-              onUpdateSettings({
-                ...settings,
-                confidenceThreshold: Number(e.target.value) / 100,
-              })
-            }
-            className="rpg-range mt-2.5 h-8 w-full accent-[#F0C66A]"
-          />
-          <p className="mt-1 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
-            Un umbral más alto exige mayor certeza y activa doble comprobación en casos dudosos.
-          </p>
-        </div>
-
-        {/* Reset Stats with Confirmation */}
-        <div className="rpg-panel-coral px-4 py-3.5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="font-pixel-body text-base font-bold text-[#F2E8D5]">
-                Borrar estadísticas guardadas
-              </p>
-              <p className="font-pixel-body text-xs sm:text-sm text-[#F2ACA6]">
-                Elimina partidas jugadas, récords y el historial local de preguntas.
-              </p>
-            </div>
-
-            {!confirmReset ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmReset(true);
-                  setResetDone(false);
-                }}
-                className="rpg-btn rpg-btn-danger min-h-[44px] px-4 py-2 font-pixel-body text-sm font-bold shrink-0"
-              >
-                <PixelIcon name="trash" size={16} />
-                Borrar estadísticas
-              </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearStats();
-                    setConfirmReset(false);
-                    setResetDone(true);
-                  }}
-                  className="rpg-btn rpg-btn-danger min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold"
-                >
-                  Confirmar borrado
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold"
-                >
-                  Cancelar
-                </button>
-              </div>
-            )}
-          </div>
-          {resetDone && (
-            <p
-              role="status"
-              aria-live="polite"
-              className="mt-2 font-pixel-body text-sm font-bold text-[#7FB5A4]"
-            >
-              Las estadísticas locales han sido restablecidas a cero.
-            </p>
-          )}
         </div>
       </div>
     </ModalShell>

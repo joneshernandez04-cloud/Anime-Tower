@@ -1243,7 +1243,7 @@ export const EXPANDED_FRANCHISE_BANK_PART_2: Record<string, RawLevelQuestion[]> 
       answers: [
         ['Fern'],
         ['Denken'],
-        ['Ubel', 'Übel'],
+        ['Übel', 'Ubel'],
         ['Land'],
         ['Wirbel'],
         ['Methode'],
@@ -1265,7 +1265,7 @@ export const EXPANDED_FRANCHISE_BANK_PART_2: Record<string, RawLevelQuestion[]> 
         ['Denken'],
         ['Richter'],
         ['Laufen'],
-        ['Ubel', 'Übel'],
+        ['Übel', 'Ubel'],
         ['Land'],
         ['Wirbel'],
         ['Ehre'],

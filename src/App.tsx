@@ -6,6 +6,7 @@ import {
   ScreenLoadingFallback,
 } from './components/ScreenLoadingFallback';
 import { TitleScreen } from './components/TitleScreen';
+import { WelcomeScreen } from './components/WelcomeScreen';
 
 const ModeSelector = lazy(() =>
   import('./components/ModeSelector').then((m) => ({ default: m.ModeSelector }))
@@ -246,6 +247,14 @@ export default function App() {
     persistenceEnabled: false,
     player: null,
   });
+  const [authResolved, setAuthResolved] = useState(false);
+  const [guestEntryAccepted, setGuestEntryAccepted] = useState(false);
+  const [hasDirectLaunchBypass] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    if (readRoomCodeFromLocation()) return true;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1';
+  });
 
   const economy = usePlayerEconomy(authSession);
   const progression = usePlayerProgression(authSession, {
@@ -303,12 +312,19 @@ export default function App() {
     };
   }, [authEconomyKey, authSession.authenticated, authSession.player?.id]);
 
-  // Check optional authenticated account session silently on boot (Guest mode stays default)
+  // Resolve authenticated account session on boot before deciding welcome vs direct game entry
   useEffect(() => {
     let active = true;
-    void fetchAuthSession().then((session) => {
-      if (active) setAuthSession(session);
-    });
+    void fetchAuthSession()
+      .then((session) => {
+        if (!active) return;
+        setAuthSession(session);
+        setAuthResolved(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthResolved(true);
+      });
     return () => {
       active = false;
     };
@@ -667,6 +683,86 @@ export default function App() {
             <LuffyPilotTowerDemo />
           </Suspense>
         </LazyRouteBoundary>
+      </div>
+    );
+  }
+
+  const needsMandatoryUsernameSetup = Boolean(
+    authResolved &&
+      authSession.authenticated &&
+      authSession.player?.needsUsernameSetup
+  );
+
+  if (!authResolved) {
+    return (
+      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+        <WelcomeScreen
+          mode="loading"
+          authSession={authSession}
+          onAuthenticated={(next) => {
+            setAuthSession(next);
+            if (next.authenticated) setGuestEntryAccepted(false);
+          }}
+          onUsernameConfigured={(updatedPlayer) => {
+            setAuthSession((prev) => ({
+              ...prev,
+              player: updatedPlayer,
+            }));
+          }}
+          onContinueAsGuest={() => setGuestEntryAccepted(true)}
+        />
+      </div>
+    );
+  }
+
+  if (needsMandatoryUsernameSetup) {
+    return (
+      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+        <WelcomeScreen
+          mode="username-setup"
+          authSession={authSession}
+          onAuthenticated={(next) => {
+            setAuthSession(next);
+            if (!next.authenticated) {
+              setGuestEntryAccepted(false);
+            }
+          }}
+          onUsernameConfigured={(updatedPlayer) => {
+            setAuthSession((prev) => ({
+              ...prev,
+              player: updatedPlayer,
+            }));
+          }}
+          onContinueAsGuest={() => {}}
+        />
+      </div>
+    );
+  }
+
+  if (
+    !authSession.authenticated &&
+    !guestEntryAccepted &&
+    !hasDirectLaunchBypass
+  ) {
+    return (
+      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+        <WelcomeScreen
+          mode="auth"
+          authSession={authSession}
+          onAuthenticated={(next) => {
+            setAuthSession(next);
+            if (next.authenticated) {
+              setGuestEntryAccepted(false);
+            }
+          }}
+          onUsernameConfigured={(updatedPlayer) => {
+            setAuthSession((prev) => ({
+              ...prev,
+              player: updatedPlayer,
+            }));
+          }}
+          onContinueAsGuest={() => setGuestEntryAccepted(true)}
+        />
       </div>
     );
   }
@@ -1123,6 +1219,11 @@ export default function App() {
               <OnlineRoomScreen
                 initialMode={onlineRoomMode}
                 initialRoomCode={onlineRoomCode}
+                accountUsername={
+                  authSession.authenticated
+                    ? authSession.player?.username ?? null
+                    : null
+                }
                 activeAvatarId={
                   economy.mode === 'account' ? activeAvatarId : DEFAULT_AVATAR_ID
                 }
@@ -1167,7 +1268,13 @@ export default function App() {
               <StatsModal
                 stats={stats}
                 authSession={authSession}
-                onAuthSessionChange={setAuthSession}
+                onAuthSessionChange={(next) => {
+                  setAuthSession(next);
+                  if (!next.authenticated) {
+                    setGuestEntryAccepted(false);
+                    setActiveModal('none');
+                  }
+                }}
                 onClose={() => setActiveModal('none')}
               />
             )}

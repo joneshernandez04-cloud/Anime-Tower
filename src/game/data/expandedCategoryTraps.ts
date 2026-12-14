@@ -145,7 +145,7 @@ export const EXPANDED_CATEGORY_TRAPS: Record<string, RawLevelQuestion[]> = {
       obviousAnswers: ['KonoSuba', 'Re:Zero', 'Overlord', 'Youjo Senki'],
       answers: [
         ['KonoSuba', 'Konosuba'],
-        ['Re:Zero', 'Re Zero'],
+        ['Re:Zero', 'Re Zero', 'Re:ZERO -Starting Life in Another World', 'Re:ZERO -Starting Life in Another World-', 'Re:Zero kara Hajimeru Isekai Seikatsu'],
         ['Overlord'],
         ['Youjo Senki', 'Saga of Tanya the Evil'],
       ],

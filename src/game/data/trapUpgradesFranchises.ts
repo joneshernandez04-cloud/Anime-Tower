@@ -1262,7 +1262,7 @@ export const FRANCHISE_TRAP_UPGRADES: Record<string, RawLevelQuestion[]> = {
         ['Serie'],
         ['Flamme'],
         ['Denken'],
-        ['Ubel', 'Übel'],
+        ['Übel', 'Ubel'],
         ['Land'],
         ['Wirbel'],
         ['Kanne'],
@@ -1296,7 +1296,7 @@ export const FRANCHISE_TRAP_UPGRADES: Record<string, RawLevelQuestion[]> = {
       answers: [
         ['Fern'],
         ['Denken'],
-        ['Ubel', 'Übel'],
+        ['Übel', 'Ubel'],
         ['Land'],
         ['Wirbel'],
         ['Kanne'],
