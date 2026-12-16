@@ -760,6 +760,40 @@ const DARK_INK_ICON_OVERRIDES: Record<string, string> = {
   G: '#080B16',
 };
 
+const PNG_ICON_URLS: Partial<Record<PixelIconName, string>> = {
+  trophy: new URL('../assets/icons/trophy.png', import.meta.url).href,
+  crown: new URL('../assets/icons/crown.png', import.meta.url).href,
+  swords: new URL('../assets/icons/swords.png', import.meta.url).href,
+  flame: new URL('../assets/icons/flame.png', import.meta.url).href,
+  star: new URL('../assets/icons/star.png', import.meta.url).href,
+  heart: new URL('../assets/icons/heart.png', import.meta.url).href,
+  heartEmpty: new URL('../assets/icons/heart-empty.png', import.meta.url).href,
+  shield: new URL('../assets/icons/shield.png', import.meta.url).href,
+  roulette: new URL('../assets/icons/roulette.png', import.meta.url).href,
+  spark: new URL('../assets/icons/spark.png', import.meta.url).href,
+  restart: new URL('../assets/icons/restart.png', import.meta.url).href,
+  infinity: new URL('../assets/icons/infinity.png', import.meta.url).href,
+  clock: new URL('../assets/icons/clock.png', import.meta.url).href,
+  hourglass: new URL('../assets/icons/hourglass.png', import.meta.url).href,
+  check: new URL('../assets/icons/check.png', import.meta.url).href,
+  cross: new URL('../assets/icons/cross.png', import.meta.url).href,
+  leaf: new URL('../assets/icons/leaf.png', import.meta.url).href,
+  flag: new URL('../assets/icons/flag.png', import.meta.url).href,
+  target: new URL('../assets/icons/target.png', import.meta.url).href,
+  grid: new URL('../assets/icons/grid.png', import.meta.url).href,
+  home: new URL('../assets/icons/home.png', import.meta.url).href,
+  arrowUp: new URL('../assets/icons/arrow-up.png', import.meta.url).href,
+  arrowLeft: new URL('../assets/icons/arrow-left.png', import.meta.url).href,
+  gear: new URL('../assets/icons/gear.png', import.meta.url).href,
+  soundOn: new URL('../assets/icons/sound-on.png', import.meta.url).href,
+  soundOff: new URL('../assets/icons/sound-off.png', import.meta.url).href,
+  pause: new URL('../assets/icons/pause.png', import.meta.url).href,
+  play: new URL('../assets/icons/play.png', import.meta.url).href,
+  send: new URL('../assets/icons/send.png', import.meta.url).href,
+  alert: new URL('../assets/icons/alert.png', import.meta.url).href,
+  lock: new URL('../assets/icons/lock.png', import.meta.url).href,
+};
+
 interface PixelIconProps {
   name: PixelIconName;
   size?: number;
@@ -777,11 +811,32 @@ const PixelIconInner: React.FC<PixelIconProps> = ({
   tone = 'default',
   paletteOverrides,
 }) => {
+  const pngSrc = PNG_ICON_URLS[name];
   const mergedOverrides = useMemo(() => {
     if (tone !== 'dark') return paletteOverrides;
     if (!paletteOverrides) return DARK_INK_ICON_OVERRIDES;
     return { ...DARK_INK_ICON_OVERRIDES, ...paletteOverrides };
   }, [tone, paletteOverrides]);
+
+  if (pngSrc) {
+    return (
+      <img
+        src={pngSrc}
+        alt=""
+        aria-hidden="true"
+        title={title}
+        width={size}
+        height={size}
+        draggable={false}
+        style={{
+          width: size,
+          height: size,
+          imageRendering: 'pixelated',
+        }}
+        className={`pixel-art shrink-0 inline-block select-none object-contain object-center ${className}`}
+      />
+    );
+  }
 
   return (
     <PixelSprite

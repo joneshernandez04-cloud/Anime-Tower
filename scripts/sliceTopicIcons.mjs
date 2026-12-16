@@ -147,10 +147,75 @@ function decodePngBuffer(buf, label = 'input') {
   return { width: w, height: h, data: out };
 }
 
-function isNearWhite(r, g, b, threshold = 236, maxSat = 26) {
+function isNearWhite(r, g, b, threshold = 228, maxSat = 32) {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   return r >= threshold && g >= threshold && b >= threshold && max - min <= maxSat;
+}
+
+function getLuma(r, g, b) {
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+function clearEnclosedWhiteHoles(buf, w, h) {
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+
+  for (let sy = 0; sy < h; sy += 1) {
+    for (let sx = 0; sx < w; sx += 1) {
+      const startIdx = sy * w + sx;
+      if (visited[startIdx]) continue;
+      const sdi = startIdx * 4;
+      if (buf[sdi + 3] === 0) continue;
+      if (!isNearWhite(buf[sdi], buf[sdi + 1], buf[sdi + 2], 224, 26)) continue;
+
+      let head = 0;
+      let tail = 0;
+      visited[startIdx] = 1;
+      queue[tail++] = startIdx;
+      const region = [];
+      let touchesImageEdge = false;
+      let boundaryCount = 0;
+      let darkOutlineCount = 0;
+
+      while (head < tail) {
+        const idx = queue[head++];
+        region.push(idx);
+        const x = idx % w;
+        const y = (idx - x) / w;
+        for (const [nx, ny] of [
+          [x - 1, y],
+          [x + 1, y],
+          [x, y - 1],
+          [x, y + 1],
+        ]) {
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) {
+            touchesImageEdge = true;
+            continue;
+          }
+          const nIdx = ny * w + nx;
+          const ndi = nIdx * 4;
+          if (buf[ndi + 3] === 0) continue;
+          if (isNearWhite(buf[ndi], buf[ndi + 1], buf[ndi + 2], 224, 26)) {
+            if (!visited[nIdx]) {
+              visited[nIdx] = 1;
+              queue[tail++] = nIdx;
+            }
+          } else {
+            boundaryCount += 1;
+            if (getLuma(buf[ndi], buf[ndi + 1], buf[ndi + 2]) < 115) {
+              darkOutlineCount += 1;
+            }
+          }
+        }
+      }
+
+      if (touchesImageEdge || region.length < 3 || boundaryCount === 0) continue;
+      if (darkOutlineCount / boundaryCount >= 0.55) {
+        for (const idx of region) buf[idx * 4 + 3] = 0;
+      }
+    }
+  }
 }
 
 function processCell(sheet, x0, y0, w, h) {
@@ -198,7 +263,10 @@ function processCell(sheet, x0, y0, w, h) {
     tryEnqueue(x, y + 1);
   }
 
-  // 2. Strip 2 passes of light-grey/white halo pixels touching alpha=0
+  // 2. Clear enclosed background holes trapped by dark outlines
+  clearEnclosedWhiteHoles(buf, w, h);
+
+  // 3. Strip 2 passes of light-grey/white halo pixels touching alpha=0
   for (let pass = 0; pass < 2; pass += 1) {
     const toClear = [];
     for (let y = 0; y < h; y += 1) {
@@ -206,7 +274,7 @@ function processCell(sheet, x0, y0, w, h) {
         const idx = y * w + x;
         const di = idx * 4;
         if (buf[di + 3] === 0) continue;
-        if (!isNearWhite(buf[di], buf[di + 1], buf[di + 2], 215, 28)) continue;
+        if (!isNearWhite(buf[di], buf[di + 1], buf[di + 2], 195, 34)) continue;
         const touchesTransparent =
           x === 0 ||
           x === w - 1 ||

@@ -299,8 +299,8 @@ export const SurvivalResultsScreen: React.FC<SurvivalResultsScreenProps> = ({
                       </span>
                       <span className="text-[#F0C66A]">{player.score} PTS</span>
                       {player.fastestSeconds !== null && (
-                        <span className="text-[#7FB5A4]">
-                          <span aria-hidden="true">⚡</span>
+                        <span className="inline-flex items-center gap-1 text-[#7FB5A4]">
+                          <PixelIcon name="spark" size={14} />
                           <span className="sr-only">Respuesta más rápida: </span>
                           {player.fastestSeconds}s
                         </span>

@@ -359,9 +359,14 @@ export const VersusPodiumView: React.FC<VersusPodiumViewProps> = ({
               onClick={() => onVoteRematch(true)}
               className="rpg-btn rpg-btn-gold min-h-[48px] w-full px-4 py-2.5 font-pixel-title text-xs disabled:opacity-60"
             >
-              {localPlayer?.rematchVote === 'accepted'
-                ? 'REVANCHA ✓'
-                : 'REVANCHA'}
+              {localPlayer?.rematchVote === 'accepted' ? (
+                <span className="inline-flex items-center justify-center gap-1.5">
+                  REVANCHA
+                  <PixelIcon name="check" size={14} />
+                </span>
+              ) : (
+                'REVANCHA'
+              )}
             </button>
             {canReturnToLobby && (
               <button

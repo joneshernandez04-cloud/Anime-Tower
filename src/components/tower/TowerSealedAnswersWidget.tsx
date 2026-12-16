@@ -98,9 +98,9 @@ export const TowerSealedAnswersWidget: React.FC<TowerSealedAnswersWidgetProps> =
                 type="button"
                 onClick={() => setMobileOpen(false)}
                 aria-label="Cerrar respuestas selladas"
-                className="font-pixel-hud text-xs text-[#AEBAD0] hover:text-[#FFFDF7]"
+                className="inline-flex items-center justify-center p-0.5 text-[#AEBAD0] hover:text-[#FFFDF7]"
               >
-                ✕
+                <PixelIcon name="cross" size={12} />
               </button>
             </div>
             {uniqueItems.length === 0 ? (

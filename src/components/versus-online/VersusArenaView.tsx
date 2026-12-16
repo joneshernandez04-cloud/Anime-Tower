@@ -822,11 +822,16 @@ export const VersusArenaView: React.FC<VersusArenaViewProps> = ({
                       disabled={!canSubmit}
                       className="rpg-btn rpg-btn-gold min-h-[46px] sm:min-h-[50px] px-4 py-2 font-pixel-title text-xs tracking-wider shrink-0 disabled:opacity-50"
                     >
-                      {localPlayer?.isValidatingCurrentRound
-                        ? 'VALIDANDO'
-                        : localPlayer?.hasAnsweredCurrentRound
-                          ? 'ACEPTADA ✓'
-                          : 'CONFIRMAR'}
+                      {localPlayer?.isValidatingCurrentRound ? (
+                        'VALIDANDO'
+                      ) : localPlayer?.hasAnsweredCurrentRound ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          ACEPTADA
+                          <PixelIcon name="check" size={14} />
+                        </span>
+                      ) : (
+                        'CONFIRMAR'
+                      )}
                     </button>
                   </div>
 
