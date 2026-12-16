@@ -86,7 +86,11 @@ describe('M1-B · WelcomeScreen, Auth Gate, ModeSelector, SettingsModal & Online
       writable: true,
     });
     Object.defineProperty(globalThis, 'window', {
-      value: { localStorage: storage },
+      value: {
+        localStorage: storage,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
       configurable: true,
       writable: true,
     });
@@ -123,7 +127,7 @@ describe('M1-B · WelcomeScreen, Auth Gate, ModeSelector, SettingsModal & Online
     );
 
     expect(html).toContain('COMPROBANDO SESIÓN...');
-    expect(html).not.toContain('ENTRAR COMO INVITADO');
+    expect(html).not.toContain('Modo invitado');
     expect(html).not.toContain('ACCESO RÁPIDO CON GOOGLE');
   });
 
@@ -142,7 +146,7 @@ describe('M1-B · WelcomeScreen, Auth Gate, ModeSelector, SettingsModal & Online
     expect(html).toContain('ACCESO RÁPIDO CON GOOGLE');
     expect(html).toContain('INICIAR SESIÓN');
     expect(html).toContain('CREAR CUENTA');
-    expect(html).toContain('ENTRAR COMO INVITADO');
+    expect(html).toContain('Modo invitado');
     // Should not show both login and register forms simultaneously
     expect(html).not.toContain('Crear cuenta y guardar progreso');
   });
@@ -161,7 +165,7 @@ describe('M1-B · WelcomeScreen, Auth Gate, ModeSelector, SettingsModal & Online
     expect(html).toContain('ELIGE TU NOMBRE DE USUARIO');
     expect(html).toContain('3–24 caracteres');
     expect(html).toContain('CONFIRMAR NOMBRE DE USUARIO');
-    expect(html).not.toContain('ENTRAR COMO INVITADO');
+    expect(html).not.toContain('Modo invitado');
   });
 
   it('enforces authResolved, mandatory username setup, and ?room= compatibility in App.tsx', () => {

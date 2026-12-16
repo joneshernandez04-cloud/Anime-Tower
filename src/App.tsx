@@ -1,5 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig } from 'motion/react';
 import { DEFAULT_AVATAR_ID } from './game/avatarCatalog';
+import {
+  ScreenTransition,
+  type ScreenTransitionDirection,
+} from './components/ui/ScreenTransition';
 import {
   LazyRouteBoundary,
   ModalLoadingFallback,
@@ -147,6 +152,36 @@ import {
 
 type ActiveModal = 'none' | 'stats' | 'how-to-play' | 'settings';
 
+const SCREEN_NAVIGATION_DEPTH: Record<AppScreen, number> = {
+  title: 0,
+  'select-mode': 1,
+  avatars: 1,
+  progression: 1,
+  'online-room': 1,
+  'versus-setup': 2,
+  'survival-setup': 2,
+  'select-topic': 2,
+  'versus-roulette': 3,
+  'solo-roulette': 3,
+  playing: 4,
+  'versus-playing': 4,
+  'survival-playing': 4,
+  results: 5,
+  'versus-results': 5,
+  'survival-results': 5,
+};
+
+function resolveScreenTransitionDirection(
+  from: AppScreen,
+  to: AppScreen
+): ScreenTransitionDirection {
+  const fromDepth = SCREEN_NAVIGATION_DEPTH[from] ?? 0;
+  const toDepth = SCREEN_NAVIGATION_DEPTH[to] ?? 0;
+  if (toDepth > fromDepth) return 'forward';
+  if (toDepth < fromDepth) return 'back';
+  return 'fade';
+}
+
 function readRoomCodeFromLocation(): string {
   if (typeof window === 'undefined') return '';
   const params = new URLSearchParams(window.location.search);
@@ -229,6 +264,29 @@ export default function App() {
   });
 
   const [runKey, setRunKey] = useState(1);
+  const screenTrackRef = useRef<{
+    current: AppScreen;
+    direction: ScreenTransitionDirection;
+  }>({
+    current: screen,
+    direction: 'fade',
+  });
+  if (screenTrackRef.current.current !== screen) {
+    screenTrackRef.current = {
+      current: screen,
+      direction: resolveScreenTransitionDirection(
+        screenTrackRef.current.current,
+        screen
+      ),
+    };
+  }
+  const screenDirection = screenTrackRef.current.direction;
+  const isLiveMatchOrOnlineScreen =
+    screen === 'playing' ||
+    screen === 'versus-playing' ||
+    screen === 'survival-playing' ||
+    screen === 'online-room';
+  const screenTransitionKey = screen;
   const [isPaused, setIsPaused] = useState(false);
   const [lastSummary, setLastSummary] = useState<GameSummary | null>(null);
   const [versusTopicSource, setVersusTopicSource] =
@@ -695,47 +753,51 @@ export default function App() {
 
   if (!authResolved) {
     return (
-      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
-        <WelcomeScreen
-          mode="loading"
-          authSession={authSession}
-          onAuthenticated={(next) => {
-            setAuthSession(next);
-            if (next.authenticated) setGuestEntryAccepted(false);
-          }}
-          onUsernameConfigured={(updatedPlayer) => {
-            setAuthSession((prev) => ({
-              ...prev,
-              player: updatedPlayer,
-            }));
-          }}
-          onContinueAsGuest={() => setGuestEntryAccepted(true)}
-        />
-      </div>
+      <MotionConfig reducedMotion="user">
+        <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+          <WelcomeScreen
+            mode="loading"
+            authSession={authSession}
+            onAuthenticated={(next) => {
+              setAuthSession(next);
+              if (next.authenticated) setGuestEntryAccepted(false);
+            }}
+            onUsernameConfigured={(updatedPlayer) => {
+              setAuthSession((prev) => ({
+                ...prev,
+                player: updatedPlayer,
+              }));
+            }}
+            onContinueAsGuest={() => setGuestEntryAccepted(true)}
+          />
+        </div>
+      </MotionConfig>
     );
   }
 
   if (needsMandatoryUsernameSetup) {
     return (
-      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
-        <WelcomeScreen
-          mode="username-setup"
-          authSession={authSession}
-          onAuthenticated={(next) => {
-            setAuthSession(next);
-            if (!next.authenticated) {
-              setGuestEntryAccepted(false);
-            }
-          }}
-          onUsernameConfigured={(updatedPlayer) => {
-            setAuthSession((prev) => ({
-              ...prev,
-              player: updatedPlayer,
-            }));
-          }}
-          onContinueAsGuest={() => {}}
-        />
-      </div>
+      <MotionConfig reducedMotion="user">
+        <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+          <WelcomeScreen
+            mode="username-setup"
+            authSession={authSession}
+            onAuthenticated={(next) => {
+              setAuthSession(next);
+              if (!next.authenticated) {
+                setGuestEntryAccepted(false);
+              }
+            }}
+            onUsernameConfigured={(updatedPlayer) => {
+              setAuthSession((prev) => ({
+                ...prev,
+                player: updatedPlayer,
+              }));
+            }}
+            onContinueAsGuest={() => {}}
+          />
+        </div>
+      </MotionConfig>
     );
   }
 
@@ -745,31 +807,40 @@ export default function App() {
     !hasDirectLaunchBypass
   ) {
     return (
-      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
-        <WelcomeScreen
-          mode="auth"
-          authSession={authSession}
-          onAuthenticated={(next) => {
-            setAuthSession(next);
-            if (next.authenticated) {
-              setGuestEntryAccepted(false);
-            }
-          }}
-          onUsernameConfigured={(updatedPlayer) => {
-            setAuthSession((prev) => ({
-              ...prev,
-              player: updatedPlayer,
-            }));
-          }}
-          onContinueAsGuest={() => setGuestEntryAccepted(true)}
-        />
-      </div>
+      <MotionConfig reducedMotion="user">
+        <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+          <WelcomeScreen
+            mode="auth"
+            authSession={authSession}
+            onAuthenticated={(next) => {
+              setAuthSession(next);
+              if (next.authenticated) {
+                setGuestEntryAccepted(false);
+              }
+            }}
+            onUsernameConfigured={(updatedPlayer) => {
+              setAuthSession((prev) => ({
+                ...prev,
+                player: updatedPlayer,
+              }));
+            }}
+            onContinueAsGuest={() => setGuestEntryAccepted(true)}
+          />
+        </div>
+      </MotionConfig>
     );
   }
 
   return (
-    <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
-      {screen === 'title' && (
+    <MotionConfig reducedMotion="user">
+      <div className="app-screen-shell w-full bg-[#101426] text-[#F2E8D5]">
+        {!isLiveMatchOrOnlineScreen && (
+          <AnimatePresence mode="wait" initial={false} custom={screenDirection}>
+            <ScreenTransition
+              key={screenTransitionKey}
+              direction={screenDirection}
+            >
+              {screen === 'title' && (
         <TitleScreen
           activeAvatarId={activeAvatarId}
           onPlay={() => {
@@ -813,17 +884,11 @@ export default function App() {
             fallback={
               <ScreenLoadingFallback
                 label={
-                  screen === 'online-room'
-                    ? 'CONECTANDO SALA...'
-                    : screen === 'avatars'
-                      ? 'CARGANDO AVATARES...'
-                      : screen === 'progression'
-                        ? 'CARGANDO MISIONES Y LOGROS...'
-                        : screen === 'playing' ||
-                          screen === 'versus-playing' ||
-                          screen === 'survival-playing'
-                        ? 'PREPARANDO TORRE...'
-                        : 'CARGANDO PANTALLA...'
+                  screen === 'avatars'
+                    ? 'CARGANDO AVATARES...'
+                    : screen === 'progression'
+                      ? 'CARGANDO MISIONES Y LOGROS...'
+                      : 'CARGANDO PANTALLA...'
                 }
               />
             }
@@ -1041,53 +1106,6 @@ export default function App() {
         />
       )}
 
-      {screen === 'playing' && (
-        <GamePlayScreen
-          gameMode={gameMode}
-          topic={selectedTopic}
-          settings={settings}
-          activeAvatarId={activeAvatarId}
-          infiniteBestFloor={
-            economy.mode === 'account'
-              ? accountInfiniteBestFloor
-              : stats.infiniteBestFloor
-          }
-          runKey={runKey}
-          soundEnabled={headerAudioActive}
-          onToggleSound={handleToggleSound}
-          onFinish={handleGameFinish}
-          onExitToMenu={() => {
-            setIsPaused(false);
-            setScreen('title');
-          }}
-          onRestartRun={handlePlayAgain}
-          onPauseStateChange={setIsPaused}
-        />
-      )}
-
-      {screen === 'versus-playing' && (
-        <VersusPlayScreen
-          topic={selectedTopic}
-          topicSource={versusTopicSource}
-          redName={redDisplayName}
-          blueName={blueDisplayName}
-          redAvatarId={resolvedRedAvatarId}
-          blueAvatarId={resolvedBlueAvatarId}
-          startingTeam={versusStartingTeam}
-          settings={settings}
-          runKey={runKey}
-          soundEnabled={headerAudioActive}
-          onToggleSound={handleToggleSound}
-          onFinish={handleVersusFinish}
-          onRestartDuel={handleVersusRestart}
-          onExitToSetup={() => {
-            setIsPaused(false);
-            setScreen('versus-setup');
-          }}
-          onPauseStateChange={setIsPaused}
-        />
-      )}
-
       {screen === 'results' && lastSummary && (
         <ResultsScreen
           summary={lastSummary}
@@ -1177,23 +1195,6 @@ export default function App() {
         />
       )}
 
-      {screen === 'survival-playing' && (
-        <SurvivalPlayScreen
-          config={survivalConfig}
-          settings={settings}
-          runKey={runKey}
-          soundEnabled={headerAudioActive}
-          onToggleSound={handleToggleSound}
-          onFinish={handleSurvivalFinish}
-          onRestartMatch={handleStartSurvivalMatch}
-          onExitToSetup={() => {
-            setIsPaused(false);
-            setScreen('survival-setup');
-          }}
-          onPauseStateChange={setIsPaused}
-        />
-      )}
-
       {screen === 'survival-results' && lastSurvivalSummary && (
         <SurvivalResultsScreen
           summary={lastSurvivalSummary}
@@ -1215,48 +1216,145 @@ export default function App() {
         />
       )}
 
-            {screen === 'online-room' && (
-              <OnlineRoomScreen
-                initialMode={onlineRoomMode}
-                initialRoomCode={onlineRoomCode}
-                accountUsername={
-                  authSession.authenticated
-                    ? authSession.player?.username ?? null
-                    : null
-                }
-                activeAvatarId={
-                  economy.mode === 'account' ? activeAvatarId : DEFAULT_AVATAR_ID
-                }
-                unlockedAvatarIds={
-                  economy.mode === 'account'
-                    ? economy.unlockedAvatarIds
-                    : [DEFAULT_AVATAR_ID]
-                }
-                onSelectAvatar={(id) => {
-                  soundEngine.play('select');
-                  void economy.selectActiveAvatar(id);
-                }}
-                onOpenAvatars={() => handleOpenAvatars('online-room')}
-                soundEnabled={headerAudioActive}
-                onToggleSound={handleToggleSound}
-                onOpenSettings={() => {
-                  soundEngine.play('select');
-                  setActiveModal('settings');
-                }}
-                onBodyStateChange={setOnlineBodyState}
-                onExit={() => {
-                  soundEngine.play('select');
-                  const target = onlineReturnScreen;
-                  setOnlineRoomCode('');
-                  setOnlineReturnScreen('title');
-                  setOnlineBodyState('title');
-                  setScreen(target);
-                }}
-              />
-            )}
           </Suspense>
         </LazyRouteBoundary>
       )}
+            </ScreenTransition>
+          </AnimatePresence>
+        )}
+
+        {isLiveMatchOrOnlineScreen && (
+          <MotionConfig reducedMotion="never">
+            <LazyRouteBoundary
+              resetKey={`${screen}:${runKey}:${onlineRoomCode}`}
+              onFallbackToMenu={() => {
+                setIsPaused(false);
+                setOnlineRoomCode('');
+                setOnlineReturnScreen('title');
+                setOnlineBodyState('title');
+                setScreen('title');
+              }}
+            >
+              <Suspense
+                fallback={
+                  <ScreenLoadingFallback
+                    label={
+                      screen === 'online-room'
+                        ? 'CONECTANDO SALA...'
+                        : 'PREPARANDO TORRE...'
+                    }
+                  />
+                }
+              >
+                {screen === 'playing' && (
+                  <GamePlayScreen
+                    gameMode={gameMode}
+                    topic={selectedTopic}
+                    settings={settings}
+                    activeAvatarId={activeAvatarId}
+                    infiniteBestFloor={
+                      economy.mode === 'account'
+                        ? accountInfiniteBestFloor
+                        : stats.infiniteBestFloor
+                    }
+                    runKey={runKey}
+                    soundEnabled={headerAudioActive}
+                    onToggleSound={handleToggleSound}
+                    onFinish={handleGameFinish}
+                    onExitToMenu={() => {
+                      setIsPaused(false);
+                      setScreen('title');
+                    }}
+                    onRestartRun={handlePlayAgain}
+                    onPauseStateChange={setIsPaused}
+                  />
+                )}
+
+                {screen === 'versus-playing' && (
+                  <VersusPlayScreen
+                    topic={selectedTopic}
+                    topicSource={versusTopicSource}
+                    redName={redDisplayName}
+                    blueName={blueDisplayName}
+                    redAvatarId={resolvedRedAvatarId}
+                    blueAvatarId={resolvedBlueAvatarId}
+                    startingTeam={versusStartingTeam}
+                    settings={settings}
+                    runKey={runKey}
+                    soundEnabled={headerAudioActive}
+                    onToggleSound={handleToggleSound}
+                    onFinish={handleVersusFinish}
+                    onRestartDuel={handleVersusRestart}
+                    onExitToSetup={() => {
+                      setIsPaused(false);
+                      setScreen('versus-setup');
+                    }}
+                    onPauseStateChange={setIsPaused}
+                  />
+                )}
+
+                {screen === 'survival-playing' && (
+                  <SurvivalPlayScreen
+                    config={survivalConfig}
+                    settings={settings}
+                    runKey={runKey}
+                    soundEnabled={headerAudioActive}
+                    onToggleSound={handleToggleSound}
+                    onFinish={handleSurvivalFinish}
+                    onRestartMatch={handleStartSurvivalMatch}
+                    onExitToSetup={() => {
+                      setIsPaused(false);
+                      setScreen('survival-setup');
+                    }}
+                    onPauseStateChange={setIsPaused}
+                  />
+                )}
+
+                {screen === 'online-room' && (
+                  <OnlineRoomScreen
+                    initialMode={onlineRoomMode}
+                    initialRoomCode={onlineRoomCode}
+                    accountUsername={
+                      authSession.authenticated
+                        ? authSession.player?.username ?? null
+                        : null
+                    }
+                    activeAvatarId={
+                      economy.mode === 'account'
+                        ? activeAvatarId
+                        : DEFAULT_AVATAR_ID
+                    }
+                    unlockedAvatarIds={
+                      economy.mode === 'account'
+                        ? economy.unlockedAvatarIds
+                        : [DEFAULT_AVATAR_ID]
+                    }
+                    onSelectAvatar={(id) => {
+                      soundEngine.play('select');
+                      void economy.selectActiveAvatar(id);
+                    }}
+                    onOpenAvatars={() => handleOpenAvatars('online-room')}
+                    soundEnabled={headerAudioActive}
+                    onToggleSound={handleToggleSound}
+                    onOpenSettings={() => {
+                      soundEngine.play('select');
+                      setActiveModal('settings');
+                    }}
+                    onBodyStateChange={setOnlineBodyState}
+                    onExit={() => {
+                      soundEngine.play('select');
+                      const target = onlineReturnScreen;
+                      setOnlineRoomCode('');
+                      setOnlineReturnScreen('title');
+                      setOnlineBodyState('title');
+                      setScreen(target);
+                    }}
+                  />
+                )}
+              </Suspense>
+            </LazyRouteBoundary>
+          </MotionConfig>
+        )}
 
       {activeModal !== 'none' && (
         <LazyRouteBoundary
@@ -1301,7 +1399,7 @@ export default function App() {
             type="button"
             data-testid="dev-open-avatar-preview-btn"
             onClick={() => setDevPreviewOpen(true)}
-            className="fixed bottom-2 left-2 z-40 border border-[#F0C66A]/70 bg-[#151B32]/90 px-2 py-1 font-pixel-hud text-xs text-[#F0C66A] hover:bg-[#243056] cursor-pointer"
+            className="fixed bottom-14 left-2 z-40 border border-[#F0C66A]/70 bg-[#151B32]/90 px-2 py-1 font-pixel-hud text-xs text-[#F0C66A] hover:bg-[#243056] cursor-pointer"
           >
             DEV · AVATARES
           </button>
@@ -1319,7 +1417,8 @@ export default function App() {
       >
         v{APP_VERSION}
       </div>
-    </div>
+      </div>
+    </MotionConfig>
   );
 }
 

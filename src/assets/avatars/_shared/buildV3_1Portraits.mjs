@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * V3.1 Chibi JRPG Pixel-Art Portrait Generator (Batch 2K.1).
- * Authors native 64x64 RGBA presentation busts for all 6 characters
- * matching the exact V3.1 palettes, facial features, hair silhouettes,
- * and outfits, framed on a coherent JRPG vignette backdrop with
- * transparent outer corners.
+ * V3.1 Chibi JRPG Pixel-Art Portrait Generator.
+ * Authors crisp 32x32 pixel-art busts using the EXACT V3.1 palettes from
+ * each character's spritesheet.png, then upscales 2x nearest-neighbor to
+ * 64x64 RGBA so every pixel sits on a strict uniform 2x2 grid (zero mixels,
+ * zero anti-aliasing, transparent outer chamfered corners).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,549 +12,651 @@ import { PixelCanvas, encodePng } from './pixelSpriteBuilder.mjs';
 
 const AVATARS_ROOT = path.resolve('src/assets/avatars');
 const INK = [8, 11, 22, 255]; // #080B16
-const WHITE = [253, 252, 251, 255];
+const WHITE = [253, 252, 251, 255]; // #fdfcfb
 
 function hex(h, a = 255) {
   const n = parseInt(h.replace('#', ''), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255, a];
 }
 
-function drawUnifiedBackdrop(c, glowHex, borderHex) {
+function pxl(fg, x, y, col) {
+  if (x >= 1 && x <= 30 && y >= 1 && y <= 30) {
+    fg.setPixel(x, y, col);
+  }
+}
+
+function fillRect(fg, x, y, w, h, col) {
+  for (let dy = 0; dy < h; dy += 1) {
+    for (let dx = 0; dx < w; dx += 1) {
+      pxl(fg, x + dx, y + dy, col);
+    }
+  }
+}
+
+function hline(fg, x0, x1, y, col) {
+  const a = Math.min(x0, x1);
+  const b = Math.max(x0, x1);
+  for (let x = a; x <= b; x += 1) pxl(fg, x, y, col);
+}
+
+function vline(fg, x, y0, y1, col) {
+  const a = Math.min(y0, y1);
+  const b = Math.max(y0, y1);
+  for (let y = a; y <= b; y += 1) pxl(fg, x, y, col);
+}
+
+function drawUnifiedBackdrop32(bg, glowHex, borderHex) {
   const bgTop = hex('#12182D');
   const bgBot = hex('#1B2442');
-  const glow = hex(glowHex, 70);
-  const glowInner = hex(glowHex, 115);
+  const glow = hex(glowHex);
   const border = hex(borderHex);
   const borderDark = hex('#080B16');
 
-  // Rounded 60x60 card inside 64x64 (outer 2px margin + rounded corners stay alpha=0)
-  for (let y = 2; y <= 61; y += 1) {
-    for (let x = 2; x <= 61; x += 1) {
-      const dx = Math.min(x - 2, 61 - x);
-      const dy = Math.min(y - 2, 61 - y);
-      if (dx + dy < 2) continue; // crisp 2px chamfered pixel corner
+  // 30x30 chamfered card inside 32x32 (1px transparent outer margin + corners)
+  for (let y = 1; y <= 30; y += 1) {
+    for (let x = 1; x <= 30; x += 1) {
+      const dx = Math.min(x - 1, 30 - x);
+      const dy = Math.min(y - 1, 30 - y);
+      if (dx + dy < 2) continue;
 
-      const isOuterBorder =
-        x === 2 || x === 61 || y === 2 || y === 61 || dx + dy === 2;
-      const isInnerRim =
-        !isOuterBorder &&
-        (x === 3 || x === 60 || y === 3 || y === 60 || dx + dy === 3);
+      const isOuter = x === 1 || x === 30 || y === 1 || y === 30 || dx + dy === 2;
+      const isRim =
+        !isOuter && (x === 2 || x === 29 || y === 2 || y === 29 || dx + dy === 3);
 
-      if (isOuterBorder) {
-        c.setPixel(x, y, borderDark);
-      } else if (isInnerRim) {
-        c.setPixel(x, y, border);
+      if (isOuter) {
+        bg.setPixel(x, y, borderDark);
+      } else if (isRim) {
+        bg.setPixel(x, y, border);
       } else {
-        const t = (y - 4) / 56;
-        const r = Math.round(bgTop[0] + (bgBot[0] - bgTop[0]) * t);
-        const g = Math.round(bgTop[1] + (bgBot[1] - bgTop[1]) * t);
-        const b = Math.round(bgTop[2] + (bgBot[2] - bgTop[2]) * t);
-        c.setPixel(x, y, [r, g, b, 255]);
-      }
-    }
-  }
+        const t = (y - 3) / 26;
+        let r = Math.round(bgTop[0] + (bgBot[0] - bgTop[0]) * t);
+        let g = Math.round(bgTop[1] + (bgBot[1] - bgTop[1]) * t);
+        let b = Math.round(bgTop[2] + (bgBot[2] - bgTop[2]) * t);
 
-  // Subtle centered character aura/vignette behind bust
-  c.ellipse(32, 34, 21, 21, glow);
-  c.ellipse(32, 33, 13, 13, glowInner);
-}
-
-function clipToInnerFrame(c) {
-  for (let y = 0; y < 64; y += 1) {
-    for (let x = 0; x < 64; x += 1) {
-      if (x < 4 || x > 59 || y < 4 || y > 59) {
-        // Keep the 2px frame border intact, clear anything outside frame
-        if (x < 2 || x > 61 || y < 2 || y > 61) {
-          c.setPixel(x, y, [0, 0, 0, 0]);
-        } else {
-          const dx = Math.min(x - 2, 61 - x);
-          const dy = Math.min(y - 2, 61 - y);
-          if (dx + dy < 2) c.setPixel(x, y, [0, 0, 0, 0]);
+        // Subtle radial aura behind bust (binary alpha=255, blended into bg)
+        const dist = Math.hypot(x - 15.5, y - 16.5);
+        if (dist < 10.5) {
+          const strength = dist < 6.5 ? 0.34 : 0.18;
+          r = Math.round(r * (1 - strength) + glow[0] * strength);
+          g = Math.round(g * (1 - strength) + glow[1] * strength);
+          b = Math.round(b * (1 - strength) + glow[2] * strength);
         }
+        bg.setPixel(x, y, [r, g, b, 255]);
       }
     }
   }
 }
 
-/**
- * Applies a crisp 1px dark ink outline ONLY around pixels drawn in the
- * foreground bust layer (`fg`), then composites `fg` onto `bg`.
- */
-function compositeBustWithOutline(bg, fg) {
+function compositeAndUpscale2x(bg, fg) {
   const isOp = (x, y) =>
-    x >= 0 && y >= 0 && x < 64 && y < 64 && fg.getPixel(x, y)[3] >= 240;
+    x >= 0 && y >= 0 && x < 32 && y < 32 && fg.getPixel(x, y)[3] >= 240;
 
-  for (let y = 3; y <= 60; y += 1) {
-    for (let x = 3; x <= 60; x += 1) {
+  // Crisp 1px ink outline strictly inside the inner card (3..28)
+  for (let y = 3; y <= 28; y += 1) {
+    for (let x = 3; x <= 28; x += 1) {
       if (isOp(x, y)) continue;
       if (isOp(x - 1, y) || isOp(x + 1, y) || isOp(x, y - 1) || isOp(x, y + 1)) {
         bg.setPixel(x, y, INK);
       }
     }
   }
-  fg.blitTo(bg, 0, 0);
-  clipToInnerFrame(bg);
-  return bg;
-}
 
-function drawSharpSpike(fg, bx, by, baseR, tx, ty, baseCol, hiCol = null) {
-  const steps = Math.max(Math.abs(tx - bx), Math.abs(ty - by), 4) * 2;
-  for (let s = 0; s <= steps; s += 1) {
-    const t = s / steps;
-    const x = bx + (tx - bx) * t;
-    const y = by + (ty - by) * t;
-    const r = Math.max(0.45, baseR * (1 - t));
-    fg.ellipse(x, y, r, r, baseCol);
-    if (hiCol && t > 0.15 && t < 0.75) {
-      fg.setPixel(Math.round(x - r * 0.35), Math.round(y - r * 0.35), hiCol);
+  for (let y = 3; y <= 28; y += 1) {
+    for (let x = 3; x <= 28; x += 1) {
+      const c = fg.getPixel(x, y);
+      if (c[3] >= 240) {
+        bg.setPixel(x, y, [c[0], c[1], c[2], 255]);
+      }
     }
   }
+
+  // Nearest-neighbor 2x upscale 32x32 -> 64x64
+  const out = new PixelCanvas(64, 64);
+  for (let y = 0; y < 32; y += 1) {
+    for (let x = 0; x < 32; x += 1) {
+      const c = bg.getPixel(x, y);
+      if (c[3] === 0) continue;
+      out.setPixel(x * 2, y * 2, c);
+      out.setPixel(x * 2 + 1, y * 2, c);
+      out.setPixel(x * 2, y * 2 + 1, c);
+      out.setPixel(x * 2 + 1, y * 2 + 1, c);
+    }
+  }
+  return out;
 }
 
-function drawStandardChibiHead(fg, {
-  skinHi = '#fdc193',
-  skinBase = '#fbbd8c',
-  skinShad = '#db7c56',
-  cx = 32,
-  cy = 34,
-  rx = 12,
-  ry = 11,
+/**
+ * Shared 32x32 chibi head/neck base with ears & 3-tone hue-shifted skin ramp.
+ * Face occupies x=10..21, y=12..22 (12x11px) leaving generous room for hair/hat & collar.
+ */
+function drawBaseFace(fg, {
+  skinHi,
+  skinBase,
+  skinShad,
+  cy = 17,
+  earLeft = true,
+  earRight = true,
 }) {
-  // Ears
-  fg.ellipse(cx - rx - 1, cy + 2, 2.2, 3.0, hex(skinBase));
-  fg.setPixel(cx - rx - 1, cy + 2, hex(skinShad));
-  fg.ellipse(cx + rx + 1, cy + 2, 2.2, 3.0, hex(skinShad));
-
   // Neck
-  fg.rect(cx - 4, cy + ry - 2, 8, 6, hex(skinShad));
-  fg.rect(cx - 3, cy + ry - 1, 5, 5, hex(skinBase));
+  fillRect(fg, 14, cy + 5, 4, 3, hex(skinShad));
+  fillRect(fg, 14, cy + 5, 3, 2, hex(skinBase));
 
-  // Cranium + jaw
-  fg.ellipse(cx, cy, rx, ry, hex(skinShad));
-  fg.ellipse(cx - 0.5, cy - 0.5, rx - 0.8, ry - 0.8, hex(skinBase));
-  fg.ellipse(cx - 3, cy - 3, rx * 0.45, ry * 0.4, hex(skinHi));
+  // Ears
+  if (earLeft) {
+    fillRect(fg, 9, cy - 1, 1, 3, hex(skinBase));
+    pxl(fg, 9, cy + 1, hex(skinShad));
+  }
+  if (earRight) {
+    fillRect(fg, 22, cy - 1, 1, 3, hex(skinBase));
+    pxl(fg, 22, cy + 1, hex(skinShad));
+  }
 
-  // Subtle nose pixel
-  fg.setPixel(cx + 1, cy + 3, hex(skinShad));
+  // Head silhouette (12px wide x 10px tall, tapered jaw)
+  hline(fg, 11, 20, cy - 5, hex(skinBase));
+  fillRect(fg, 10, cy - 4, 12, 6, hex(skinBase));
+  hline(fg, 11, 20, cy + 2, hex(skinBase));
+  hline(fg, 12, 19, cy + 3, hex(skinBase));
+  hline(fg, 13, 18, cy + 4, hex(skinShad));
+
+  // Right-side & jaw shading
+  vline(fg, 21, cy - 3, cy + 1, hex(skinShad));
+  pxl(fg, 20, cy + 2, hex(skinShad));
+  pxl(fg, 19, cy + 3, hex(skinShad));
+
+  // Warm forehead/cheek highlight
+  fillRect(fg, 11, cy - 3, 4, 2, hex(skinHi));
 }
 
 /* ----------------------------- 1. LUFFY ----------------------------- */
+// Palette from luffy_strawhat/spritesheet.png:
+// hat: #fde68a / #fcca6b / #ca7817, ribbon: #e2393a / #991b1b
+// skin: #fdc193 / #fbbc89 / #db7c56, vest: #e2393a / #d8272d / #640321
+// hair: #11162a / #090302
 function buildLuffyPortrait() {
-  const bg = new PixelCanvas(64, 64);
-  drawUnifiedBackdrop(bg, '#E2393A', '#F2C44E');
-  const fg = new PixelCanvas(64, 64);
+  const bg = new PixelCanvas(32, 32);
+  drawUnifiedBackdrop32(bg, '#E2393A', '#F2C44E');
+  const fg = new PixelCanvas(32, 32);
 
-  // Shoulders + Open Red Vest + Chest with X-scar
-  fg.ellipse(32, 56, 17, 10, hex('#640321'));
-  fg.ellipse(31, 55, 16, 9, hex('#d8272d'));
-  fg.ellipse(24, 52, 6, 4, hex('#e2393a'));
-  fg.rect(27, 47, 10, 14, hex('#fbbd8c'));
-  fg.rect(28, 47, 7, 13, hex('#fdc193'));
+  // Open Red Vest + Chest + X-scar
+  fillRect(fg, 7, 25, 18, 4, hex('#d8272d'));
+  hline(fg, 8, 23, 24, hex('#d8272d'));
+  fillRect(fg, 8, 25, 4, 3, hex('#e2393a'));
+  fillRect(fg, 21, 25, 4, 4, hex('#640321'));
+  // Bare chest
+  fillRect(fg, 13, 23, 6, 6, hex('#fbbc89'));
+  fillRect(fg, 13, 24, 4, 4, hex('#fdc193'));
   // Gold vest buttons
-  fg.rect(24, 52, 2, 2, hex('#fdc656'));
-  fg.rect(24, 56, 2, 2, hex('#fdc656'));
+  pxl(fg, 12, 25, hex('#fdc656'));
+  pxl(fg, 12, 27, hex('#fdc656'));
   // X-scar on chest
-  fg.setPixel(30, 53, hex('#a54a39'));
-  fg.setPixel(34, 53, hex('#a54a39'));
-  fg.setPixel(31, 54, hex('#a54a39'));
-  fg.setPixel(33, 54, hex('#a54a39'));
-  fg.setPixel(32, 55, hex('#a54a39'));
-  fg.setPixel(31, 56, hex('#a54a39'));
-  fg.setPixel(33, 56, hex('#a54a39'));
-  fg.setPixel(30, 57, hex('#a54a39'));
-  fg.setPixel(34, 57, hex('#a54a39'));
+  pxl(fg, 15, 25, hex('#a54a39'));
+  pxl(fg, 17, 25, hex('#a54a39'));
+  pxl(fg, 16, 26, hex('#a54a39'));
+  pxl(fg, 15, 27, hex('#a54a39'));
+  pxl(fg, 17, 27, hex('#a54a39'));
 
-  // Back hair
-  fg.ellipse(32, 31, 14, 12, hex('#0c0f1d'));
+  // Back messy black hair
+  const hairDark = hex('#090302');
+  const hairMid = hex('#181f38');
+  fillRect(fg, 9, 13, 14, 7, hairDark);
+  pxl(fg, 8, 16, hairDark);
+  pxl(fg, 23, 16, hairDark);
 
-  // Head
-  drawStandardChibiHead(fg, { cx: 32, cy: 35, rx: 12, ry: 10.5 });
+  // Face
+  drawBaseFace(fg, {
+    skinHi: '#fdc193',
+    skinBase: '#fbbc89',
+    skinShad: '#db7c56',
+    cy: 17,
+  });
 
-  // Luffy big bright eyes + brows + wide grin + left cheek scar
-  // Left eye
-  fg.rect(23, 32, 5, 5, WHITE);
-  fg.rect(25, 33, 2, 3, INK);
-  fg.setPixel(25, 33, WHITE);
-  fg.line(22, 31, 27, 32, INK, 1);
-  // Right eye
-  fg.rect(35, 32, 5, 5, WHITE);
-  fg.rect(36, 33, 2, 3, INK);
-  fg.setPixel(36, 33, WHITE);
-  fg.line(36, 32, 41, 31, INK, 1);
+  // Shadow under straw hat brim across upper forehead
+  hline(fg, 10, 21, 13, hex('#db7c56'));
 
-  // Big confident Luffy grin
-  fg.rect(27, 40, 10, 3, WHITE);
-  fg.line(26, 40, 27, 41, INK, 1);
-  fg.line(37, 40, 36, 41, INK, 1);
-  fg.line(27, 43, 36, 43, hex('#a54a39'), 1);
+  // Expressive Luffy eyes (3x3 sclera + dark pupil + catchlight + determined brows)
+  fillRect(fg, 11, 16, 3, 2, WHITE);
+  fillRect(fg, 12, 16, 2, 2, INK);
+  pxl(fg, 12, 16, WHITE);
+  hline(fg, 11, 13, 15, INK);
 
-  // Under-eye scar (character's left = viewer's right)
-  fg.line(36, 38, 39, 39, hex('#833537'), 1);
-  fg.setPixel(37, 40, hex('#833537'));
+  fillRect(fg, 18, 16, 3, 2, WHITE);
+  fillRect(fg, 18, 16, 2, 2, INK);
+  pxl(fg, 19, 16, WHITE);
+  hline(fg, 18, 20, 15, INK);
 
-  // Front messy black hair bangs
-  const hair = hex('#11162a');
-  fg.ellipse(32, 26, 13, 5, hair);
-  fg.line(22, 27, 20, 32, hair, 2);
-  fg.line(26, 26, 25, 31, hair, 2);
-  fg.line(31, 26, 30, 31, hair, 2);
-  fg.line(35, 26, 36, 31, hair, 2);
-  fg.line(40, 27, 42, 32, hair, 2);
+  // Under-eye scar (Luffy's left cheek = viewer's right)
+  hline(fg, 18, 20, 18, hex('#833537'));
+  pxl(fg, 19, 19, hex('#833537'));
 
-  // Iconic Straw Hat (warm straw gold + crimson band)
-  fg.ellipse(32, 23, 21, 5.5, hex('#ca7817'));
-  fg.ellipse(31.5, 22.3, 20.5, 4.8, hex('#e5a93b'));
-  fg.ellipse(29, 21.5, 13, 3.0, hex('#fdd376'));
-  // Crown
-  fg.ellipse(32, 16, 13.5, 8.5, hex('#ca7817'));
-  fg.ellipse(31, 15.5, 12.5, 7.8, hex('#f3be4b'));
-  fg.ellipse(27, 13, 6, 3.5, hex('#fde68a'));
+  // Big confident toothy Luffy grin
+  fillRect(fg, 13, 20, 6, 2, WHITE);
+  pxl(fg, 12, 20, hex('#a54a39'));
+  pxl(fg, 19, 20, hex('#a54a39'));
+  hline(fg, 13, 18, 21, hex('#a54a39'));
+
+  // Messy black bangs peeking below hat brim
+  pxl(fg, 10, 14, hairDark);
+  pxl(fg, 11, 14, hairMid);
+  pxl(fg, 13, 14, hairDark);
+  pxl(fg, 15, 14, hairMid);
+  pxl(fg, 16, 14, hairDark);
+  pxl(fg, 18, 14, hairDark);
+  pxl(fg, 21, 14, hairDark);
+
+  // Iconic Straw Hat (crown + red ribbon + wide brim)
+  hline(fg, 12, 19, 6, hex('#fcca6b'));
+  fillRect(fg, 10, 7, 12, 4, hex('#fcca6b'));
+  fillRect(fg, 11, 7, 5, 2, hex('#fde68a'));
+  vline(fg, 21, 7, 10, hex('#ca7817'));
   // Red ribbon band
-  fg.rect(20, 19, 24, 3, hex('#b91c1c'));
-  fg.rect(21, 19, 14, 2, hex('#dc2626'));
+  hline(fg, 10, 21, 10, hex('#b91c1c'));
+  hline(fg, 11, 17, 10, hex('#e2393a'));
+  // Wide straw brim
+  hline(fg, 6, 25, 11, hex('#fcca6b'));
+  hline(fg, 5, 26, 12, hex('#ca7817'));
+  hline(fg, 7, 17, 11, hex('#fde68a'));
+  hline(fg, 8, 23, 13, hex('#ca7817'));
 
-  return compositeBustWithOutline(bg, fg);
+  return compositeAndUpscale2x(bg, fg);
 }
 
 /* ----------------------------- 2. ZORO ----------------------------- */
+// Palette from zoro_santoryu/spritesheet.png:
+// hair: #82b276 / #6c9361 / #456a53 / #32523c
+// skin: #f0b182 / #d8986e / #c27c5c, coat: #486e55 / #365844 / #243e30
+// earrings: #f4d06c
 function buildZoroPortrait() {
-  const bg = new PixelCanvas(64, 64);
-  drawUnifiedBackdrop(bg, '#34D399', '#34D399');
-  const fg = new PixelCanvas(64, 64);
+  const bg = new PixelCanvas(32, 32);
+  drawUnifiedBackdrop32(bg, '#34D399', '#34D399');
+  const fg = new PixelCanvas(32, 32);
 
-  // Green coat shoulders + chest + haramaki + 3 katana hilts at hip/back
-  // Katana hilts peeking behind right shoulder/waist
-  fg.line(13, 46, 22, 54, hex('#e6f8fa'), 2); // Wado white
-  fg.setPixel(12, 45, hex('#fdc656'));
-  fg.line(11, 51, 20, 58, hex('#991b1b'), 2); // Kitetsu red
-  fg.setPixel(10, 50, hex('#fdc656'));
+  // Green coat collar & chest
+  fillRect(fg, 7, 25, 18, 4, hex('#365844'));
+  hline(fg, 8, 23, 24, hex('#365844'));
+  fillRect(fg, 8, 25, 4, 3, hex('#486e55'));
+  fillRect(fg, 21, 25, 4, 4, hex('#243e30'));
+  // Coat lapels
+  vline(fg, 12, 23, 28, hex('#243e30'));
+  vline(fg, 19, 23, 28, hex('#243e30'));
+  // Chest + diagonal scar hint
+  fillRect(fg, 13, 23, 6, 6, hex('#d8986e'));
+  fillRect(fg, 13, 24, 4, 4, hex('#f0b182'));
+  pxl(fg, 14, 26, hex('#a54a39'));
+  pxl(fg, 15, 27, hex('#a54a39'));
+  pxl(fg, 16, 28, hex('#a54a39'));
 
-  // Green coat bust
-  fg.ellipse(32, 56, 17, 10, hex('#143b2a'));
-  fg.ellipse(31, 55, 16, 9, hex('#235e43'));
-  fg.ellipse(23, 52, 6, 4, hex('#357c58'));
-  // Open chest
-  fg.rect(28, 47, 8, 14, hex('#e8a77d'));
-  fg.rect(29, 47, 5, 13, hex('#f7be95'));
-  // Diagonal chest scar hint
-  fg.line(29, 52, 34, 57, hex('#a54a39'), 1);
-  // Red sash bottom
-  fg.rect(24, 58, 16, 3, hex('#991b1b'));
-
-  // Head
-  drawStandardChibiHead(fg, {
-    skinHi: '#f7be95',
-    skinBase: '#e8a77d',
-    skinShad: '#c87c63',
-    cx: 32,
-    cy: 35,
-    rx: 12,
-    ry: 10.5,
+  // Face
+  drawBaseFace(fg, {
+    skinHi: '#f0b182',
+    skinBase: '#d8986e',
+    skinShad: '#c27c5c',
+    cy: 17,
   });
 
-  // 3 Gold earrings on character's right ear (viewer's left)
-  fg.rect(17, 39, 1, 3, hex('#fdc656'));
-  fg.rect(19, 39, 1, 3, hex('#fdc656'));
-  fg.rect(21, 39, 1, 3, hex('#e5a93b'));
+  // 3 Gold earrings on Zoro's LEFT ear (viewer's right: x=22..23)
+  pxl(fg, 23, 17, hex('#f4d06c'));
+  pxl(fg, 23, 19, hex('#f4d06c'));
+  pxl(fg, 22, 20, hex('#e5a93b'));
 
-  // Zoro serious smirk
-  fg.line(29, 41, 35, 41, hex('#833537'), 1);
-  fg.setPixel(36, 40, hex('#833537'));
+  // Zoro sharp right eye (viewer's left) + furrowed brow
+  fillRect(fg, 11, 16, 3, 2, WHITE);
+  fillRect(fg, 12, 16, 2, 2, INK);
+  pxl(fg, 12, 16, WHITE);
+  hline(fg, 11, 14, 15, INK);
 
-  // Right eye (viewer's left) sharp & open
-  fg.rect(23, 33, 5, 3, WHITE);
-  fg.rect(25, 33, 2, 3, INK);
-  fg.line(22, 31, 28, 33, INK, 1);
+  // Left eye (viewer's right) closed + vertical scar across eye
+  hline(fg, 18, 20, 16, INK);
+  hline(fg, 18, 20, 15, INK);
+  vline(fg, 19, 14, 20, hex('#833537'));
 
-  // Left eye (viewer's right) closed + vertical scar
-  fg.line(35, 32, 41, 31, INK, 1);
-  fg.line(35, 34, 40, 34, INK, 1);
-  fg.line(38, 28, 38, 40, hex('#833537'), 1);
+  // Serious smirk
+  hline(fg, 14, 17, 20, hex('#833537'));
+  pxl(fg, 18, 19, hex('#833537'));
 
-  // Spiky Marimo green hair
-  const gDark = hex('#275b41');
-  const gBase = hex('#4a8f63');
-  const gHi = hex('#74b886');
-  fg.ellipse(32, 23, 14, 8, gDark);
-  fg.ellipse(31, 22, 13, 7, gBase);
-  // Hair spikes (sharp tapered pixel spikes)
-  const spikes = [
-    [19, 25, 2.2, 16, 19],
-    [22, 21, 2.5, 19, 13],
-    [26, 18, 2.6, 25, 10],
-    [31, 17, 2.8, 32, 9],
-    [36, 18, 2.6, 39, 10],
-    [40, 21, 2.5, 45, 14],
-    [43, 25, 2.2, 47, 20],
-  ];
-  for (const [x0, y0, r, x1, y1] of spikes) {
-    drawSharpSpike(fg, x0, y0, r, x1, y1, gBase, gHi);
-  }
-  fg.ellipse(28, 18, 5, 2.2, gHi);
+  // Spiky Marimo green hair with solid connected spikes
+  const gDark = hex('#32523c');
+  const gBase = hex('#6c9361');
+  const gHi = hex('#88b878');
 
-  return compositeBustWithOutline(bg, fg);
+  fillRect(fg, 10, 9, 12, 5, gBase);
+  hline(fg, 9, 22, 12, gBase);
+  hline(fg, 9, 22, 13, gBase);
+  vline(fg, 21, 9, 13, hex('#456a53'));
+  // Solid connected marimo spikes
+  fillRect(fg, 8, 10, 2, 3, gBase);
+  pxl(fg, 8, 9, gHi);
+  fillRect(fg, 10, 8, 3, 2, gBase);
+  pxl(fg, 11, 7, gHi);
+  fillRect(fg, 14, 7, 3, 2, gHi);
+  pxl(fg, 15, 6, gHi);
+  fillRect(fg, 18, 7, 3, 3, gBase);
+  pxl(fg, 19, 6, gHi);
+  fillRect(fg, 21, 9, 2, 3, gDark);
+  pxl(fg, 23, 11, gDark);
+  // Textured bangs
+  hline(fg, 11, 13, 10, gHi);
+  hline(fg, 15, 17, 10, gHi);
+  pxl(fg, 10, 13, gBase);
+  pxl(fg, 13, 13, gHi);
+  pxl(fg, 16, 13, gBase);
+  pxl(fg, 20, 13, gDark);
+
+  return compositeAndUpscale2x(bg, fg);
 }
 
 /* ----------------------------- 3. NARUTO ----------------------------- */
+// Palette from naruto_uzumaki/spritesheet.png:
+// hair: #fef08a / #f4db5d / #d97706
+// skin: #f9bb96 / #f8b994 / #d27b62
+// headband: #485c94 / #35406d / #181f40 + plate #d8dae2 / #989caa
+// jacket: #1e1f30 / #363a4e + orange #e05c18 / #fa7d2b
 function buildNarutoPortrait() {
-  const bg = new PixelCanvas(64, 64);
-  drawUnifiedBackdrop(bg, '#FB923C', '#FDBA74');
-  const fg = new PixelCanvas(64, 64);
+  const bg = new PixelCanvas(32, 32);
+  drawUnifiedBackdrop32(bg, '#FB923C', '#FDBA74');
+  const fg = new PixelCanvas(32, 32);
 
-  // Shippuden Black/Orange Jacket bust
-  fg.ellipse(32, 56, 17, 10, hex('#1a1e2e'));
-  fg.ellipse(31, 55, 16, 9, hex('#2a3042'));
-  fg.rect(24, 54, 16, 7, hex('#ea580c'));
-  fg.rect(26, 54, 10, 6, hex('#f97316'));
+  // Shippuden Black & Orange High-Collar Jacket
+  fillRect(fg, 7, 25, 18, 4, hex('#1e1f30'));
+  hline(fg, 8, 23, 24, hex('#1e1f30'));
+  fillRect(fg, 8, 25, 4, 3, hex('#363a4e'));
+  // Orange chest center
+  fillRect(fg, 12, 26, 8, 3, hex('#e05c18'));
+  fillRect(fg, 13, 26, 4, 2, hex('#fa7d2b'));
   // High collar + central zipper
-  fg.rect(25, 46, 14, 5, hex('#2a3042'));
-  fg.rect(31, 47, 2, 14, hex('#11162a'));
-  fg.setPixel(32, 51, hex('#cbd5e1'));
+  fillRect(fg, 12, 22, 8, 3, hex('#363a4e'));
+  vline(fg, 15, 23, 28, hex('#0d1231'));
+  pxl(fg, 16, 25, hex('#d8dae2'));
 
-  // Headband ribbon tail behind right side
-  fg.line(18, 28, 14, 41, hex('#1e3a8a'), 3);
-  fg.line(16, 32, 13, 43, hex('#172554'), 2);
+  // Headband ribbon tail behind left side
+  vline(fg, 8, 13, 20, hex('#35406d'));
+  pxl(fg, 7, 17, hex('#181f40'));
+  pxl(fg, 7, 19, hex('#181f40'));
 
-  // Head
-  drawStandardChibiHead(fg, { cx: 32, cy: 35, rx: 12, ry: 10.5 });
+  // Face
+  drawBaseFace(fg, {
+    skinHi: '#f9bb96',
+    skinBase: '#f8b994',
+    skinShad: '#d27b62',
+    cy: 17,
+  });
 
-  // Bright blue eyes + big Naruto grin + 3 whiskers per cheek
-  fg.rect(23, 33, 5, 4, WHITE);
-  fg.rect(25, 33, 2, 4, hex('#0284c7'));
-  fg.setPixel(25, 34, hex('#38bdf8'));
-  fg.setPixel(26, 35, INK);
-  fg.line(22, 31, 27, 32, hex('#b45309'), 1);
+  // Bright blue eyes + determined brows
+  fillRect(fg, 11, 16, 3, 2, WHITE);
+  fillRect(fg, 12, 16, 2, 2, hex('#0284c7'));
+  pxl(fg, 12, 16, hex('#38bdf8'));
+  hline(fg, 11, 13, 15, hex('#b45309'));
 
-  fg.rect(35, 33, 5, 4, WHITE);
-  fg.rect(36, 33, 2, 4, hex('#0284c7'));
-  fg.setPixel(36, 34, hex('#38bdf8'));
-  fg.setPixel(37, 35, INK);
-  fg.line(36, 32, 41, 31, hex('#b45309'), 1);
+  fillRect(fg, 18, 16, 3, 2, WHITE);
+  fillRect(fg, 18, 16, 2, 2, hex('#0284c7'));
+  pxl(fg, 19, 16, hex('#38bdf8'));
+  hline(fg, 18, 20, 15, hex('#b45309'));
 
-  // Whiskers
-  for (const wy of [37, 39, 41]) {
-    fg.line(21, wy, 24, wy, hex('#7c2d12'), 1);
-    fg.line(39, wy, 42, wy, hex('#7c2d12'), 1);
-  }
-  // Grin
-  fg.rect(28, 41, 8, 3, WHITE);
-  fg.line(28, 43, 35, 43, hex('#a54a39'), 1);
+  // 3 Whiskers per cheek (crisp horizontal marks)
+  hline(fg, 10, 11, 18, hex('#8c4232'));
+  hline(fg, 10, 11, 20, hex('#8c4232'));
+  hline(fg, 20, 21, 18, hex('#8c4232'));
+  hline(fg, 20, 21, 20, hex('#8c4232'));
 
-  // Navy Konoha headband + silver plate
-  fg.rect(19, 24, 26, 6, hex('#1e3a8a'));
-  fg.rect(20, 24, 24, 2, hex('#2563eb'));
-  fg.rect(25, 24, 14, 5, hex('#94a3b8'));
-  fg.rect(26, 25, 12, 3, hex('#e2e8f0'));
-  // Konoha spiral hint
-  fg.setPixel(31, 26, hex('#334155'));
-  fg.setPixel(32, 26, hex('#334155'));
-  fg.setPixel(33, 27, hex('#334155'));
-  fg.setPixel(31, 27, hex('#334155'));
+  // Confident grin
+  fillRect(fg, 14, 20, 4, 1, WHITE);
+  hline(fg, 14, 17, 21, hex('#a54a39'));
 
-  // Spiky golden blonde hair
+  // Navy Konoha headband + crisp silver plate + spiral hint
+  fillRect(fg, 9, 11, 14, 3, hex('#35406d'));
+  hline(fg, 10, 21, 11, hex('#485c94'));
+  fillRect(fg, 12, 11, 8, 3, hex('#989caa'));
+  fillRect(fg, 13, 12, 6, 1, hex('#d8dae2'));
+  pxl(fg, 15, 12, hex('#35406d'));
+  pxl(fg, 16, 12, hex('#35406d'));
+
+  // Spiky golden blonde hair with solid connected spikes
   const yShad = hex('#d97706');
-  const yBase = hex('#facc15');
+  const yBase = hex('#f4db5d');
   const yHi = hex('#fef08a');
-  fg.ellipse(32, 19, 14, 6, yShad);
-  fg.ellipse(31, 18, 13, 5.5, yBase);
-  const spikes = [
-    [19, 24, 2.4, 13, 18],
-    [22, 20, 2.6, 17, 11],
-    [26, 17, 2.8, 24, 8],
-    [31, 16, 3.0, 32, 7],
-    [36, 17, 2.8, 39, 8],
-    [40, 19, 2.6, 46, 12],
-    [43, 23, 2.4, 49, 19],
-  ];
-  for (const [x0, y0, r, x1, y1] of spikes) {
-    drawSharpSpike(fg, x0, y0, r, x1, y1, yBase, yHi);
-  }
-  // Sharp bangs over headband
-  drawSharpSpike(fg, 23, 23, 1.8, 22, 29, yBase, yHi);
-  drawSharpSpike(fg, 32, 22, 1.5, 32, 26, yBase, yHi);
-  drawSharpSpike(fg, 40, 23, 1.8, 41, 29, yBase, yHi);
+  fillRect(fg, 9, 8, 14, 3, yBase);
+  // Solid connected spikes
+  fillRect(fg, 7, 9, 3, 2, yBase);
+  pxl(fg, 8, 8, yHi);
+  fillRect(fg, 10, 6, 3, 2, yHi);
+  pxl(fg, 11, 5, yHi);
+  fillRect(fg, 14, 5, 4, 3, yHi);
+  pxl(fg, 15, 4, yHi);
+  fillRect(fg, 19, 6, 3, 2, yBase);
+  pxl(fg, 20, 5, yHi);
+  fillRect(fg, 22, 8, 2, 3, yShad);
+  pxl(fg, 24, 9, yShad);
+  // Warm shading on right crown
+  hline(fg, 18, 22, 10, yShad);
+  // Side locks framing headband
+  fillRect(fg, 10, 13, 2, 2, yBase);
+  fillRect(fg, 20, 13, 2, 2, yShad);
 
-  return compositeBustWithOutline(bg, fg);
+  return compositeAndUpscale2x(bg, fg);
 }
 
 /* ----------------------------- 4. SASUKE ----------------------------- */
+// Palette from sasuke_uchiha/spritesheet.png:
+// hair: #4a6388 / #334664 / #111b38 / #02021a
+// skin: #facdb0 / #e4ac90 / #965354
+// shirt: #dde0ec / #c0c6da / #98a0bc, rope: #7e22ce
 function buildSasukePortrait() {
-  const bg = new PixelCanvas(64, 64);
-  drawUnifiedBackdrop(bg, '#60A5FA', '#60A5FA');
-  const fg = new PixelCanvas(64, 64);
+  const bg = new PixelCanvas(32, 32);
+  drawUnifiedBackdrop32(bg, '#60A5FA', '#60A5FA');
+  const fg = new PixelCanvas(32, 32);
 
-  // High-collar white/slate Shippuden shirt + chest + purple shimenawa hint
-  fg.ellipse(32, 56, 17, 10, hex('#94a3b8'));
-  fg.ellipse(31, 55, 16, 9, hex('#e2e8f0'));
-  fg.ellipse(25, 52, 6, 4, hex('#f8fafc'));
-  // High collar up to cheeks
-  fg.rect(20, 42, 6, 9, hex('#cbd5e1'));
-  fg.rect(21, 42, 4, 8, hex('#f1f5f9'));
-  fg.rect(38, 42, 6, 9, hex('#94a3b8'));
-  fg.rect(39, 42, 4, 8, hex('#e2e8f0'));
+  // High-collar white/slate Shippuden shirt + open chest + purple rope hint
+  fillRect(fg, 7, 25, 18, 4, hex('#dde0ec'));
+  hline(fg, 8, 23, 24, hex('#dde0ec'));
+  fillRect(fg, 20, 25, 5, 4, hex('#c0c6da'));
+  // High collar framing neck/jaw
+  fillRect(fg, 10, 21, 3, 4, hex('#dde0ec'));
+  vline(fg, 10, 21, 24, hex('#98a0bc'));
+  fillRect(fg, 19, 21, 3, 4, hex('#c0c6da'));
+  vline(fg, 21, 21, 24, hex('#98a0bc'));
   // Open V-chest
-  fg.rect(28, 46, 8, 12, hex('#fbbd8c'));
-  fg.rect(29, 46, 5, 11, hex('#fdc193'));
-  // Purple rope hint at bottom
-  fg.rect(23, 58, 18, 3, hex('#7e22ce'));
-  fg.rect(25, 58, 12, 2, hex('#a855f7'));
+  fillRect(fg, 14, 23, 4, 5, hex('#facdb0'));
+  // Purple shimenawa hint
+  hline(fg, 12, 19, 28, hex('#7e22ce'));
 
-  // Back spiky Uchiha duckbutt hair
-  const nDark = hex('#0f172a');
-  const nBase = hex('#1e293b');
-  const nHi = hex('#475569');
-  fg.ellipse(32, 27, 14, 10, nDark);
-  drawSharpSpike(fg, 20, 24, 3.0, 11, 19, nDark, nHi);
-  drawSharpSpike(fg, 19, 29, 3.0, 10, 28, nBase, nHi);
-  drawSharpSpike(fg, 21, 34, 2.5, 13, 36, nDark);
-  drawSharpSpike(fg, 44, 25, 2.8, 51, 20, nDark, nHi);
+  // Back spiky Uchiha hair
+  const nDark = hex('#02021a');
+  const nMid = hex('#111b38');
+  const nBase = hex('#334664');
+  const nHi = hex('#4f6a92');
 
-  // Head
-  drawStandardChibiHead(fg, { cx: 32, cy: 35, rx: 11.5, ry: 10.5 });
+  fillRect(fg, 9, 10, 14, 7, nMid);
+  // Duckbutt back spikes (solid connected silhouettes)
+  fillRect(fg, 6, 10, 3, 2, nBase);
+  hline(fg, 7, 9, 10, nHi);
+  fillRect(fg, 6, 13, 3, 2, nMid);
+  pxl(fg, 7, 13, nBase);
+  fillRect(fg, 7, 16, 2, 2, nDark);
+  fillRect(fg, 23, 10, 3, 2, nMid);
+  fillRect(fg, 23, 13, 2, 2, nDark);
 
-  // Sharp dark Uchiha eyes with white sclera + stoic mouth
-  fg.rect(23, 33, 5, 3, WHITE);
-  fg.rect(25, 33, 3, 3, INK);
-  fg.setPixel(25, 33, WHITE);
-  fg.line(22, 31, 28, 32, INK, 1);
+  // Face
+  drawBaseFace(fg, {
+    skinHi: '#facdb0',
+    skinBase: '#facdb0',
+    skinShad: '#e4ac90',
+    cy: 17,
+  });
 
-  fg.rect(35, 33, 5, 3, WHITE);
-  fg.rect(35, 33, 3, 3, INK);
-  fg.setPixel(36, 33, WHITE);
-  fg.line(35, 32, 41, 31, INK, 1);
+  // Sharp Uchiha eyes with subtle Sharingan crimson glint
+  fillRect(fg, 11, 16, 3, 2, WHITE);
+  fillRect(fg, 12, 16, 2, 2, INK);
+  pxl(fg, 12, 17, hex('#dc2626'));
+  pxl(fg, 13, 16, WHITE);
+  hline(fg, 11, 14, 15, INK);
+
+  fillRect(fg, 18, 16, 3, 2, WHITE);
+  fillRect(fg, 18, 16, 2, 2, INK);
+  pxl(fg, 19, 17, hex('#dc2626'));
+  pxl(fg, 18, 16, WHITE);
+  hline(fg, 17, 20, 15, INK);
 
   // Stoic mouth
-  fg.line(30, 41, 34, 41, hex('#87484b'), 1);
+  hline(fg, 15, 17, 20, hex('#965354'));
 
-  // Front framing bangs (long side locks + center parted bangs)
-  fg.ellipse(32, 22, 13, 6, nBase);
-  fg.ellipse(29, 19, 6, 3, nHi);
-  fg.line(21, 24, 19, 40, nBase, 3);
-  fg.line(43, 24, 44, 40, nBase, 3);
-  fg.line(27, 23, 26, 32, nBase, 2);
-  fg.line(37, 23, 38, 32, nBase, 2);
-  fg.line(32, 22, 32, 29, nBase, 2);
+  // Front framing bangs (long side locks + parted center bangs)
+  fillRect(fg, 10, 9, 12, 4, nBase);
+  hline(fg, 12, 18, 9, nHi);
+  vline(fg, 10, 12, 20, nBase);
+  vline(fg, 21, 12, 20, nMid);
+  // Center bangs
+  vline(fg, 13, 12, 15, nBase);
+  vline(fg, 16, 12, 15, nMid);
+  vline(fg, 18, 12, 15, nBase);
 
-  return compositeBustWithOutline(bg, fg);
+  return compositeAndUpscale2x(bg, fg);
 }
 
 /* ----------------------------- 5. GOKU ----------------------------- */
+// Palette from goku_saiyan/spritesheet.png:
+// hair: #627988 / #203444 / #00061f
+// skin: #f9b98d / #d4744d / #954833
+// gi: #ff982a / #f3730d / #c34c0c, blue: #2352b2 / #102a6c
 function buildGokuPortrait() {
-  const bg = new PixelCanvas(64, 64);
-  drawUnifiedBackdrop(bg, '#F97316', '#FACC15');
-  const fg = new PixelCanvas(64, 64);
+  const bg = new PixelCanvas(32, 32);
+  drawUnifiedBackdrop32(bg, '#F97316', '#FACC15');
+  const fg = new PixelCanvas(32, 32);
 
-  // Orange & Blue Turtle School Gi bust
-  fg.ellipse(32, 56, 17, 10, hex('#c2410c'));
-  fg.ellipse(31, 55, 16, 9, hex('#f97316'));
-  fg.ellipse(24, 52, 6, 4, hex('#fb923c'));
+  // Orange & Blue Turtle School Gi
+  fillRect(fg, 7, 25, 18, 4, hex('#f3730d'));
+  hline(fg, 8, 23, 24, hex('#f3730d'));
+  fillRect(fg, 8, 25, 4, 3, hex('#ff982a'));
+  fillRect(fg, 20, 25, 5, 4, hex('#c34c0c'));
   // Blue undershirt V
-  fg.rect(26, 48, 12, 13, hex('#1d4ed8'));
-  fg.rect(28, 48, 8, 11, hex('#2563eb'));
-  // Orange gi lapels crossing over
-  fg.line(24, 48, 31, 58, hex('#f97316'), 3);
-  fg.line(40, 48, 33, 58, hex('#ea580c'), 3);
+  fillRect(fg, 13, 24, 6, 5, hex('#2352b2'));
+  fillRect(fg, 14, 24, 4, 3, hex('#3e76d4'));
+  vline(fg, 18, 24, 28, hex('#102a6c'));
+  // Gi lapels
+  pxl(fg, 12, 24, hex('#f3730d'));
+  pxl(fg, 13, 26, hex('#f3730d'));
+  pxl(fg, 19, 24, hex('#c34c0c'));
+  pxl(fg, 18, 26, hex('#c34c0c'));
 
-  // Iconic Goku asymmetric spiky black hair behind
-  const bDark = hex('#0c0f1d');
-  const bMid = hex('#1e293b');
-  const bHi = hex('#475569');
-  fg.ellipse(32, 27, 13, 9, bDark);
-  // Left 3 big sharp spikes
-  drawSharpSpike(fg, 22, 23, 3.2, 9, 20, bDark, bHi);
-  drawSharpSpike(fg, 21, 28, 3.0, 10, 30, bDark, bHi);
-  drawSharpSpike(fg, 22, 33, 2.4, 14, 37, bMid);
-  // Top-right tall iconic sharp spikes
-  drawSharpSpike(fg, 30, 21, 4.0, 35, 6, bDark, bHi);
-  drawSharpSpike(fg, 35, 23, 3.8, 49, 13, bDark, bHi);
-  drawSharpSpike(fg, 40, 28, 3.2, 53, 24, bDark, bHi);
-  drawSharpSpike(fg, 41, 33, 2.4, 49, 35, bMid);
+  // Iconic Goku asymmetric spiky black hair
+  const bDark = hex('#00061f');
+  const bMid = hex('#203444');
+  const bHi = hex('#627988');
 
-  // Head
-  drawStandardChibiHead(fg, { cx: 32, cy: 36, rx: 11.5, ry: 10 });
+  fillRect(fg, 9, 10, 14, 6, bDark);
+  // Left 3 big horizontal/diagonal spikes
+  fillRect(fg, 5, 11, 4, 2, bDark);
+  pxl(fg, 6, 11, bMid);
+  fillRect(fg, 5, 15, 4, 2, bDark);
+  pxl(fg, 7, 15, bMid);
+  fillRect(fg, 7, 18, 3, 2, bDark);
+  // Top-right tall iconic spikes
+  fillRect(fg, 14, 5, 3, 5, bDark);
+  vline(fg, 15, 5, 8, bMid);
+  fillRect(fg, 19, 6, 4, 4, bDark);
+  vline(fg, 21, 6, 8, bMid);
+  fillRect(fg, 22, 11, 4, 3, bDark);
+  hline(fg, 23, 24, 11, bMid);
+  fillRect(fg, 22, 16, 3, 2, bDark);
 
-  // Determined Goku eyes + confident smirk
-  fg.rect(23, 33, 5, 4, WHITE);
-  fg.rect(25, 34, 3, 3, INK);
-  fg.setPixel(25, 34, WHITE);
-  fg.line(22, 32, 28, 33, INK, 2);
+  // Face
+  drawBaseFace(fg, {
+    skinHi: '#fabb91',
+    skinBase: '#f9b98d',
+    skinShad: '#d4744d',
+    cy: 17,
+  });
 
-  fg.rect(35, 33, 5, 4, WHITE);
-  fg.rect(35, 34, 3, 3, INK);
-  fg.setPixel(36, 34, WHITE);
-  fg.line(35, 33, 41, 32, INK, 2);
+  // Determined Goku eyes + strong brows
+  fillRect(fg, 11, 16, 3, 2, WHITE);
+  fillRect(fg, 12, 16, 2, 2, INK);
+  pxl(fg, 12, 16, WHITE);
+  hline(fg, 11, 14, 15, INK);
 
-  // Confident asymmetric Goku smirk
-  fg.setPixel(29, 41, hex('#a8573d'));
-  fg.line(30, 42, 33, 42, hex('#954833'), 1);
-  fg.setPixel(34, 42, hex('#a8573d'));
+  fillRect(fg, 18, 16, 3, 2, WHITE);
+  fillRect(fg, 18, 16, 2, 2, INK);
+  pxl(fg, 19, 16, WHITE);
+  hline(fg, 17, 20, 15, INK);
 
-  // Front bangs
-  fg.line(26, 25, 24, 32, bMid, 2);
-  fg.line(32, 24, 32, 32, bMid, 2);
-  fg.line(38, 25, 40, 31, bMid, 2);
-  fg.ellipse(30, 22, 6, 2.5, bHi);
+  // Confident asymmetric smirk
+  hline(fg, 14, 17, 20, hex('#954833'));
 
-  return compositeBustWithOutline(bg, fg);
+  // Front framing bangs
+  vline(fg, 12, 12, 15, bMid);
+  vline(fg, 16, 11, 14, bDark);
+  vline(fg, 19, 12, 15, bMid);
+  hline(fg, 12, 16, 10, bHi);
+
+  return compositeAndUpscale2x(bg, fg);
 }
 
 /* ----------------------------- 6. VEGETA ----------------------------- */
+// Palette from vegeta_prince/spritesheet.png:
+// hair: #627d9a / #334155 / #070314
+// skin: #fcc79d / #dc9167 / #ab634a
+// armor: #fefefe / #cbd5e1, undersuit: #1a4ab2 / #020d49, gold: #facc15 / #ca8a04
 function buildVegetaPortrait() {
-  const bg = new PixelCanvas(64, 64);
-  drawUnifiedBackdrop(bg, '#38BDF8', '#38BDF8');
-  const fg = new PixelCanvas(64, 64);
+  const bg = new PixelCanvas(32, 32);
+  drawUnifiedBackdrop32(bg, '#38BDF8', '#38BDF8');
+  const fg = new PixelCanvas(32, 32);
 
   // Saiyan Armor bust (blue undersuit, white chestplate, gold shoulder pads)
-  fg.ellipse(32, 56, 17, 10, hex('#1e3a8a'));
-  fg.ellipse(31, 55, 16, 9, hex('#1d4ed8'));
-  // White chestplate
-  fg.rect(22, 48, 20, 12, hex('#cbd5e1'));
-  fg.rect(23, 48, 17, 10, hex('#f8fafc'));
+  fillRect(fg, 7, 25, 18, 4, hex('#1a4ab2'));
+  fillRect(fg, 11, 24, 10, 5, hex('#fefefe'));
+  fillRect(fg, 18, 24, 3, 5, hex('#cbd5e1'));
   // Gold ribbed shoulder pads
-  fg.line(15, 48, 25, 51, hex('#ca8a04'), 5);
-  fg.line(16, 47, 25, 50, hex('#facc15'), 3);
-  fg.line(39, 51, 49, 48, hex('#ca8a04'), 5);
-  fg.line(39, 50, 48, 47, hex('#eab308'), 3);
+  fillRect(fg, 6, 24, 5, 3, hex('#facc15'));
+  hline(fg, 7, 10, 26, hex('#ca8a04'));
+  fillRect(fg, 21, 24, 5, 3, hex('#facc15'));
+  hline(fg, 21, 24, 26, hex('#ca8a04'));
 
-  // Tall flame-shaped Vegeta hair with cool slate-blue highlights
-  const vDark = hex('#0c0f1d');
+  // Tall flame-shaped Vegeta hair
+  const vDark = hex('#070314');
   const vSlate = hex('#334155');
-  const vHi = hex('#64748b');
-  fg.ellipse(32, 24, 12, 10, vDark);
-  drawSharpSpike(fg, 32, 21, 5.2, 32, 5, vDark, vSlate);
-  drawSharpSpike(fg, 26, 22, 3.5, 19, 10, vDark, vSlate);
-  drawSharpSpike(fg, 38, 22, 3.5, 45, 10, vDark, vSlate);
-  drawSharpSpike(fg, 21, 27, 2.8, 16, 19, vDark);
-  drawSharpSpike(fg, 43, 27, 2.8, 48, 19, vDark);
-  // Slate flame ridges
-  drawSharpSpike(fg, 30, 20, 1.8, 32, 9, vSlate, vHi);
-  drawSharpSpike(fg, 36, 20, 1.4, 42, 12, vSlate);
-  drawSharpSpike(fg, 25, 21, 1.4, 21, 13, vSlate);
+  const vHi = hex('#627d9a');
 
-  // Head (high forehead + sharp widow's peak)
-  drawStandardChibiHead(fg, { cx: 32, cy: 36, rx: 11.5, ry: 10 });
+  fillRect(fg, 10, 9, 12, 5, vDark);
+  // Central tall flame
+  fillRect(fg, 14, 4, 4, 6, vDark);
+  pxl(fg, 15, 4, vSlate);
+  vline(fg, 15, 5, 9, vHi);
+  // Side flames
+  fillRect(fg, 10, 6, 3, 4, vDark);
+  vline(fg, 11, 7, 9, vSlate);
+  fillRect(fg, 19, 6, 3, 4, vDark);
+  vline(fg, 20, 7, 9, vSlate);
+  fillRect(fg, 8, 10, 2, 4, vDark);
+  fillRect(fg, 22, 10, 2, 4, vDark);
 
-  // Widow's peak
-  fg.rect(30, 26, 4, 3, vDark);
-  fg.rect(31, 29, 2, 2, vDark);
+  // Wide forehead + Face
+  drawBaseFace(fg, {
+    skinHi: '#fcc79d',
+    skinBase: '#fcc79d',
+    skinShad: '#dc9167',
+    cy: 18,
+  });
 
-  // Sharp Vegeta scowl + eyes + serious proud mouth
-  fg.rect(23, 34, 5, 3, WHITE);
-  fg.rect(25, 34, 3, 3, INK);
-  fg.setPixel(25, 34, WHITE);
-  fg.line(22, 32, 29, 34, INK, 2);
+  // Pronounced Widow's Peak
+  fillRect(fg, 14, 13, 4, 2, vDark);
+  fillRect(fg, 15, 15, 2, 1, vDark);
+  pxl(fg, 10, 14, vDark);
+  pxl(fg, 21, 14, vDark);
 
-  fg.rect(35, 34, 5, 3, WHITE);
-  fg.rect(35, 34, 3, 3, INK);
-  fg.setPixel(36, 34, WHITE);
-  fg.line(34, 34, 41, 32, INK, 2);
+  // Severe Vegeta scowl + intense eyes
+  fillRect(fg, 11, 17, 3, 2, WHITE);
+  fillRect(fg, 12, 17, 2, 2, INK);
+  pxl(fg, 12, 17, WHITE);
+  hline(fg, 11, 14, 16, INK);
+
+  fillRect(fg, 18, 17, 3, 2, WHITE);
+  fillRect(fg, 18, 17, 2, 2, INK);
+  pxl(fg, 19, 17, WHITE);
+  hline(fg, 17, 20, 16, INK);
 
   // Proud scowl mouth
-  fg.setPixel(29, 42, hex('#975439'));
-  fg.rect(30, 42, 3, 1, hex('#280811'));
-  fg.setPixel(33, 42, hex('#975439'));
+  hline(fg, 14, 17, 21, hex('#ab634a'));
+  pxl(fg, 15, 21, hex('#280811'));
+  pxl(fg, 16, 21, hex('#280811'));
 
-  return compositeBustWithOutline(bg, fg);
+  return compositeAndUpscale2x(bg, fg);
 }
 
 const PORTRAITS = [
@@ -566,9 +668,15 @@ const PORTRAITS = [
   { id: 'vegeta_prince', build: buildVegetaPortrait },
 ];
 
+const forceOverwrite = process.argv.includes('--force');
+
 for (const { id, build } of PORTRAITS) {
-  const canvas = build();
   const outPath = path.join(AVATARS_ROOT, id, 'portrait.png');
+  if (fs.existsSync(outPath) && !forceOverwrite) {
+    console.log('Preserving existing illustrated portrait (pass --force to overwrite) ->', outPath);
+    continue;
+  }
+  const canvas = build();
   fs.writeFileSync(outPath, encodePng(canvas));
-  console.log('Generated 64x64 V3.1 portrait ->', outPath);
+  console.log('Generated 64x64 (32x32 2x) V3.1 portrait ->', outPath);
 }

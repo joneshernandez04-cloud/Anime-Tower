@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { ECONOMY_CURRENCY_NAME } from '../game/economyRules';
 import {
   PROGRESSION_LOCAL_LIMITATIONS_NOTICE,
@@ -14,6 +15,13 @@ import type {
 } from '../hooks/usePlayerProgression';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
+import { PixelUiIcon } from './ui/PixelUiIcon';
+import {
+  ACTIVE_INDICATOR_SPRING,
+  ARCADE_EASE,
+  getStaggerItemDelay,
+  MICRO_INTERACTION_TRANSITION,
+} from './ui/ScreenTransition';
 
 export interface ProgressionScreenProps {
   mode: 'guest' | 'account';
@@ -157,11 +165,11 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
   const syncLabel =
     mode === 'account'
       ? syncStatus === 'synced'
-        ? 'CUENTA SINCRONIZADA'
+        ? 'Sincronizada'
         : syncStatus === 'loading'
-          ? 'SINCRONIZANDO...'
-          : 'ERROR DE SINCRONIZACIÓN'
-      : 'MODO INVITADO (LOCAL)';
+          ? 'Sincronizando...'
+          : 'Error'
+      : 'Invitado';
 
   return (
     <div
@@ -173,59 +181,67 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
       {/* Header */}
       <header className="safe-top-bar relative z-10 flex items-center justify-between gap-3 border-b-2 border-[#2B3A5C] bg-[#0D1324]/92 px-4 py-3 sm:px-8 sm:py-4">
         <div className="flex items-center gap-3 min-w-0">
-          <button
+          <motion.button
             type="button"
             data-testid="progression-back-btn"
+            aria-label="Volver"
             onClick={() => {
               soundEngine.play('select');
               onBack();
             }}
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.97 }}
+            transition={MICRO_INTERACTION_TRANSITION}
             className="rpg-btn rpg-btn-slate h-10 px-3 font-pixel-body text-sm font-bold shrink-0"
           >
-            <PixelIcon name="arrowLeft" size={16} />
-            <span className="hidden sm:inline">VOLVER</span>
-          </button>
+            <PixelUiIcon name="arrow-left" size={16} />
+            <span className="hidden sm:inline">Volver</span>
+          </motion.button>
 
-          <div className="min-w-0">
-            <h1 className="truncate font-pixel-title text-xs sm:text-lg tracking-[0.06em] sm:tracking-[0.08em] text-[#F0C66A] px-text-shadow">
-              MISIONES Y LOGROS
-            </h1>
-            <p className="hidden sm:block truncate font-pixel-body text-xs sm:text-sm text-[#B8C4DC]">
-              Completa objetivos en la torre y desbloquea hitos permanentes
-            </p>
-          </div>
+          <h1 className="truncate font-pixel-title text-[11px] sm:text-lg tracking-[0.04em] sm:tracking-[0.08em] text-[#F0C66A] px-text-shadow">
+            MISIONES Y LOGROS
+          </h1>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
+          <motion.button
             type="button"
             onClick={() => {
               soundEngine.play('select');
               onOpenAvatars();
             }}
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.97 }}
+            transition={MICRO_INTERACTION_TRANSITION}
             className="rpg-btn rpg-btn-cyan hidden sm:inline-flex h-10 px-3 font-pixel-body text-xs font-bold"
           >
             <PixelIcon name="star" size={16} />
-            TIENDA
-          </button>
+            Avatares
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
             onClick={onToggleSound}
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.96 }}
+            transition={MICRO_INTERACTION_TRANSITION}
             aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
             className="rpg-btn rpg-btn-slate h-10 w-10 p-0"
           >
-            <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
-          </button>
+            <PixelUiIcon name={soundEnabled ? 'volume-on' : 'volume-off'} size={20} />
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
             onClick={onOpenSettings}
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.96 }}
+            transition={MICRO_INTERACTION_TRANSITION}
             aria-label="Abrir configuración"
             className="rpg-btn rpg-btn-slate h-10 w-10 p-0"
           >
-            <PixelIcon name="gear" size={18} />
-          </button>
+            <PixelUiIcon name="settings" size={20} />
+          </motion.button>
         </div>
       </header>
 
@@ -262,13 +278,13 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
           <div className="flex items-center justify-between gap-3 border-2 border-[#2B3D60] bg-[#121B32] px-3.5 py-2.5">
             <div>
               <p className="font-pixel-body text-xs uppercase tracking-wider text-[#9BB0D4]">
-                MISIONES COMPLETADAS
+                MISIONES
               </p>
               <p
                 data-testid="progression-missions-count"
                 className="font-pixel-hud text-xl sm:text-2xl text-[#6EE7B7]"
               >
-                {summary.completedMissions} / {summary.totalMissions}
+                {summary.completedMissions}/{summary.totalMissions}
               </p>
             </div>
             {summary.claimableMissions > 0 && (
@@ -276,8 +292,7 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                 data-testid="progression-claimable-badge"
                 className="border-2 border-[#F0C66A] bg-[#2B2210] px-2.5 py-1 font-pixel-body text-xs font-bold text-[#FCE6A6] animate-pulse"
               >
-                {summary.claimableMissions}{' '}
-                {summary.claimableMissions === 1 ? 'LISTA' : 'LISTAS'}
+                +{summary.claimableMissions}
               </span>
             )}
           </div>
@@ -285,13 +300,13 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
           <div className="flex items-center justify-between gap-3 border-2 border-[#2B3D60] bg-[#121B32] px-3.5 py-2.5">
             <div>
               <p className="font-pixel-body text-xs uppercase tracking-wider text-[#9BB0D4]">
-                LOGROS DESBLOQUEADOS
+                LOGROS
               </p>
               <p
                 data-testid="progression-achievements-count"
                 className="font-pixel-hud text-xl sm:text-2xl text-[#93C5FD]"
               >
-                {summary.unlockedAchievements} / {summary.totalAchievements}
+                {summary.unlockedAchievements}/{summary.totalAchievements}
               </p>
             </div>
             <PixelIcon name="trophy" size={24} />
@@ -336,7 +351,7 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
           aria-label="Secciones de progresión"
           className="flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="flex items-center gap-2">
+          <div className="inline-flex items-center gap-2 border-2 border-[#394D70] bg-[#151B32]/85 p-1">
             <button
               type="button"
               role="tab"
@@ -346,12 +361,28 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                 soundEngine.play('select');
                 setActiveTab('missions');
               }}
-              className={`rpg-btn min-h-[44px] px-4 font-pixel-title text-xs sm:text-sm tracking-[0.08em] ${
-                activeTab === 'missions' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+              className={`relative min-h-[40px] px-4 py-1.5 font-pixel-title text-xs sm:text-sm tracking-[0.08em] cursor-pointer transition-colors ${
+                activeTab === 'missions'
+                  ? 'text-[#101426]'
+                  : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
               }`}
             >
-              <PixelIcon name="scroll" size={16} />
-              MISIONES ({summary.completedMissions}/{summary.totalMissions})
+              {activeTab === 'missions' && (
+                <motion.span
+                  layoutId="progression-active-tab"
+                  transition={ACTIVE_INDICATOR_SPRING}
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-[#F0C66A] border-2 border-[#FFFDF7]"
+                />
+              )}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                <PixelIcon
+                  name="scroll"
+                  size={16}
+                  tone={activeTab === 'missions' ? 'dark' : 'default'}
+                />
+                MISIONES ({summary.completedMissions}/{summary.totalMissions})
+              </span>
             </button>
 
             <button
@@ -363,12 +394,28 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                 soundEngine.play('select');
                 setActiveTab('achievements');
               }}
-              className={`rpg-btn min-h-[44px] px-4 font-pixel-title text-xs sm:text-sm tracking-[0.08em] ${
-                activeTab === 'achievements' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+              className={`relative min-h-[40px] px-4 py-1.5 font-pixel-title text-xs sm:text-sm tracking-[0.08em] cursor-pointer transition-colors ${
+                activeTab === 'achievements'
+                  ? 'text-[#101426]'
+                  : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
               }`}
             >
-              <PixelIcon name="trophy" size={16} />
-              LOGROS ({summary.unlockedAchievements}/{summary.totalAchievements})
+              {activeTab === 'achievements' && (
+                <motion.span
+                  layoutId="progression-active-tab"
+                  transition={ACTIVE_INDICATOR_SPRING}
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-[#F0C66A] border-2 border-[#FFFDF7]"
+                />
+              )}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                <PixelIcon
+                  name="trophy"
+                  size={16}
+                  tone={activeTab === 'achievements' ? 'dark' : 'default'}
+                />
+                LOGROS ({summary.unlockedAchievements}/{summary.totalAchievements})
+              </span>
             </button>
           </div>
 
@@ -438,17 +485,24 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                 No hay misiones en este filtro todavía.
               </div>
             ) : (
-              filteredMissions.map((mission) => {
+              filteredMissions.map((mission, index) => {
                 const statusMeta = getMissionStatusMeta(mission.status);
                 const isClaiming = claimingId === mission.id;
                 const justClaimed = recentlyClaimedId === mission.id;
 
                 return (
-                  <article
+                  <motion.article
                     key={mission.id}
                     data-testid={`mission-card-${mission.id}`}
                     data-mission-status={mission.status}
-                    className={`rpg-panel flex flex-col justify-between gap-3.5 p-4 transition-transform duration-200 ${
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: 0.18,
+                      delay: getStaggerItemDelay(index),
+                      ease: ARCADE_EASE,
+                    }}
+                    className={`rpg-panel flex flex-col justify-between gap-3.5 p-4 ${
                       mission.canClaim
                         ? 'border-[#F0C66A] shadow-[0_0_18px_rgba(240,198,106,0.18)]'
                         : justClaimed
@@ -465,7 +519,7 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                           <h2 className="font-pixel-title text-xs sm:text-sm leading-snug text-[#F2E8D5]">
                             {mission.title}
                           </h2>
-                          <p className="mt-1 font-pixel-body text-xs sm:text-sm leading-snug text-[#C7D2E6]">
+                          <p className="mt-1 font-pixel-body text-xs leading-snug text-[#C7D2E6] line-clamp-1">
                             {mission.description}
                           </p>
                         </div>
@@ -480,14 +534,10 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
 
                     {/* Progress Bar */}
                     <div>
-                      <div className="mb-1 flex items-center justify-between font-pixel-body text-xs text-[#C7D2E6]">
-                        <span>
-                          Progreso:{' '}
-                          <strong className="text-[#F0C66A]">
-                            {mission.progress}/{mission.target}
-                          </strong>{' '}
-                          {mission.progressUnit}
-                        </span>
+                      <div className="mb-1 flex items-center justify-between font-pixel-hud text-sm text-[#C7D2E6]">
+                        <strong className="text-[#F0C66A]">
+                          {mission.progress}/{mission.target}
+                        </strong>
                         <span>{mission.progressPct}%</span>
                       </div>
                       <div
@@ -513,40 +563,42 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
 
                     {/* Footer: Reward + Claim CTA */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#263554] pt-3">
-                      <div className="flex items-center gap-1.5 font-pixel-body text-xs sm:text-sm font-bold text-[#F0C66A]">
-                        <PixelIcon name="star" size={14} />
-                        <span>+{mission.rewardFragments} Fragmentos</span>
+                      <div className="flex items-center gap-1.5 font-pixel-hud text-base text-[#F0C66A]">
+                        <PixelIcon name="star" size={16} />
+                        <span>+{mission.rewardFragments}</span>
                       </div>
 
                       {mission.status === 'claimed' ? (
                         <span className="inline-flex items-center gap-1.5 font-pixel-body text-xs font-bold text-[#6EE7B7]">
-                          <PixelIcon name="check" size={14} />
-                          RECOMPENSA RECLAMADA
+                          <PixelUiIcon name="check" size={16} />
+                          Reclamada
                         </span>
                       ) : mission.canClaim ? (
-                        <button
+                        <motion.button
                           type="button"
                           disabled={isClaiming}
                           data-testid={`claim-mission-${mission.id}`}
                           onClick={() => void handleClaim(mission)}
+                          whileHover={{ y: -1 }}
+                          whileTap={{ scale: 0.97 }}
+                          transition={MICRO_INTERACTION_TRANSITION}
                           className="rpg-btn rpg-btn-gold h-9 px-3.5 font-pixel-title text-[11px] tracking-[0.06em]"
                         >
                           {isClaiming
-                            ? 'RECLAMANDO...'
-                            : `RECLAMAR +${mission.rewardFragments}`}
-                        </button>
+                            ? 'Reclamando...'
+                            : `Reclamar +${mission.rewardFragments}`}
+                        </motion.button>
                       ) : mission.requiresAccount && mode === 'guest' ? (
                         <span className="font-pixel-body text-xs text-[#9BB0D4]">
-                          Requiere cuenta registrada
+                          Solo cuenta
                         </span>
                       ) : (
-                        <span className="font-pixel-body text-xs text-[#9BB0D4]">
-                          Faltan {Math.max(0, mission.target - mission.progress)}{' '}
-                          {mission.progressUnit}
+                        <span className="font-pixel-hud text-sm text-[#9BB0D4]">
+                          -{Math.max(0, mission.target - mission.progress)}
                         </span>
                       )}
                     </div>
-                  </article>
+                  </motion.article>
                 );
               })
             )}
@@ -562,14 +614,21 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                 No hay logros en este filtro todavía.
               </div>
             ) : (
-              filteredAchievements.map((ach) => {
+              filteredAchievements.map((ach, index) => {
                 const unlockDate = formatUnlockDate(ach.unlockedAt);
                 return (
-                  <article
+                  <motion.article
                     key={ach.id}
                     data-testid={`achievement-card-${ach.id}`}
                     data-unlocked={ach.unlocked ? 'true' : 'false'}
-                    className={`rpg-panel flex flex-col justify-between gap-3 p-4 transition-all ${
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: 0.18,
+                      delay: getStaggerItemDelay(index),
+                      ease: ARCADE_EASE,
+                    }}
+                    className={`rpg-panel flex flex-col justify-between gap-3 p-4 ${
                       ach.unlocked
                         ? 'border-[#C9A24B] bg-[#161D35]'
                         : 'opacity-80 bg-[#101629]'
@@ -583,16 +642,17 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                             : 'border-[#2E3C5C] bg-[#0D1324] grayscale opacity-60'
                         }`}
                       >
-                        <PixelIcon
-                          name={ach.unlocked ? ach.icon : 'lock'}
-                          size={22}
-                        />
+                        {ach.unlocked ? (
+                          <PixelIcon name={ach.icon} size={22} />
+                        ) : (
+                          <PixelUiIcon name="lock" size={20} className="text-[#94A3B8]" />
+                        )}
                       </div>
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <h2
-                            className={`font-pixel-title text-xs sm:text-sm leading-snug ${
+                            className={`font-pixel-title text-xs sm:text-sm leading-snug truncate ${
                               ach.unlocked ? 'text-[#F0C66A]' : 'text-[#A0AEC0]'
                             }`}
                           >
@@ -608,33 +668,27 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
                             {ach.unlocked ? 'DESBLOQUEADO' : 'BLOQUEADO'}
                           </span>
                         </div>
-                        <p className="mt-1 font-pixel-body text-xs leading-snug text-[#C7D2E6]">
-                          {ach.description}
+                        <p className="mt-1 font-pixel-body text-xs leading-snug text-[#C7D2E6] line-clamp-1">
+                          {ach.conditionLabel}
                         </p>
                       </div>
                     </div>
 
-                    <div className="border-t border-[#263554] pt-2.5 font-pixel-body text-xs">
-                      <p className="text-[#9BB0D4]">
-                        <strong className="text-[#D8CCB6]">Condición:</strong>{' '}
-                        {ach.conditionLabel}
-                      </p>
-                      <div className="mt-1.5 flex items-center justify-between gap-2">
-                        <span className="text-[#B8C4DC]">
-                          Avance: {ach.progress}/{ach.target}
+                    <div className="flex items-center justify-between gap-2 border-t border-[#263554] pt-2.5 font-pixel-hud text-sm">
+                      <span className="text-[#B8C4DC]">
+                        {ach.progress}/{ach.target}
+                      </span>
+                      {ach.unlocked && unlockDate ? (
+                        <span className="font-bold text-[#6EE7B7]">
+                          {unlockDate}
                         </span>
-                        {ach.unlocked && unlockDate ? (
-                          <span className="font-bold text-[#6EE7B7]">
-                            {unlockDate}
-                          </span>
-                        ) : ach.requiresAccount && mode === 'guest' ? (
-                          <span className="text-[#9BB0D4]">Solo cuenta</span>
-                        ) : (
-                          <span className="text-[#7B8BA8]">En curso</span>
-                        )}
-                      </div>
+                      ) : ach.requiresAccount && mode === 'guest' ? (
+                        <span className="font-pixel-body text-xs text-[#9BB0D4]">Solo cuenta</span>
+                      ) : (
+                        <span className="font-pixel-body text-xs text-[#7B8BA8]">En curso</span>
+                      )}
                     </div>
-                  </article>
+                  </motion.article>
                 );
               })
             )}
@@ -646,10 +700,7 @@ export const ProgressionScreen: React.FC<ProgressionScreenProps> = ({
           data-testid="progression-limitations-notice"
           className="border border-[#263554] bg-[#0D1324]/85 px-4 py-3 font-pixel-body text-xs leading-relaxed text-[#9BB0D4]"
         >
-          {PROGRESSION_LOCAL_LIMITATIONS_NOTICE}{' '}
-          {mode === 'guest'
-            ? 'En modo invitado tu avance de misiones, logros y recompensas reclamadas se conserva únicamente en este navegador y no se transfiere al crear o iniciar sesión en una cuenta registrada.'
-            : 'Tus misiones, logros y recompensas reclamadas se sincronizan automáticamente con tu cuenta.'}
+          {PROGRESSION_LOCAL_LIMITATIONS_NOTICE}
         </footer>
       </main>
     </div>

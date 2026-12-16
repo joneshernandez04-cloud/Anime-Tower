@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   CATEGORY_TOPICS,
   FRANCHISE_TOPICS,
@@ -10,6 +11,13 @@ import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { PixelUiIcon } from './ui/PixelUiIcon';
+import {
+  ACTIVE_INDICATOR_SPRING,
+  ARCADE_EASE,
+  getStaggerItemDelay,
+  MICRO_INTERACTION_TRANSITION,
+} from './ui/ScreenTransition';
 
 interface TopicSelectorProps {
   gameMode: GameMode;
@@ -44,13 +52,35 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
 }) => {
   const [activeMode, setActiveMode] = useState<TopicMode>('franchise');
   const [query, setQuery] = useState('');
+  const [rulesOpen, setRulesOpen] = useState(false);
   const tabRefs = useRef<Record<TopicMode, HTMLButtonElement | null>>({
     franchise: null,
     category: null,
   });
 
+  useEffect(() => {
+    if (!rulesOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setRulesOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [rulesOpen]);
+
   const isInfinite = gameMode === 'infinite';
   const isVersus = gameMode === 'versus';
+
+  const modeRuleText = isVersus
+    ? 'Duelo por turnos · Respuestas selladas compartidas · 30s por turno.'
+    : isInfinite
+      ? 'Pisos 1–7 del banco local · IA desde el piso 8 · Trampas extremas desde el piso 11.'
+      : '7 preguntas progresivas · 30s por nivel · Respuestas selladas.';
+
+  const modeBadges = isVersus
+    ? ['1v1', '30s', 'Selladas']
+    : isInfinite
+      ? ['∞', '30s', 'IA Piso 8+']
+      : ['7 pisos', '30s', 'Selladas'];
 
   const filteredFranchises = useMemo(
     () => searchTopics(FRANCHISE_TOPICS, query),
@@ -109,43 +139,57 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
     activeMode === 'franchise' ? categoryResultCount : franchiseResultCount;
 
   return (
-    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div
+      className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col"
+      onClick={() => {
+        if (rulesOpen) setRulesOpen(false);
+      }}
+    >
       <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
       {/* Top Retro Shell Strip */}
       <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <button
+            <motion.button
               type="button"
               onClick={onBack}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
-              <PixelIcon name="arrowLeft" size={18} />
-              {isVersus ? 'Equipos' : 'Modos'}
-            </button>
+              <PixelUiIcon name="arrow-left" size={16} />
+              Volver
+            </motion.button>
             <div className="hidden sm:block">
               <AnimeTowerEmblem compact />
             </div>
           </div>
 
           <div className="flex items-center gap-2.5">
-            <button
+            <motion.button
               type="button"
               onClick={onToggleSound}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
-            </button>
-            <button
+              <PixelUiIcon name={soundEnabled ? 'volume-on' : 'volume-off'} size={20} />
+            </motion.button>
+            <motion.button
               type="button"
               onClick={onOpenSettings}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label="Abrir configuración"
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name="gear" size={18} />
-            </button>
+              <PixelUiIcon name="settings" size={20} />
+            </motion.button>
           </div>
         </div>
       </header>
@@ -164,42 +208,81 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                 size={18}
               />
               {isVersus
-                ? `MODO VERSUS · ${versusNames?.redName ?? 'Equipo Rojo'} VS ${versusNames?.blueName ?? 'Equipo Azul'}`
+                ? `VERSUS · ${versusNames?.redName ?? 'Rojo'} vs ${versusNames?.blueName ?? 'Azul'}`
                 : isInfinite
                   ? 'MODO INFINITO'
                   : 'TORRE CLÁSICA'}
             </p>
             <h1 className="mt-1.5 font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.4] text-[#F0C66A] px-text-shadow-lg">
-              {isVersus ? 'ELIGE TEMA DEL DUELO' : 'ELIGE TU TEMÁTICA'}
+              {isVersus ? 'TEMÁTICA DEL DUELO' : 'TEMÁTICAS'}
             </h1>
-            <p className="mt-2 font-pixel-body text-sm sm:text-base text-[#D8CCB6] px-text-shadow">
-              {isVersus
-                ? 'Duelo por turnos · Respuestas selladas compartidas · 30s fijos por turno · Pase de turno entre pisos'
-                : isInfinite
-                  ? 'Pisos 1–7 del banco local · IA adaptativa desde el piso 8 · 30s fijos · Trampas extremas desde el piso 11'
-                  : '7 preguntas progresivas de Fácil a Muy difícil · 30s por nivel · Sin límite diario de partidas'}
-            </p>
+            <div className="relative mt-2.5 flex flex-wrap items-center gap-2">
+              {modeBadges.map((badge) => (
+                <span
+                  key={badge}
+                  className="border border-[#394D70] bg-[#151B32]/90 px-2.5 py-0.5 font-pixel-hud text-sm tracking-wider text-[#F0C66A]"
+                >
+                  {badge}
+                </span>
+              ))}
+              <button
+                type="button"
+                aria-label="Ver reglas del modo"
+                aria-expanded={rulesOpen}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setRulesOpen((prev) => !prev);
+                }}
+                className="rpg-btn rpg-btn-slate h-7 w-7 p-0"
+              >
+                <PixelUiIcon name="help" size={16} />
+              </button>
+              <AnimatePresence>
+                {rulesOpen && (
+                  <motion.div
+                    role="dialog"
+                    aria-label="Reglas del modo"
+                    initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                    transition={{ duration: 0.14, ease: ARCADE_EASE }}
+                    onClick={(event) => event.stopPropagation()}
+                    className="rpg-panel-gold absolute left-0 top-9 z-30 w-72 p-3 shadow-2xl"
+                  >
+                    <p className="font-pixel-body text-xs leading-snug text-[#F2E8D5]">
+                      {modeRuleText}
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           </div>
 
           {isVersus && onOpenRoulette ? (
-            <button
+            <motion.button
               type="button"
               onClick={onOpenRoulette}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs tracking-wider shrink-0 self-start lg:self-auto"
             >
               <PixelIcon name="roulette" size={18} tone="dark" />
-              PREFERIR RULETA
-            </button>
+              RULETA
+            </motion.button>
           ) : (
-            <button
+            <motion.button
               type="button"
               data-testid="solo-random-roulette-btn"
               onClick={handleRandom}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs tracking-wider shrink-0 self-start lg:self-auto"
             >
               <PixelIcon name="roulette" size={18} tone="dark" />
-              TEMÁTICA ALEATORIA
-            </button>
+              ALEATORIA
+            </motion.button>
           )}
         </div>
 
@@ -208,7 +291,7 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
           <div
             role="tablist"
             aria-label="Modalidad de temáticas"
-            className="inline-flex flex-wrap gap-2 self-start"
+            className="inline-flex flex-wrap gap-2 self-start border-2 border-[#394D70] bg-[#151B32]/85 p-1"
           >
             <button
               ref={(el) => {
@@ -224,13 +307,26 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                 setActiveMode('franchise');
               }}
               onKeyDown={(e) => handleTabKeyDown(e, 'franchise')}
-              className={`rpg-btn min-h-[44px] px-4 py-2 font-pixel-body text-sm sm:text-base font-bold ${
+              className={`relative min-h-[40px] px-4 py-1.5 font-pixel-body text-sm sm:text-base font-bold cursor-pointer transition-colors ${
                 activeMode === 'franchise'
-                  ? 'rpg-btn-primary'
-                  : 'rpg-btn-slate text-[#C4D0E5]'
+                  ? 'text-[#FFFDF7]'
+                  : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
               }`}
             >
-              Animes específicos ({FRANCHISE_TOPICS.length})
+              {activeMode === 'franchise' && (
+                <motion.span
+                  layoutId="topic-selector-active-tab"
+                  transition={ACTIVE_INDICATOR_SPRING}
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-[#2C4F8D] border-2 border-[#77D8D5]"
+                />
+              )}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                <span>Franquicias</span>
+                <span className="border border-[#394D70] bg-[#101426]/80 px-1.5 py-0.5 font-pixel-hud text-xs text-[#F0C66A]">
+                  {FRANCHISE_TOPICS.length}
+                </span>
+              </span>
             </button>
             <button
               ref={(el) => {
@@ -246,13 +342,26 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                 setActiveMode('category');
               }}
               onKeyDown={(e) => handleTabKeyDown(e, 'category')}
-              className={`rpg-btn min-h-[44px] px-4 py-2 font-pixel-body text-sm sm:text-base font-bold ${
+              className={`relative min-h-[40px] px-4 py-1.5 font-pixel-body text-sm sm:text-base font-bold cursor-pointer transition-colors ${
                 activeMode === 'category'
-                  ? 'rpg-btn-primary'
-                  : 'rpg-btn-slate text-[#C4D0E5]'
+                  ? 'text-[#FFFDF7]'
+                  : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
               }`}
             >
-              Géneros y categorías ({CATEGORY_TOPICS.length})
+              {activeMode === 'category' && (
+                <motion.span
+                  layoutId="topic-selector-active-tab"
+                  transition={ACTIVE_INDICATOR_SPRING}
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-[#2C4F8D] border-2 border-[#77D8D5]"
+                />
+              )}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                <span>Categorías</span>
+                <span className="border border-[#394D70] bg-[#101426]/80 px-1.5 py-0.5 font-pixel-hud text-xs text-[#F0C66A]">
+                  {CATEGORY_TOPICS.length}
+                </span>
+              </span>
             </button>
           </div>
 
@@ -260,8 +369,8 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
             <label htmlFor="topic-search" className="sr-only">
               Buscar temática o anime
             </label>
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2">
-              <PixelIcon name="search" size={18} />
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#77D8D5]">
+              <PixelUiIcon name="search" size={16} />
             </span>
             <input
               id="topic-search"
@@ -270,8 +379,8 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 activeMode === 'franchise'
-                  ? 'Buscar anime (Naruto, Goku...)'
-                  : 'Buscar género o categoría...'
+                  ? 'Buscar anime...'
+                  : 'Buscar categoría...'
               }
               className="rpg-input min-h-[44px] w-full py-2 pl-10 pr-12 text-base"
             />
@@ -280,9 +389,9 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Limpiar búsqueda"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center hover:opacity-80 cursor-pointer"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center text-[#C4D0E5] hover:text-[#FFFDF7] cursor-pointer"
               >
-                <PixelIcon name="cross" size={14} />
+                <PixelUiIcon name="close" size={16} />
               </button>
             )}
           </div>
@@ -308,7 +417,7 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
             {filteredFranchises.length === 0 ? (
               <div className="rpg-panel p-10 text-center">
                 <p className="font-pixel-body text-lg font-bold text-[#F2E8D5]">
-                  No encontramos ningún anime para «{query}».
+                  Sin resultados para «{query}».
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
                   {trimmedQuery && otherTabCount > 0 && (
@@ -318,9 +427,7 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                       onClick={() => setActiveMode('category')}
                       className="rpg-btn rpg-btn-gold min-h-[44px] px-4 py-2 font-pixel-body text-sm font-bold"
                     >
-                      Ver {otherTabCount}{' '}
-                      {otherTabCount === 1 ? 'coincidencia' : 'coincidencias'} en
-                      Géneros y categorías
+                      Categorías ({otherTabCount})
                     </button>
                   )}
                   <button
@@ -328,16 +435,17 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                     onClick={() => setQuery('')}
                     className="rpg-btn rpg-btn-cyan min-h-[44px] px-4 py-2 font-pixel-body text-sm font-bold"
                   >
-                    Ver todas las franquicias
+                    Limpiar
                   </button>
                 </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {filteredFranchises.map((topic) => (
+                {filteredFranchises.map((topic, index) => (
                   <TopicCard
                     key={topic.id}
                     topic={topic}
+                    index={index}
                     onSelect={onSelectTopic}
                   />
                 ))}
@@ -354,7 +462,7 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
             {categoryResultCount === 0 && trimmedQuery && (
               <div className="rpg-panel p-8 text-center">
                 <p className="font-pixel-body text-lg font-bold text-[#F2E8D5]">
-                  No encontramos géneros ni categorías para «{query}».
+                  Sin resultados para «{query}».
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
                   {otherTabCount > 0 && (
@@ -364,9 +472,7 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                       onClick={() => setActiveMode('franchise')}
                       className="rpg-btn rpg-btn-gold min-h-[44px] px-4 py-2 font-pixel-body text-sm font-bold"
                     >
-                      Ver {otherTabCount}{' '}
-                      {otherTabCount === 1 ? 'coincidencia' : 'coincidencias'} en
-                      Animes específicos
+                      Franquicias ({otherTabCount})
                     </button>
                   )}
                   <button
@@ -374,7 +480,7 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
                     onClick={() => setQuery('')}
                     className="rpg-btn rpg-btn-cyan min-h-[44px] px-4 py-2 font-pixel-body text-sm font-bold"
                   >
-                    Limpiar búsqueda
+                    Limpiar
                   </button>
                 </div>
               </div>
@@ -382,25 +488,26 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
             <section aria-label="Géneros de anime">
               <div className="mb-4 flex items-baseline justify-between border-b-2 border-[#394D70] pb-2">
                 <h2 className="font-pixel-title text-sm sm:text-base text-[#F0C66A] px-text-shadow">
-                  GÉNEROS PRINCIPALES
+                  GÉNEROS
                 </h2>
                 <span className="font-pixel-hud text-xl text-[#77D8D5]">
-                  {filteredGenres.length} DISPONIBLES
+                  {filteredGenres.length}
                 </span>
               </div>
               {filteredGenres.length > 0 ? (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredGenres.map((topic) => (
+                  {filteredGenres.map((topic, index) => (
                     <TopicCard
                       key={topic.id}
                       topic={topic}
+                      index={index}
                       onSelect={onSelectTopic}
                     />
                   ))}
                 </div>
               ) : (
                 <p className="font-pixel-body text-base text-[#C4D0E5]">
-                  Sin coincidencias en géneros principales.
+                  Sin coincidencias.
                 </p>
               )}
             </section>
@@ -408,25 +515,26 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
             <section aria-label="Categorías adicionales">
               <div className="mb-4 flex items-baseline justify-between border-b-2 border-[#394D70] pb-2">
                 <h2 className="font-pixel-title text-sm sm:text-base text-[#F0C66A] px-text-shadow">
-                  CATEGORÍAS DE CONOCIMIENTO
+                  CONOCIMIENTO
                 </h2>
                 <span className="font-pixel-hud text-xl text-[#77D8D5]">
-                  {filteredKnowledge.length} DISPONIBLES
+                  {filteredKnowledge.length}
                 </span>
               </div>
               {filteredKnowledge.length > 0 ? (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredKnowledge.map((topic) => (
+                  {filteredKnowledge.map((topic, index) => (
                     <TopicCard
                       key={topic.id}
                       topic={topic}
+                      index={index}
                       onSelect={onSelectTopic}
                     />
                   ))}
                 </div>
               ) : (
                 <p className="font-pixel-body text-base text-[#C4D0E5]">
-                  Sin coincidencias en categorías de conocimiento.
+                  Sin coincidencias.
                 </p>
               )}
             </section>
@@ -439,15 +547,25 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
 
 interface TopicCardProps {
   topic: TopicDefinition;
+  index: number;
   onSelect: (topic: TopicDefinition) => void;
 }
 
-const TopicCard: React.FC<TopicCardProps> = ({ topic, onSelect }) => {
+const TopicCard: React.FC<TopicCardProps> = ({ topic, index, onSelect }) => {
   return (
-    <button
+    <motion.button
       type="button"
       onClick={() => onSelect(topic)}
-      className="rpg-panel group flex w-full items-center gap-3.5 p-3.5 text-left hover:bg-[#2A3759] active:translate-y-[2px] cursor-pointer"
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{
+        duration: 0.18,
+        delay: getStaggerItemDelay(index),
+        ease: ARCADE_EASE,
+      }}
+      whileHover={{ y: -2 }}
+      whileTap={{ scale: 0.985 }}
+      className="rpg-panel group flex w-full items-center gap-3.5 p-3.5 text-left hover:bg-[#2A3759] cursor-pointer"
     >
       {/* Original 16x16 Pixel Art Thematic Icon Socket */}
       <div className="rpg-inset flex h-12 w-12 shrink-0 items-center justify-center group-hover:border-[#39B9D0]">
@@ -455,20 +573,17 @@ const TopicCard: React.FC<TopicCardProps> = ({ topic, onSelect }) => {
       </div>
 
       <div className="min-w-0 flex-1">
-        <p className="font-pixel-hud text-base leading-none tracking-[0.12em] text-[#77D8D5]">
+        <p className="font-pixel-hud text-sm leading-none tracking-[0.12em] text-[#77D8D5] truncate">
           {topic.jpKicker}
         </p>
-        <h3 className="mt-1 font-pixel-body text-lg font-bold leading-tight text-[#FFFDF7] group-hover:text-[#F0C66A] truncate">
+        <h3 className="mt-1.5 font-pixel-body text-lg font-bold leading-tight text-[#FFFDF7] group-hover:text-[#F0C66A] truncate">
           {topic.name}
         </h3>
-        <p className="mt-0.5 font-pixel-body text-sm leading-snug text-[#C4D0E5] line-clamp-1">
-          {topic.subtitle}
-        </p>
       </div>
 
-      <span className="shrink-0">
-        <PixelIcon name="chevronRight" size={16} />
+      <span className="shrink-0 text-[#77D8D5] group-hover:text-[#F0C66A]">
+        <PixelUiIcon name="chevron-right" size={16} />
       </span>
-    </button>
+    </motion.button>
   );
 };

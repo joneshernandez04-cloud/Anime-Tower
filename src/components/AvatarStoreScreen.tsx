@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { motion } from 'motion/react';
 import {
   AVATAR_CATALOG,
   AVATAR_FRANCHISES,
@@ -40,6 +41,13 @@ import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { AvatarPortrait } from './AvatarSprite';
 import { TowerScene, type TowerSceneParticipant } from './tower/TowerScene';
+import { PixelUiIcon } from './ui/PixelUiIcon';
+import {
+  ACTIVE_INDICATOR_SPRING,
+  ARCADE_EASE,
+  getStaggerItemDelay,
+  MICRO_INTERACTION_TRANSITION,
+} from './ui/ScreenTransition';
 
 export type AvatarScreenTab = 'store' | 'inventory' | 'history';
 
@@ -698,15 +706,18 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
       <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <button
+            <motion.button
               type="button"
               data-testid="avatars-back-btn"
               onClick={onBack}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold shrink-0"
             >
-              <PixelIcon name="arrowLeft" size={18} />
+              <PixelUiIcon name="arrow-left" size={16} />
               Volver
-            </button>
+            </motion.button>
             <div className="hidden sm:block">
               <AnimeTowerEmblem compact />
             </div>
@@ -715,25 +726,30 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
           <div className="flex items-center gap-2 sm:gap-2.5">
             <div className="hidden lg:flex items-center gap-2 border-2 border-[#394D70] bg-[#0F162A] px-3 py-1.5 font-pixel-hud text-lg tracking-wider text-[#F0C66A]">
               <PixelIcon name="star" size={15} />
-              <span>ACTIVO:</span>
               <span className="text-[#FFFDF7]">{activeAvatar.name.toUpperCase()}</span>
             </div>
-            <button
+            <motion.button
               type="button"
               onClick={onToggleSound}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
-            </button>
-            <button
+              <PixelUiIcon name={soundEnabled ? 'volume-on' : 'volume-off'} size={20} />
+            </motion.button>
+            <motion.button
               type="button"
               onClick={onOpenSettings}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label="Abrir configuración"
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name="gear" size={18} />
-            </button>
+              <PixelUiIcon name="settings" size={20} />
+            </motion.button>
           </div>
         </div>
       </header>
@@ -743,18 +759,9 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
         {/* Heading + Wallet Strip + Tabs Row */}
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-2xl">
-            <p className="font-pixel-hud text-xl tracking-[0.16em] text-[#77D8D5] px-text-shadow uppercase">
-              TIENDA E INVENTARIO · {currencyName.toUpperCase()}
-            </p>
-            <h1 className="mt-1 font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.35] text-[#F0C66A] px-text-shadow-lg">
+            <h1 className="font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.35] text-[#F0C66A] px-text-shadow-lg">
               AVATARES DE LA TORRE
             </h1>
-            <p className="mt-2 font-pixel-body text-sm sm:text-base text-[#D8CCB6] px-text-shadow">
-              Prueba la secuencia completa de cualquier avatar, desbloquea personajes con{' '}
-              <strong className="text-[#FFFDF7]">{currencyName}</strong> y equípalos para{' '}
-              <strong className="text-[#FFFDF7]">Torre Clásica</strong> y{' '}
-              <strong className="text-[#FFFDF7]">Modo Infinito</strong>.
-            </p>
           </div>
 
           {/* Authoritative Wallet Summary Tile */}
@@ -814,8 +821,8 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
             className="rpg-panel mt-4 flex flex-col gap-3 border-[#B45353] bg-[#241524]/95 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="flex items-start gap-3 min-w-0">
-              <span className="mt-0.5 shrink-0">
-                <PixelIcon name="alert" size={20} />
+              <span className="mt-0.5 shrink-0 text-[#F2ACA6]">
+                <PixelUiIcon name="alert" size={20} />
               </span>
               <div className="min-w-0">
                 <p className="font-pixel-title text-xs text-[#F2ACA6]">
@@ -835,8 +842,8 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                 onClick={() => void onRefreshEconomy()}
                 className="rpg-btn rpg-btn-slate min-h-[44px] shrink-0 px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
-                <PixelIcon name="restart" size={14} />
-                REINTENTAR
+                <PixelUiIcon name="reload" size={16} />
+                Reintentar
               </button>
             )}
           </div>
@@ -846,7 +853,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
         <div
           role="tablist"
           aria-label="Secciones de avatares"
-          className="mt-5 flex flex-wrap items-center gap-2"
+          className="mt-5 inline-flex flex-wrap items-center gap-2 self-start border-2 border-[#394D70] bg-[#151B32]/85 p-1"
         >
           <button
             type="button"
@@ -854,12 +861,28 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
             aria-selected={activeTab === 'store'}
             data-testid="avatars-tab-store"
             onClick={() => setActiveTab('store')}
-            className={`rpg-btn min-h-[44px] px-4 py-2 font-pixel-title text-xs tracking-wider ${
-              activeTab === 'store' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+            className={`relative min-h-[40px] px-4 py-1.5 font-pixel-title text-xs tracking-wider cursor-pointer transition-colors ${
+              activeTab === 'store'
+                ? 'text-[#101426]'
+                : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
             }`}
           >
-            <PixelIcon name="spark" size={14} />
-            TIENDA ({AVATAR_CATALOG.length})
+            {activeTab === 'store' && (
+              <motion.span
+                layoutId="avatar-store-active-tab"
+                transition={ACTIVE_INDICATOR_SPRING}
+                aria-hidden="true"
+                className="absolute inset-0 bg-[#F0C66A] border-2 border-[#FFFDF7]"
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-2">
+              <PixelIcon
+                name="spark"
+                size={14}
+                tone={activeTab === 'store' ? 'dark' : 'default'}
+              />
+              TIENDA ({AVATAR_CATALOG.length})
+            </span>
           </button>
           <button
             type="button"
@@ -867,12 +890,28 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
             aria-selected={activeTab === 'inventory'}
             data-testid="avatars-tab-inventory"
             onClick={() => setActiveTab('inventory')}
-            className={`rpg-btn min-h-[44px] px-4 py-2 font-pixel-title text-xs tracking-wider ${
-              activeTab === 'inventory' ? 'rpg-btn-cyan' : 'rpg-btn-slate'
+            className={`relative min-h-[40px] px-4 py-1.5 font-pixel-title text-xs tracking-wider cursor-pointer transition-colors ${
+              activeTab === 'inventory'
+                ? 'text-[#101426]'
+                : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
             }`}
           >
-            <PixelIcon name="shield" size={14} />
-            INVENTARIO ({unlockedCount})
+            {activeTab === 'inventory' && (
+              <motion.span
+                layoutId="avatar-store-active-tab"
+                transition={ACTIVE_INDICATOR_SPRING}
+                aria-hidden="true"
+                className="absolute inset-0 bg-[#77D8D5] border-2 border-[#FFFDF7]"
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-2">
+              <PixelIcon
+                name="shield"
+                size={14}
+                tone={activeTab === 'inventory' ? 'dark' : 'default'}
+              />
+              INVENTARIO ({unlockedCount})
+            </span>
           </button>
           <button
             type="button"
@@ -880,12 +919,24 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
             aria-selected={activeTab === 'history'}
             data-testid="avatars-tab-history"
             onClick={() => setActiveTab('history')}
-            className={`rpg-btn min-h-[44px] px-4 py-2 font-pixel-title text-xs tracking-wider ${
-              activeTab === 'history' ? 'rpg-btn-emerald' : 'rpg-btn-slate'
+            className={`relative min-h-[40px] px-4 py-1.5 font-pixel-title text-xs tracking-wider cursor-pointer transition-colors ${
+              activeTab === 'history'
+                ? 'text-[#101426]'
+                : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
             }`}
           >
-            <PixelIcon name="clock" size={14} />
-            HISTORIAL
+            {activeTab === 'history' && (
+              <motion.span
+                layoutId="avatar-store-active-tab"
+                transition={ACTIVE_INDICATOR_SPRING}
+                aria-hidden="true"
+                className="absolute inset-0 bg-[#6EE7B7] border-2 border-[#FFFDF7]"
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-2">
+              <PixelUiIcon name="clock" size={16} />
+              HISTORIAL
+            </span>
           </button>
         </div>
 
@@ -899,12 +950,24 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
               type="button"
               aria-pressed={franchiseFilter === 'all'}
               onClick={() => setFranchiseFilter('all')}
-              className={`rpg-btn min-h-[44px] px-3.5 py-1.5 font-pixel-hud text-lg tracking-wider ${
-                franchiseFilter === 'all' ? 'rpg-btn-cyan' : 'rpg-btn-slate'
+              className={`relative min-h-[40px] border-2 px-3.5 py-1.5 font-pixel-hud text-lg tracking-wider cursor-pointer transition-colors ${
+                franchiseFilter === 'all'
+                  ? 'border-[#77D8D5] text-[#FFFDF7]'
+                  : 'border-[#394D70] bg-[#151B32] text-[#C4D0E5] hover:text-[#FFFDF7]'
               }`}
             >
-              TODAS (
-              {activeTab === 'inventory' ? unlockedCount : AVATAR_CATALOG.length})
+              {franchiseFilter === 'all' && (
+                <motion.span
+                  layoutId="avatar-store-franchise-filter"
+                  transition={ACTIVE_INDICATOR_SPRING}
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-[#2C4F8D]"
+                />
+              )}
+              <span className="relative z-10">
+                TODAS (
+                {activeTab === 'inventory' ? unlockedCount : AVATAR_CATALOG.length})
+              </span>
             </button>
             {AVATAR_FRANCHISES.map((franchise) => {
               const count = AVATAR_CATALOG.filter((a) => {
@@ -921,11 +984,23 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                   type="button"
                   aria-pressed={isSelected}
                   onClick={() => setFranchiseFilter(franchise.id)}
-                  className={`rpg-btn min-h-[44px] px-3.5 py-1.5 font-pixel-hud text-lg tracking-wider ${
-                    isSelected ? 'rpg-btn-gold' : 'rpg-btn-slate'
+                  className={`relative min-h-[40px] border-2 px-3.5 py-1.5 font-pixel-hud text-lg tracking-wider cursor-pointer transition-colors ${
+                    isSelected
+                      ? 'border-[#F0C66A] text-[#101426]'
+                      : 'border-[#394D70] bg-[#151B32] text-[#C4D0E5] hover:text-[#FFFDF7]'
                   }`}
                 >
-                  {franchise.label.toUpperCase()} ({count})
+                  {isSelected && (
+                    <motion.span
+                      layoutId="avatar-store-franchise-filter"
+                      transition={ACTIVE_INDICATOR_SPRING}
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-[#F0C66A]"
+                    />
+                  )}
+                  <span className="relative z-10">
+                    {franchise.label.toUpperCase()} ({count})
+                  </span>
                 </button>
               );
             })}
@@ -1129,7 +1204,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
             >
               {visibleAvatars.length > 0 ? (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {visibleAvatars.map((avatar) => {
+                  {visibleAvatars.map((avatar, index) => {
                     const view =
                       catalogViewsById.get(avatar.id) ??
                       buildAvatarEconomyView({
@@ -1152,7 +1227,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                       cardStatusLabel = 'DESBLOQUEADO';
                       cardStatusColor = 'text-[#7FB5A4]';
                     } else if (canBuyCard) {
-                      cardStatusLabel = 'DISPONIBLE PARA COMPRAR';
+                      cardStatusLabel = 'DISPONIBLE';
                       cardStatusColor = 'text-[#F0C66A]';
                     } else if (isEconomyReady && view.missingFragments > 0) {
                       cardStatusLabel = `BLOQUEADO · FALTAN ${view.missingFragments}`;
@@ -1160,13 +1235,22 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                     }
 
                     return (
-                      <button
+                      <motion.button
                         key={avatar.id}
                         type="button"
                         data-testid={`avatar-card-${avatar.id}`}
                         data-avatar-status={view.status}
                         aria-pressed={isSelectedForInspection}
                         onClick={() => setInspectedAvatarId(avatar.id)}
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{
+                          duration: 0.18,
+                          delay: getStaggerItemDelay(index),
+                          ease: ARCADE_EASE,
+                        }}
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.985 }}
                         className={`group flex flex-col justify-between p-4 sm:p-5 text-left transition-colors cursor-pointer ${
                           isSelectedForInspection
                             ? 'rpg-panel-gold'
@@ -1175,7 +1259,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                               : 'rpg-panel hover:bg-[#232F4D]'
                         }`}
                       >
-                        <div className="flex items-start gap-4">
+                        <div className="flex items-center gap-4">
                           <div className="rpg-inset relative flex h-20 w-20 shrink-0 items-center justify-center bg-[#0C1224]">
                             <AvatarPortrait
                               avatarId={avatar.id}
@@ -1185,31 +1269,33 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                             {!view.unlocked && (
                               <span
                                 aria-hidden="true"
-                                className="absolute right-1 bottom-1 flex h-6 w-6 items-center justify-center border border-[#3B4C70] bg-[#0B1020]/95"
+                                className="absolute right-1 bottom-1 flex h-6 w-6 items-center justify-center border border-[#3B4C70] bg-[#0B1020]/95 text-[#C4D0E5]"
                               >
-                                <PixelIcon name="lock" size={12} />
+                                <PixelUiIcon name="lock" size={16} />
                               </span>
                             )}
                           </div>
 
                           <div className="min-w-0 flex-1">
-                            <p className="font-pixel-hud text-base tracking-[0.12em] text-[#77D8D5] uppercase">
+                            <span className="inline-block border border-[#394D70] bg-[#101426]/80 px-1.5 py-0.5 font-pixel-hud text-xs tracking-wider text-[#77D8D5] uppercase">
                               {avatar.franchiseLabel}
-                            </p>
-                            <h2 className="mt-0.5 font-pixel-title text-sm sm:text-base leading-snug text-[#FFFDF7] group-hover:text-[#F0C66A] px-text-shadow">
+                            </span>
+                            <h2 className="mt-1 font-pixel-title text-sm sm:text-base leading-snug text-[#FFFDF7] group-hover:text-[#F0C66A] px-text-shadow truncate">
                               {avatar.name}
                             </h2>
-                            <p className="mt-1 font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
-                              {avatar.title}
-                            </p>
                           </div>
                         </div>
 
                         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t-2 border-[#2D3C5C] pt-3">
-                          <span className="font-pixel-hud text-lg tracking-wider tabular-nums text-[#F0C66A]">
-                            {view.price === 0
-                              ? 'INICIAL · GRATIS'
-                              : `${view.price} FRAGMENTOS`}
+                          <span className="inline-flex items-center gap-1.5 font-pixel-hud text-lg tracking-wider tabular-nums text-[#F0C66A]">
+                            {view.price === 0 ? (
+                              'GRATIS'
+                            ) : (
+                              <>
+                                <PixelIcon name="star" size={14} />
+                                {view.price} FRAGMENTOS
+                              </>
+                            )}
                           </span>
                           <span
                             data-testid={`avatar-card-status-${avatar.id}`}
@@ -1218,7 +1304,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                             {cardStatusLabel}
                           </span>
                         </div>
-                      </button>
+                      </motion.button>
                     );
                   })}
                 </div>
@@ -1394,12 +1480,15 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
 
             {/* Single Unified Animation Demonstration Trigger */}
             <div className="mt-4">
-              <button
+              <motion.button
                 type="button"
                 data-testid="avatar-demo-btn"
                 disabled={isDemoPlaying}
                 aria-busy={isDemoPlaying}
                 onClick={handleStartDemo}
+                whileHover={isDemoPlaying ? undefined : { y: -1 }}
+                whileTap={isDemoPlaying ? undefined : { scale: 0.98 }}
+                transition={MICRO_INTERACTION_TRANSITION}
                 className={`rpg-btn min-h-[48px] w-full px-4 py-2.5 font-pixel-title text-xs tracking-wider ${
                   isDemoPlaying
                     ? 'rpg-btn-slate opacity-85 cursor-wait'
@@ -1413,32 +1502,29 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                       size={15}
                       className="animate-px-float"
                     />
-                    REPRODUCIENDO...
+                    Reproduciendo...
                   </>
                 ) : (
                   <>
-                    <span aria-hidden="true">▶</span>
+                    <PixelUiIcon name="play" size={16} />
                     PROBAR ANIMACIÓN
                   </>
                 )}
-              </button>
-              <p className="mt-2 text-center font-pixel-body text-xs text-[#9EB2D4]">
-                Secuencia completa en Anime Tower: escalada · aterrizaje · victoria · derrota
-              </p>
+              </motion.button>
             </div>
 
-            {/* Description & Metadata */}
-            <p className="mt-4 font-pixel-body text-sm leading-relaxed text-[#D8CCB6]">
-              {inspectedAvatar.description}
-            </p>
-
-            <div className="mt-3 space-y-1.5 border-t-2 border-[#27395A] pt-3 font-pixel-hud text-base tracking-wider text-[#9EB2D4] tabular-nums">
+            <div className="mt-4 space-y-1.5 border-t-2 border-[#27395A] pt-3 font-pixel-hud text-base tracking-wider text-[#9EB2D4] tabular-nums">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span>PRECIO</span>
-                <span className="text-[#F0C66A]">
-                  {inspectedView.price === 0
-                    ? 'GRATIS'
-                    : `${inspectedView.price} ${currencyName.toUpperCase()}`}
+                <span className="inline-flex items-center gap-1.5 text-[#F0C66A]">
+                  {inspectedView.price === 0 ? (
+                    'GRATIS'
+                  ) : (
+                    <>
+                      <PixelIcon name="star" size={14} />
+                      {inspectedView.price}
+                    </>
+                  )}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1494,7 +1580,7 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
             <div className="mt-5 flex flex-col gap-2.5">
               {inspectedView.unlocked ? (
                 <>
-                  <button
+                  <motion.button
                     type="button"
                     data-testid="avatar-equip-btn"
                     disabled={
@@ -1505,6 +1591,9 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                     }
                     aria-busy={pendingAction === 'equip'}
                     onClick={() => void handleEquipInspected()}
+                    whileHover={isInspectedEquipped ? undefined : { y: -1 }}
+                    whileTap={isInspectedEquipped ? undefined : { scale: 0.98 }}
+                    transition={MICRO_INTERACTION_TRANSITION}
                     className={`rpg-btn min-h-[48px] w-full px-4 py-2.5 font-pixel-title text-xs tracking-wider ${
                       isInspectedEquipped
                         ? 'rpg-btn-emerald opacity-95 cursor-default'
@@ -1513,22 +1602,26 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                           : 'rpg-btn-gold'
                     }`}
                   >
-                    <PixelIcon
-                      name={isInspectedEquipped ? 'check' : 'crown'}
-                      size={15}
-                    />
+                    {isInspectedEquipped ? (
+                      <PixelUiIcon name="check" size={16} />
+                    ) : (
+                      <PixelIcon name="crown" size={15} />
+                    )}
                     {pendingAction === 'equip'
-                      ? 'EQUIPANDO...'
+                      ? 'Equipando...'
                       : isInspectedEquipped
                         ? 'EQUIPADO EN PARTIDAS'
-                        : `EQUIPAR A ${inspectedAvatar.name.toUpperCase()}`}
-                  </button>
+                        : 'Equipar'}
+                  </motion.button>
 
                   {onQuickPlayClassic && (
-                    <button
+                    <motion.button
                       type="button"
                       data-testid="avatar-test-classic-btn"
                       disabled={pendingAction !== 'idle'}
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.98 }}
+                      transition={MICRO_INTERACTION_TRANSITION}
                       onClick={() => {
                         void (async () => {
                           const ok = isInspectedEquipped
@@ -1541,14 +1634,14 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                       }}
                       className="rpg-btn rpg-btn-slate min-h-[44px] w-full px-4 py-2 font-pixel-title text-xs tracking-wider"
                     >
-                      <PixelIcon name="play" size={14} />
-                      PROBAR EN TORRE CLÁSICA
-                    </button>
+                      <PixelUiIcon name="play" size={16} />
+                      Jugar Clásica
+                    </motion.button>
                   )}
                 </>
               ) : (
                 <>
-                  <button
+                  <motion.button
                     type="button"
                     data-testid="avatar-purchase-btn"
                     disabled={
@@ -1558,6 +1651,9 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                     }
                     aria-busy={pendingAction === 'purchase'}
                     onClick={() => void handlePurchaseInspected()}
+                    whileHover={canAffordInspected ? { y: -1 } : undefined}
+                    whileTap={canAffordInspected ? { scale: 0.98 } : undefined}
+                    transition={MICRO_INTERACTION_TRANSITION}
                     className={`rpg-btn min-h-[48px] w-full px-4 py-2.5 font-pixel-title text-xs tracking-wider ${
                       pendingAction === 'purchase'
                         ? 'rpg-btn-slate opacity-85 cursor-wait'
@@ -1566,55 +1662,50 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                           : 'rpg-btn-slate opacity-80 cursor-not-allowed'
                     }`}
                   >
-                    <PixelIcon
-                      name={
-                        canAffordInspected && onPurchaseAvatar
-                          ? 'spark'
-                          : 'lock'
-                      }
-                      size={15}
-                    />
+                    {canAffordInspected && onPurchaseAvatar ? (
+                      <PixelIcon name="spark" size={15} />
+                    ) : (
+                      <PixelUiIcon name="lock" size={16} />
+                    )}
                     {pendingAction === 'purchase'
-                      ? 'DESBLOQUEANDO...'
+                      ? 'Comprando...'
                       : isEconomyLoading
-                        ? 'SINCRONIZANDO SALDO...'
+                        ? 'Sincronizando...'
                         : isEconomyError
                           ? 'COMPRA NO DISPONIBLE'
                           : canAffordInspected
                             ? `DESBLOQUEAR POR ${inspectedView.price} FRAGMENTOS`
                             : `FALTAN ${inspectedView.missingFragments} FRAGMENTOS`}
-                  </button>
+                  </motion.button>
 
                   {isEconomyReady && !inspectedView.canPurchase && (
                     <p
                       data-testid="avatar-insufficient-notice"
                       className="text-center font-pixel-body text-xs text-[#F2ACA6] tabular-nums"
                     >
-                      Saldo actual: {numericBalance} / {inspectedView.price}{' '}
-                      {currencyName} · Te faltan {inspectedView.missingFragments}.
+                      Faltan {inspectedView.missingFragments} {currencyName}.
                     </p>
                   )}
 
                   {isEconomyError && (
                     <p className="text-center font-pixel-body text-xs text-[#F2ACA6]">
-                      Las compras permanecen bloqueadas mientras PostgreSQL no responda.
+                      Compras bloqueadas sin conexión a base de datos.
                     </p>
                   )}
 
-                  <p className="text-center font-pixel-body text-xs text-[#9EB2D4]">
-                    Avatar bloqueado: puedes probar su animación libremente, pero debes desbloquearlo antes de equiparlo.
-                  </p>
-
                   {onQuickPlayClassic && (
-                    <button
+                    <motion.button
                       type="button"
                       data-testid="avatar-test-classic-btn"
                       onClick={onQuickPlayClassic}
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.98 }}
+                      transition={MICRO_INTERACTION_TRANSITION}
                       className="rpg-btn rpg-btn-slate min-h-[44px] w-full px-4 py-2 font-pixel-title text-xs tracking-wider"
                     >
-                      <PixelIcon name="play" size={14} />
-                      GANAR FRAGMENTOS EN TORRE CLÁSICA
-                    </button>
+                      <PixelUiIcon name="play" size={16} />
+                      Jugar Clásica
+                    </motion.button>
                   )}
                 </>
               )}

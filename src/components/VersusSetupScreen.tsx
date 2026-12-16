@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { sanitizeTeamName } from '../game/storage';
 import type { VersusSessionState, VersusStartPreference } from '../game/types';
 import { useTwoStepConfirm } from '../hooks/useTwoStepConfirm';
@@ -6,6 +7,13 @@ import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { resolveDistinctOwnedAvatars } from './OwnedAvatarQuickPicker';
+import { PixelUiIcon } from './ui/PixelUiIcon';
+import {
+  ARCADE_EASE,
+  MICRO_INTERACTION_TRANSITION,
+  STAGGER_CONTAINER_VARIANTS,
+  STAGGER_ITEM_VARIANTS,
+} from './ui/ScreenTransition';
 
 interface VersusSetupScreenProps {
   session: VersusSessionState;
@@ -28,9 +36,9 @@ const START_OPTIONS: Array<{
   label: string;
   activeClass: string;
 }> = [
-  { value: 'red', label: 'Empieza Rojo', activeClass: 'rpg-btn-red' },
+  { value: 'red', label: 'Rojo', activeClass: 'rpg-btn-red' },
   { value: 'random', label: 'Aleatorio', activeClass: 'rpg-btn-gold' },
-  { value: 'blue', label: 'Empieza Azul', activeClass: 'rpg-btn-primary' },
+  { value: 'blue', label: 'Azul', activeClass: 'rpg-btn-primary' },
 ];
 
 export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
@@ -61,6 +69,16 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
     handlePress: handleResetPress,
     cancel: cancelResetConfirm,
   } = useTwoStepConfirm(3500);
+  const [rulesOpen, setRulesOpen] = useState(false);
+
+  useEffect(() => {
+    if (!rulesOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setRulesOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [rulesOpen]);
 
   const handleNameChange = (team: 'red' | 'blue', value: string) => {
     const trimmedMax = value.slice(0, 18);
@@ -93,43 +111,57 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
   };
 
   return (
-    <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
+    <div
+      className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col"
+      onClick={() => {
+        if (rulesOpen) setRulesOpen(false);
+      }}
+    >
       <PixelSceneBackdrop variant="select" dimLevel="medium" />
 
       {/* Top Retro HUD Strip */}
       <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <button
+            <motion.button
               type="button"
               onClick={onBack}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
-              <PixelIcon name="arrowLeft" size={18} />
-              Modos
-            </button>
+              <PixelUiIcon name="arrow-left" size={16} />
+              Volver
+            </motion.button>
             <div className="hidden sm:block">
               <AnimeTowerEmblem compact />
             </div>
           </div>
 
           <div className="flex items-center gap-2.5">
-            <button
+            <motion.button
               type="button"
               onClick={onToggleSound}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
-            </button>
-            <button
+              <PixelUiIcon name={soundEnabled ? 'volume-on' : 'volume-off'} size={20} />
+            </motion.button>
+            <motion.button
               type="button"
               onClick={onOpenSettings}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label="Abrir configuración"
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name="gear" size={18} />
-            </button>
+              <PixelUiIcon name="settings" size={20} />
+            </motion.button>
           </div>
         </div>
       </header>
@@ -139,14 +171,51 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
         <div>
           <p className="inline-flex items-center gap-2 font-pixel-hud text-xl tracking-[0.16em] text-[#F2ACA6] px-text-shadow uppercase">
             <PixelIcon name="swords" size={18} />
-            MODO VERSUS LOCAL · ROJO VS AZUL
+            MODO VERSUS
           </p>
           <h1 className="mt-1.5 font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.4] text-[#F0C66A] px-text-shadow-lg">
             PREPARA EL DUELO
           </h1>
-          <p className="mt-2 max-w-3xl font-pixel-body text-sm sm:text-base text-[#D8CCB6] px-text-shadow">
-            Un piso por turno con 30 segundos fijos y pantalla de pase de turno entre equipos. Cada respuesta sellada queda bloqueada para ambos bandos: quien se quede sin tiempo cae.
-          </p>
+          <div className="relative mt-2.5 flex flex-wrap items-center gap-2">
+            {['1v1', 'Local', '30s', 'Selladas'].map((badge) => (
+              <span
+                key={badge}
+                className="border border-[#394D70] bg-[#151B32]/90 px-2.5 py-0.5 font-pixel-hud text-sm tracking-wider text-[#F0C66A]"
+              >
+                {badge}
+              </span>
+            ))}
+            <button
+              type="button"
+              aria-label="Ver reglas de Versus"
+              aria-expanded={rulesOpen}
+              onClick={(event) => {
+                event.stopPropagation();
+                setRulesOpen((prev) => !prev);
+              }}
+              className="rpg-btn rpg-btn-slate h-7 w-7 p-0"
+            >
+              <PixelUiIcon name="help" size={16} />
+            </button>
+            <AnimatePresence>
+              {rulesOpen && (
+                <motion.div
+                  role="dialog"
+                  aria-label="Reglas de Versus"
+                  initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                  transition={{ duration: 0.14, ease: ARCADE_EASE }}
+                  onClick={(event) => event.stopPropagation()}
+                  className="rpg-panel-gold absolute left-0 top-9 z-30 w-72 p-3 shadow-2xl"
+                >
+                  <p className="font-pixel-body text-xs leading-snug text-[#F2E8D5]">
+                    Un piso por turno (30s) con pase entre equipos. Cada respuesta sellada queda bloqueada para ambos bandos; en revanchas alterna el primer turno.
+                  </p>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
 
         {/* Persistent Local Series Scoreboard */}
@@ -165,9 +234,9 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
 
               <div
                 data-testid="versus-setup-scoreboard"
-                className="rpg-inset flex items-center gap-3 px-4 py-2 font-pixel-hud text-2xl sm:text-3xl leading-none"
+                className="rpg-inset flex w-full sm:w-auto max-w-full flex-wrap items-center justify-center gap-2 sm:gap-3 px-3 sm:px-4 py-2 font-pixel-hud text-xl sm:text-3xl leading-none"
               >
-                <span className="text-[#F2ACA6] truncate max-w-[130px] sm:max-w-[180px]">
+                <span className="text-[#F2ACA6] truncate max-w-[96px] sm:max-w-[180px]">
                   {redDisplay}
                 </span>
                 <strong
@@ -183,7 +252,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 >
                   {session.blueWins}
                 </strong>
-                <span className="text-[#77D8D5] truncate max-w-[130px] sm:max-w-[180px]">
+                <span className="text-[#77D8D5] truncate max-w-[96px] sm:max-w-[180px]">
                   {blueDisplay}
                 </span>
               </div>
@@ -215,17 +284,23 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                   isConfirmingReset ? 'rpg-btn-red' : 'rpg-btn-slate'
                 }`}
               >
-                <PixelIcon name="trash" size={14} />
-                {isConfirmingReset ? '¿Confirmar reinicio?' : 'Reiniciar marcador'}
+                <PixelUiIcon name="trash" size={16} />
+                {isConfirmingReset ? '¿Confirmar reinicio?' : 'Reiniciar'}
               </button>
             </div>
           </div>
         </section>
 
         {/* Editable Red & Blue Team Cards */}
-        <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2">
+        <motion.div
+          variants={STAGGER_CONTAINER_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2"
+        >
           {/* Red Team Panel */}
-          <section
+          <motion.section
+            variants={STAGGER_ITEM_VARIANTS}
             aria-label="Configuración del Equipo Rojo"
             className="rpg-panel-red p-5 sm:p-6"
           >
@@ -234,14 +309,9 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 <div className="rpg-inset flex h-11 w-11 items-center justify-center border-[#D87872]">
                   <PixelIcon name="flame" size={24} />
                 </div>
-                <div>
-                  <span className="block font-pixel-hud text-lg leading-none tracking-[0.14em] text-[#F2ACA6]">
-                    BANDO ROJO
-                  </span>
-                  <h2 className="mt-0.5 font-pixel-title text-sm text-[#FFFDF7] px-text-shadow">
-                    EQUIPO ROJO
-                  </h2>
-                </div>
+                <h2 className="font-pixel-title text-sm text-[#FFFDF7] px-text-shadow">
+                  EQUIPO ROJO
+                </h2>
               </div>
               <span className="font-pixel-hud text-2xl leading-none text-[#F2ACA6]">
                 {session.redWins} {session.redWins === 1 ? 'VIC.' : 'VICS.'}
@@ -253,7 +323,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 htmlFor="versus-red-name"
                 className="block font-pixel-body text-xs sm:text-sm font-semibold text-[#F2E8D5]"
               >
-                Nombre del equipo (máx. 18 caracteres)
+                Nombre
               </label>
               <input
                 id="versus-red-name"
@@ -267,10 +337,11 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 className="rpg-input mt-2 h-11 w-full px-3.5 text-base font-semibold"
               />
             </div>
-          </section>
+          </motion.section>
 
           {/* Blue Team Panel */}
-          <section
+          <motion.section
+            variants={STAGGER_ITEM_VARIANTS}
             aria-label="Configuración del Equipo Azul"
             className="rpg-panel-blue p-5 sm:p-6"
           >
@@ -279,14 +350,9 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 <div className="rpg-inset flex h-11 w-11 items-center justify-center border-[#39B9D0]">
                   <PixelIcon name="shield" size={24} />
                 </div>
-                <div>
-                  <span className="block font-pixel-hud text-lg leading-none tracking-[0.14em] text-[#77D8D5]">
-                    BANDO AZUL
-                  </span>
-                  <h2 className="mt-0.5 font-pixel-title text-sm text-[#FFFDF7] px-text-shadow">
-                    EQUIPO AZUL
-                  </h2>
-                </div>
+                <h2 className="font-pixel-title text-sm text-[#FFFDF7] px-text-shadow">
+                  EQUIPO AZUL
+                </h2>
               </div>
               <span className="font-pixel-hud text-2xl leading-none text-[#77D8D5]">
                 {session.blueWins} {session.blueWins === 1 ? 'VIC.' : 'VICS.'}
@@ -298,7 +364,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 htmlFor="versus-blue-name"
                 className="block font-pixel-body text-xs sm:text-sm font-semibold text-[#F2E8D5]"
               >
-                Nombre del equipo (máx. 18 caracteres)
+                Nombre
               </label>
               <input
                 id="versus-blue-name"
@@ -312,19 +378,16 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 className="rpg-input mt-2 h-11 w-full px-3.5 text-base font-semibold"
               />
             </div>
-          </section>
-        </div>
+          </motion.section>
+        </motion.div>
 
         {/* Starting Team Preference & Topic Mode Launchers */}
         <section className="rpg-panel-dark mt-5 p-5 sm:p-6">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 className="font-pixel-title text-xs text-[#F0C66A] px-text-shadow">
-                ¿QUIÉN ABRE EL PISO 1?
+                PRIMER TURNO
               </h2>
-              <p className="mt-1 font-pixel-body text-sm text-[#C4D0E5]">
-                En revanchas el primer turno alterna automáticamente entre ambos equipos.
-              </p>
               <div
                 role="radiogroup"
                 aria-label="Equipo inicial"
@@ -333,19 +396,22 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
                 {START_OPTIONS.map((opt) => {
                   const selected = session.startingPreference === opt.value;
                   return (
-                    <button
+                    <motion.button
                       key={opt.value}
                       type="button"
                       role="radio"
                       aria-checked={selected}
                       data-testid={`versus-start-${opt.value}`}
                       onClick={() => handleStartPref(opt.value)}
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.97 }}
+                      transition={MICRO_INTERACTION_TRANSITION}
                       className={`rpg-btn min-h-[44px] px-3.5 py-2 font-pixel-body text-sm font-bold ${
                         selected ? opt.activeClass : 'rpg-btn-slate text-[#C4D0E5]'
                       }`}
                     >
                       {opt.label}
-                    </button>
+                    </motion.button>
                   );
                 })}
               </div>
@@ -353,42 +419,52 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
 
             {/* Primary Versus Topic Mode Actions */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center shrink-0">
-              <button
+              <motion.button
                 type="button"
                 data-testid="versus-open-roulette-btn"
                 onClick={onOpenRoulette}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={MICRO_INTERACTION_TRANSITION}
                 className="rpg-btn rpg-btn-gold min-h-[52px] px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-wider"
               >
                 <PixelIcon name="roulette" size={20} tone="dark" />
-                GIRAR RULETA
-              </button>
+                Ruleta
+              </motion.button>
 
-              <button
+              <motion.button
                 type="button"
                 data-testid="versus-open-topics-btn"
                 onClick={onOpenManualTopics}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={MICRO_INTERACTION_TRANSITION}
                 className="rpg-btn rpg-btn-primary min-h-[52px] px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-wider"
               >
-                <PixelIcon name="grid" size={18} />
-                ELEGIR TEMÁTICA
-              </button>
+                <PixelUiIcon name="gamepad" size={20} />
+                Temática
+              </motion.button>
             </div>
           </div>
 
           {onOpenOnlineVersus && (
-            <div className="mt-5 flex flex-col gap-3 border-t-2 border-[#394D70] pt-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="font-pixel-body text-sm text-[#D8CCB6]">
-                ¿Juegan a distancia? Crea una sala online privada y comparte el link para un duelo Versus sincronizado.
-              </p>
-              <button
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t-2 border-[#394D70] pt-4">
+              <span className="inline-flex items-center gap-2 font-pixel-hud text-sm tracking-wider text-[#77D8D5]">
+                <PixelUiIcon name="globe" size={16} />
+                Versus a distancia
+              </span>
+              <motion.button
                 type="button"
                 data-testid="versus-create-online-room-btn"
                 onClick={onOpenOnlineVersus}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={MICRO_INTERACTION_TRANSITION}
                 className="rpg-btn rpg-btn-red min-h-[44px] shrink-0 px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
-                <PixelIcon name="swords" size={16} />
-                CREAR SALA ONLINE
-              </button>
+                <PixelUiIcon name="globe" size={16} />
+                Sala online
+              </motion.button>
             </div>
           )}
         </section>

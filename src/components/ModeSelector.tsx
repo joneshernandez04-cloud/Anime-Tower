@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import type { OnlineRoomMode } from '../game/roomTypes';
 import type {
   GameMode,
@@ -7,10 +8,85 @@ import type {
   VersusSessionState,
 } from '../game/types';
 import { getAvatarById } from '../game/avatarCatalog';
-import { PixelIcon } from '../pixel/PixelIcons';
+import { PixelIcon, type PixelIconName } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { AvatarPortrait } from './AvatarSprite';
+import { PixelUiIcon } from './ui/PixelUiIcon';
+import {
+  ARCADE_EASE,
+  MICRO_INTERACTION_TRANSITION,
+  STAGGER_CONTAINER_VARIANTS,
+  STAGGER_ITEM_VARIANTS,
+} from './ui/ScreenTransition';
+
+interface ModeCardDescriptor {
+  id: GameMode;
+  testId: string;
+  title: string;
+  tagline: string;
+  badges: readonly string[];
+  ruleHint: string;
+  icon: PixelIconName;
+  panelClass: string;
+  iconBorderClass: string;
+  chevronClass: string;
+}
+
+const MODE_CARDS: readonly ModeCardDescriptor[] = [
+  {
+    id: 'classic',
+    testId: 'mode-classic-btn',
+    title: 'TORRE CLÁSICA',
+    tagline: 'Escala la torre piso a piso',
+    badges: ['7 pisos', '30s'],
+    ruleHint:
+      'Cada respuesta válida queda sellada para el resto de la partida.',
+    icon: 'crown',
+    panelClass: 'rpg-panel-cyan hover:bg-[#2A3759]',
+    iconBorderClass: '',
+    chevronClass: 'text-[#77D8D5]',
+  },
+  {
+    id: 'infinite',
+    testId: 'mode-infinite-btn',
+    title: 'MODO INFINITO',
+    tagline: 'Escala sin límite',
+    badges: ['∞', '1 vida'],
+    ruleHint:
+      'Un solo fallo termina la escalada; la dificultad sube cada piso.',
+    icon: 'infinity',
+    panelClass: 'rpg-panel-violet hover:bg-[#272752]',
+    iconBorderClass: '',
+    chevronClass: 'text-[#C9ADF0]',
+  },
+  {
+    id: 'versus',
+    testId: 'mode-versus-btn',
+    title: 'MODO VERSUS',
+    tagline: 'Duelo local por turnos',
+    badges: ['1v1', 'Local'],
+    ruleHint:
+      'Ambos jugadores comparten tablero de respuestas selladas por turnos.',
+    icon: 'swords',
+    panelClass: 'rpg-panel-red hover:bg-[#361D2E]',
+    iconBorderClass: 'border-[#D87872]',
+    chevronClass: 'text-[#F2ACA6]',
+  },
+  {
+    id: 'survival',
+    testId: 'mode-survival-btn',
+    title: 'MODO SUPERVIVENCIA',
+    tagline: 'Último jugador en pie',
+    badges: ['Hasta 4', '3 vidas'],
+    ruleHint:
+      'Pierdes 1 vida por fallo o tiempo agotado; gana quien sobreviva.',
+    icon: 'heart',
+    panelClass: 'rpg-panel-emerald hover:bg-[#1A3533]',
+    iconBorderClass: 'border-[#557A70]',
+    chevronClass: 'text-[#7FB5A4]',
+  },
+];
 
 interface ModeSelectorProps {
   stats: PlayerStats;
@@ -40,6 +116,7 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
   onToggleSound,
 }) => {
   const activeAvatar = getAvatarById(activeAvatarId);
+
   return (
     <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="select" dimLevel="medium" />
@@ -48,14 +125,17 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
       <header className="safe-top-bar relative z-10 border-b-4 border-[#080B16] bg-[#151B32]/95 px-4 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <button
+            <motion.button
               type="button"
               onClick={onBack}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.97 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               className="rpg-btn rpg-btn-slate min-h-[44px] px-3.5 py-2 font-pixel-body text-sm sm:text-base font-bold"
             >
-              <PixelIcon name="arrowLeft" size={18} />
-              Menú
-            </button>
+              <PixelUiIcon name="arrow-left" size={16} />
+              Volver
+            </motion.button>
             <div className="hidden sm:block">
               <AnimeTowerEmblem compact />
             </div>
@@ -63,10 +143,13 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
 
           <div className="flex items-center gap-2.5">
             {onOpenAvatars && (
-              <button
+              <motion.button
                 type="button"
                 data-testid="mode-avatars-btn"
                 onClick={onOpenAvatars}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={MICRO_INTERACTION_TRANSITION}
                 className="rpg-btn rpg-btn-cyan min-h-[44px] px-3 py-1.5 font-pixel-body text-xs sm:text-sm font-bold whitespace-nowrap"
               >
                 <AvatarPortrait
@@ -75,24 +158,30 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
                   alt=""
                 />
                 <span>Avatares</span>
-              </button>
+              </motion.button>
             )}
-            <button
+            <motion.button
               type="button"
               onClick={onToggleSound}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label={soundEnabled ? 'Silenciar sonido' : 'Activar sonido'}
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name={soundEnabled ? 'soundOn' : 'soundOff'} size={18} />
-            </button>
-            <button
+              <PixelUiIcon name={soundEnabled ? 'volume-on' : 'volume-off'} size={20} />
+            </motion.button>
+            <motion.button
               type="button"
               onClick={onOpenSettings}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.96 }}
+              transition={MICRO_INTERACTION_TRANSITION}
               aria-label="Abrir configuración"
               className="rpg-btn rpg-btn-slate h-11 w-11 p-0"
             >
-              <PixelIcon name="gear" size={18} />
-            </button>
+              <PixelUiIcon name="settings" size={20} />
+            </motion.button>
           </div>
         </div>
       </header>
@@ -100,144 +189,122 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
       {/* Mode Selection Stage */}
       <main className="safe-bottom-bar relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-center px-4 py-8 sm:px-8 sm:py-12">
         <div className="max-w-2xl">
-          <p className="font-pixel-hud text-xl tracking-[0.16em] text-[#77D8D5] px-text-shadow uppercase">
-            SELECCIÓN DE MODALIDAD
-          </p>
-          <h1 className="mt-1.5 font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.4] text-[#F0C66A] px-text-shadow-lg">
-            ELIGE TU ASCENSO
+          <h1 className="font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.4] text-[#F0C66A] px-text-shadow-lg">
+            MODOS DE JUEGO
           </h1>
         </div>
 
-        <div className="mt-8 grid grid-cols-1 gap-5 md:grid-cols-2">
-          {/* Classic Mode Card */}
-          <button
-            type="button"
-            data-testid="mode-classic-btn"
-            onClick={() => onSelectMode('classic')}
-            className="rpg-panel-cyan group flex items-center justify-between gap-4 p-5 sm:p-6 text-left hover:bg-[#2A3759] active:translate-y-[2px] cursor-pointer"
-          >
-            <div className="flex items-center gap-4">
-              <div className="rpg-inset flex h-13 w-13 shrink-0 items-center justify-center">
-                <PixelIcon name="crown" size={30} />
-              </div>
-              <h2 className="font-pixel-title text-base sm:text-lg leading-snug text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
-                TORRE CLÁSICA
-              </h2>
-            </div>
-            <span
-              aria-hidden="true"
-              className="inline-flex shrink-0 items-center text-[#77D8D5] group-hover:text-[#F0C66A]"
-            >
-              <PixelIcon name="chevronRight" size={18} />
-            </span>
-          </button>
-
-          {/* Infinite Mode Card */}
-          <button
-            type="button"
-            data-testid="mode-infinite-btn"
-            onClick={() => onSelectMode('infinite')}
-            className="rpg-panel-violet group flex items-center justify-between gap-4 p-5 sm:p-6 text-left hover:bg-[#272752] active:translate-y-[2px] cursor-pointer"
-          >
-            <div className="flex items-center gap-4">
-              <div className="rpg-inset flex h-13 w-13 shrink-0 items-center justify-center">
-                <PixelIcon name="infinity" size={30} />
-              </div>
-              <h2 className="font-pixel-title text-base sm:text-lg leading-snug text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
-                MODO INFINITO
-              </h2>
-            </div>
-            <span
-              aria-hidden="true"
-              className="inline-flex shrink-0 items-center text-[#C9ADF0] group-hover:text-[#F0C66A]"
-            >
-              <PixelIcon name="chevronRight" size={18} />
-            </span>
-          </button>
-
-          {/* Local Versus Mode Card */}
-          <button
-            type="button"
-            data-testid="mode-versus-btn"
-            onClick={() => onSelectMode('versus')}
-            className="rpg-panel-red group flex items-center justify-between gap-4 p-5 sm:p-6 text-left hover:bg-[#361D2E] active:translate-y-[2px] cursor-pointer"
-          >
-            <div className="flex items-center gap-4">
-              <div className="rpg-inset flex h-13 w-13 shrink-0 items-center justify-center border-[#D87872]">
-                <PixelIcon name="swords" size={30} />
-              </div>
-              <h2 className="font-pixel-title text-base sm:text-lg leading-snug text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
-                MODO VERSUS
-              </h2>
-            </div>
-            <span
-              aria-hidden="true"
-              className="inline-flex shrink-0 items-center text-[#F2ACA6] group-hover:text-[#F0C66A]"
-            >
-              <PixelIcon name="chevronRight" size={18} />
-            </span>
-          </button>
-
-          {/* Local Survival Mode Card */}
-          <button
-            type="button"
-            data-testid="mode-survival-btn"
-            onClick={() => onSelectMode('survival')}
-            className="rpg-panel-emerald group flex items-center justify-between gap-4 p-5 sm:p-6 text-left hover:bg-[#1A3533] active:translate-y-[2px] cursor-pointer"
-          >
-            <div className="flex items-center gap-4">
-              <div className="rpg-inset flex h-13 w-13 shrink-0 items-center justify-center border-[#557A70]">
-                <PixelIcon name="heart" size={30} />
-              </div>
-              <h2 className="font-pixel-title text-base sm:text-lg leading-snug text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
-                MODO SUPERVIVENCIA
-              </h2>
-            </div>
-            <span
-              aria-hidden="true"
-              className="inline-flex shrink-0 items-center text-[#7FB5A4] group-hover:text-[#F0C66A]"
-            >
-              <PixelIcon name="chevronRight" size={18} />
-            </span>
-          </button>
-        </div>
+        <motion.div
+          variants={STAGGER_CONTAINER_VARIANTS}
+          initial="hidden"
+          animate="visible"
+          className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2"
+        >
+          {MODE_CARDS.map((card) => {
+            return (
+              <motion.div
+                key={card.id}
+                variants={STAGGER_ITEM_VARIANTS}
+              >
+                <motion.button
+                  type="button"
+                  data-testid={card.testId}
+                  onClick={() => onSelectMode(card.id)}
+                  whileHover={{ y: -2 }}
+                  whileTap={{ scale: 0.985 }}
+                  transition={MICRO_INTERACTION_TRANSITION}
+                  className={`${card.panelClass} group flex w-full items-center justify-between gap-4 p-5 sm:p-6 text-left cursor-pointer`}
+                >
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div
+                      className={`rpg-inset flex h-13 w-13 shrink-0 items-center justify-center ${card.iconBorderClass}`}
+                    >
+                      <PixelIcon name={card.icon} size={30} />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-pixel-title text-base sm:text-lg leading-snug text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
+                        {card.title}
+                      </h2>
+                      <p className="mt-1 truncate font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
+                        {card.tagline}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {card.badges.map((badge) => (
+                          <span
+                            key={badge}
+                            className="border border-[#394D70] bg-[#101426]/85 px-2 py-0.5 font-pixel-hud text-xs tracking-wider text-[#F0C66A]"
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className={`inline-flex shrink-0 items-center ${card.chevronClass} group-hover:text-[#F0C66A]`}
+                  >
+                    <PixelUiIcon name="chevron-right" size={20} />
+                  </span>
+                </motion.button>
+              </motion.div>
+            );
+          })}
+        </motion.div>
 
         {/* Online Multiplayer Rooms Banner (Versus & Survival via Shareable Link) */}
-        <section
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, delay: 0.14, ease: ARCADE_EASE }}
           aria-label="Salas online a distancia"
           className="rpg-panel-gold mt-6 p-5 sm:p-6"
         >
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="max-w-2xl">
-              <h2 className="flex items-center gap-2 font-pixel-title text-base sm:text-lg text-[#FFFDF7] px-text-shadow">
-                <PixelIcon name="spark" size={18} />
-                SALAS ONLINE
-              </h2>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="flex items-center gap-2 font-pixel-title text-base sm:text-lg text-[#FFFDF7] px-text-shadow">
+                  <PixelUiIcon name="globe" size={20} className="text-[#F0C66A]" />
+                  SALAS ONLINE
+                </h2>
+                <span className="border border-[#F0C66A]/60 bg-[#2B2210] px-2 py-0.5 font-pixel-hud text-xs tracking-wider text-[#FCE6A6]">
+                  Online
+                </span>
+              </div>
+              <p className="mt-1 font-pixel-body text-xs sm:text-sm text-[#D8CCB6]">
+                Juega con amigos por enlace
+              </p>
             </div>
 
             <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap lg:justify-end shrink-0">
-              <button
+              <motion.button
                 type="button"
                 data-testid="mode-online-versus-btn"
                 onClick={() => onOpenOnlineRoom('versus')}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={MICRO_INTERACTION_TRANSITION}
                 className="rpg-btn rpg-btn-red min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
-                <PixelIcon name="swords" size={16} />
-                SALA VERSUS
-              </button>
+                <PixelUiIcon name="sword" size={16} />
+                Sala Versus
+              </motion.button>
 
-              <button
+              <motion.button
                 type="button"
                 data-testid="mode-online-survival-btn"
                 onClick={() => onOpenOnlineRoom('survival')}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={MICRO_INTERACTION_TRANSITION}
                 className="rpg-btn rpg-btn-emerald min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
               >
-                <PixelIcon name="heart" size={16} />
-                SALA SUPERVIVENCIA
-              </button>
+                <PixelUiIcon name="heart" size={16} />
+                Supervivencia
+              </motion.button>
             </div>
           </div>
-        </section>
+        </motion.section>
       </main>
     </div>
   );

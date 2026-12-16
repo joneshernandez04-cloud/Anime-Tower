@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { inspectLocalStatsForMigration } from '../game/storage';
 import type { GameSettings, PlayerStats } from '../game/types';
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap';
@@ -20,6 +21,8 @@ import {
 } from '../services/persistenceApi';
 import { AuthPanel } from './AuthPanel';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { PixelUiIcon } from './ui/PixelUiIcon';
+import { ACTIVE_INDICATOR_SPRING, ARCADE_EASE } from './ui/ScreenTransition';
 
 interface ModalShellProps {
   title: string;
@@ -46,19 +49,25 @@ const ModalShell: React.FC<ModalShellProps> = ({
   });
 
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.16, ease: ARCADE_EASE }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       className="modal-viewport-overlay fixed inset-x-0 z-50 flex items-start sm:items-center justify-center bg-[#080B16]/82 p-3 sm:p-4 overflow-y-auto"
     >
-      <div
+      <motion.div
         ref={dialogRef}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={subtitle ? subtitleId : undefined}
+        initial={{ opacity: 0, scale: 0.96, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: ARCADE_EASE }}
         className="rpg-panel my-auto w-full max-w-2xl p-4 sm:p-7"
       >
         <div className="flex items-start justify-between gap-4 border-b-2 border-[#394D70] pb-4">
@@ -84,12 +93,12 @@ const ModalShell: React.FC<ModalShellProps> = ({
             aria-label={`Cerrar ${title}`}
             className="rpg-btn rpg-btn-slate h-11 w-11 p-0 shrink-0"
           >
-            <PixelIcon name="cross" size={16} />
+            <PixelUiIcon name="close" size={16} />
           </button>
         </div>
         <div className="mt-5">{children}</div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };
 
@@ -335,15 +344,15 @@ export const StatsModal: React.FC<StatsModalProps> = ({
       title="Estadísticas"
       subtitle={
         isAuthenticated && authSession?.player
-          ? `Cuenta conectada: @${authSession.player.username} · Progreso sincronizado`
-          : 'Historial guardado localmente en tu navegador · Sin registro requerido'
+          ? `@${authSession.player.username}`
+          : 'Historial local'
       }
       onClose={onClose}
     >
       <div
         role="tablist"
         aria-label="Secciones de estadísticas"
-        className="mb-4 flex flex-wrap gap-2"
+        className="mb-4 inline-flex flex-wrap gap-2 border-2 border-[#394D70] bg-[#151B32]/85 p-1"
       >
         <button
           ref={(el) => {
@@ -357,11 +366,21 @@ export const StatsModal: React.FC<StatsModalProps> = ({
           tabIndex={activeTab === 'summary' ? 0 : -1}
           onClick={() => setActiveTab('summary')}
           onKeyDown={(e) => handleStatsTabKeyDown(e, 'summary')}
-          className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
-            activeTab === 'summary' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+          className={`relative min-h-[40px] px-3.5 py-1.5 font-pixel-title text-xs cursor-pointer transition-colors ${
+            activeTab === 'summary'
+              ? 'text-[#101426]'
+              : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
           }`}
         >
-          RESUMEN
+          {activeTab === 'summary' && (
+            <motion.span
+              layoutId="stats-modal-active-tab"
+              transition={ACTIVE_INDICATOR_SPRING}
+              aria-hidden="true"
+              className="absolute inset-0 bg-[#F0C66A] border-2 border-[#FFFDF7]"
+            />
+          )}
+          <span className="relative z-10">RESUMEN</span>
         </button>
         <button
           ref={(el) => {
@@ -375,11 +394,21 @@ export const StatsModal: React.FC<StatsModalProps> = ({
           tabIndex={activeTab === 'account' ? 0 : -1}
           onClick={() => setActiveTab('account')}
           onKeyDown={(e) => handleStatsTabKeyDown(e, 'account')}
-          className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
-            activeTab === 'account' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+          className={`relative min-h-[40px] px-3.5 py-1.5 font-pixel-title text-xs cursor-pointer transition-colors ${
+            activeTab === 'account'
+              ? 'text-[#101426]'
+              : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
           }`}
         >
-          {isAuthenticated ? 'CUENTA · ACTIVA' : 'CUENTA (OPCIONAL)'}
+          {activeTab === 'account' && (
+            <motion.span
+              layoutId="stats-modal-active-tab"
+              transition={ACTIVE_INDICATOR_SPRING}
+              aria-hidden="true"
+              className="absolute inset-0 bg-[#F0C66A] border-2 border-[#FFFDF7]"
+            />
+          )}
+          <span className="relative z-10">CUENTA</span>
         </button>
         <button
           ref={(el) => {
@@ -393,11 +422,21 @@ export const StatsModal: React.FC<StatsModalProps> = ({
           tabIndex={activeTab === 'rankings' ? 0 : -1}
           onClick={() => setActiveTab('rankings')}
           onKeyDown={(e) => handleStatsTabKeyDown(e, 'rankings')}
-          className={`rpg-btn min-h-[44px] px-3.5 py-2 text-xs ${
-            activeTab === 'rankings' ? 'rpg-btn-gold' : 'rpg-btn-slate'
+          className={`relative min-h-[40px] px-3.5 py-1.5 font-pixel-title text-xs cursor-pointer transition-colors ${
+            activeTab === 'rankings'
+              ? 'text-[#101426]'
+              : 'text-[#C4D0E5] hover:text-[#FFFDF7]'
           }`}
         >
-          RANKING ONLINE
+          {activeTab === 'rankings' && (
+            <motion.span
+              layoutId="stats-modal-active-tab"
+              transition={ACTIVE_INDICATOR_SPRING}
+              aria-hidden="true"
+              className="absolute inset-0 bg-[#F0C66A] border-2 border-[#FFFDF7]"
+            />
+          )}
+          <span className="relative z-10">RANKING</span>
         </button>
       </div>
 
@@ -933,66 +972,59 @@ interface HowToPlayModalProps {
 const STEPS = [
   {
     num: '01',
-    title: 'Elige tu modalidad y temática',
-    desc: 'Al pulsar JUGAR elige entre Torre Clásica (7 niveles), Modo Infinito, Modo Versus local, Modo Supervivencia (2–4 jugadores con vidas y ruleta) o crea una Sala Online con amigos.',
+    title: 'Elige modo y tema',
+    desc: 'Torre Clásica (7 pisos), Infinito, Modo Versus, Modo Supervivencia o Sala Online.',
   },
   {
     num: '02',
-    title: 'Asciende superando trampas',
-    desc: 'En todos los modos los pisos 1–7 salen del banco curado (con trampa predictiva en el piso 7) y desde el piso 8 la IA forja preguntas adaptadas a tus respuestas previas.',
+    title: 'Sube cada piso',
+    desc: 'Pisos 1–7 del banco local (trampa en piso 7) e IA adaptativa desde el piso 8.',
   },
   {
     num: '03',
-    title: 'Responde con precisión',
-    desc: 'Escribe una respuesta válida y confirma con Enter. El validador inteligente reconoce alias, apodos y variantes.',
+    title: 'Responde rápido',
+    desc: 'Escribe una respuesta y confirma con Enter; reconoce alias y variantes.',
   },
   {
     num: '04',
-    title: 'No reutilices respuestas',
-    desc: 'Toda entidad aceptada queda sellada para el resto de la partida. Si usaste «Naruto Uzumaki», ya no podrás usar «Naruto» en pisos superiores.',
+    title: 'Respuestas selladas',
+    desc: 'Toda entidad aceptada queda sellada para el resto de la partida.',
   },
   {
     num: '05',
-    title: 'Supera el reloj de 30 segundos',
-    desc: 'Cuentas con 30 segundos por piso en todos los modos. Si fallas un intento puedes volver a probar mientras el reloj corre.',
+    title: 'Reloj de 30s',
+    desc: '30 segundos por piso; si fallas puedes reintentar mientras quede tiempo.',
   },
   {
     num: '06',
-    title: 'Sobrevive a las trampas extremas',
-    desc: 'A partir de la pregunta 7 solo hay preguntas específicas con 1 a 3 salidas libres, y desde el piso 11 se activan Trampas Extremas con un máximo de 2 respuestas posibles.',
+    title: 'Trampas Extremas',
+    desc: 'Desde el piso 11 aplican Trampas Extremas con máximo 2 salidas.',
   },
 ];
 
 export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
   return (
-    <ModalShell
-      title="Cómo jugar"
-      subtitle="Conocimiento de anime + memoria + estrategia"
-      onClose={onClose}
-    >
+    <ModalShell title="Cómo jugar" onClose={onClose}>
       <ol className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {STEPS.map((step) => (
           <li key={step.num} className="rpg-inset p-3.5">
             <span className="font-pixel-hud text-xl leading-none text-[#F0C66A]">
-              PASO {step.num}
+              {step.num}
             </span>
             <h3 className="mt-1 font-pixel-body text-base font-bold text-[#FFFDF7]">
               {step.title}
             </h3>
-            <p className="mt-1 font-pixel-body text-sm leading-relaxed text-[#C4D0E5]">
+            <p className="mt-1 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
               {step.desc}
             </p>
           </li>
         ))}
       </ol>
 
-      <div className="rpg-panel-gold mt-5 flex items-start gap-3 px-4 py-3 text-sm leading-relaxed text-[#F2E8D5]">
+      <div className="rpg-panel-gold mt-4 flex items-start gap-3 px-4 py-3 text-sm leading-snug text-[#F2E8D5]">
         <PixelIcon name="spark" size={18} />
         <p className="font-pixel-body">
-          <strong className="text-[#F0C66A]">Consejo estratégico:</strong> En los
-          primeros pisos no gastes automáticamente a los personajes más famosos
-          (como Goku, Luffy o Naruto): en Modo Infinito la pagoda tomará justo las
-          respuestas que gastaste para acorralarte en pisos superiores.
+          <strong className="text-[#F0C66A]">Consejo:</strong> reserva los personajes más famosos para los pisos altos del Modo Infinito.
         </p>
       </div>
     </ModalShell>
@@ -1033,21 +1065,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   return (
-    <ModalShell
-      title="Configuración"
-      subtitle="Ajusta la música y los efectos de sonido"
-      onClose={onClose}
-    >
+    <ModalShell title="Configuración" onClose={onClose}>
       <div className="space-y-4">
         {/* 8-bit Music Toggle + Volume Slider */}
         <div className="rpg-inset px-4 py-3.5 space-y-3.5">
           <div className="flex items-center justify-between gap-4">
-            <div>
+            <div className="flex items-center gap-2.5">
+              <PixelUiIcon name="music" size={20} className="text-[#77D8D5]" />
               <p className="font-pixel-body text-base font-bold text-[#FFFDF7]">
                 Música 8-bit
-              </p>
-              <p className="mt-0.5 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
-                Melodía original chiptune de ANIME TOWER (The Tower Theme).
               </p>
             </div>
             <PixelToggle
@@ -1097,7 +1123,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             />
             {settings.masterMuted && (
               <p className="mt-1.5 font-pixel-body text-xs text-[#F0C66A]">
-                Silencio rápido activo en la barra superior. Activa música o efectos para restaurar el audio.
+                Silencio rápido activo. Activa música o efectos para restaurar.
               </p>
             )}
           </div>
@@ -1105,12 +1131,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Sound Effects Toggle */}
         <div className="rpg-inset flex items-center justify-between gap-4 px-4 py-3.5">
-          <div>
+          <div className="flex items-center gap-2.5">
+            <PixelUiIcon name="volume-on" size={20} className="text-[#F0C66A]" />
             <p className="font-pixel-body text-base font-bold text-[#FFFDF7]">
               Efectos de sonido
-            </p>
-            <p className="mt-0.5 font-pixel-body text-sm leading-snug text-[#C4D0E5]">
-              Sonidos retro al acertar, fallar, ascender y cuenta regresiva.
             </p>
           </div>
           <PixelToggle

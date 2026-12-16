@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import type {
   AccountProfile,
   AuthSessionState,
@@ -6,6 +7,7 @@ import type {
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { AuthPanel, UsernameSetupPanel } from './AuthPanel';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
+import { ARCADE_EASE } from './ui/ScreenTransition';
 
 interface WelcomeScreenProps {
   mode: 'loading' | 'auth' | 'username-setup';
@@ -33,29 +35,26 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     >
       <PixelSceneBackdrop variant="title" />
 
-      <div className="relative z-10 w-full max-w-2xl">
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, ease: ARCADE_EASE }}
+        className="relative z-10 w-full max-w-2xl"
+      >
         <div className="rpg-panel-gold p-5 sm:p-8 shadow-2xl">
           <div className="flex flex-col items-center text-center">
             <AnimeTowerEmblem compact />
-            <p className="mt-3 font-pixel-hud text-lg tracking-[0.18em] text-[#77D8D5] uppercase">
-              BIENVENIDO A LA TORRE
-            </p>
-            <h1 className="mt-1 font-pixel-title text-xl sm:text-2xl text-[#F0C66A] px-text-shadow-lg">
-              ANIME TOWER
-            </h1>
+            <h1 className="sr-only">ANIME TOWER</h1>
           </div>
 
-          <div className="mt-6">
+          <div className="mt-5">
             {mode === 'loading' && (
               <div
                 data-testid="auth-loading-state"
-                className="rpg-inset flex flex-col items-center gap-3 p-6 text-center"
+                className="rpg-inset flex flex-col items-center gap-2 p-6 text-center"
               >
                 <p className="font-pixel-title text-xs sm:text-sm text-[#77D8D5] animate-pulse">
                   COMPROBANDO SESIÓN...
-                </p>
-                <p className="font-pixel-body text-sm text-[#C4D0E5]">
-                  Verificando tu cuenta y preparando tu ascenso.
                 </p>
               </div>
             )}
@@ -73,14 +72,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 persistenceEnabled={authSession.persistenceEnabled}
                 googleAuthEnabled={googleAuthEnabled}
                 googleClientId={authSession.googleClientId ?? null}
-                guestButtonLabel="ENTRAR COMO INVITADO"
+                guestButtonLabel="Modo invitado"
                 onAuthenticated={(nextSession) => onAuthenticated(nextSession)}
                 onContinueAsGuest={onContinueAsGuest}
               />
             )}
           </div>
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 };
