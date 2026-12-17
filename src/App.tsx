@@ -98,6 +98,11 @@ const DevAvatarPreviewModal = lazy(() =>
     default: m.DevAvatarPreviewModal,
   }))
 );
+const DevStageLabModal = lazy(() =>
+  import('./components/DevStageLabModal').then((m) => ({
+    default: m.DevStageLabModal,
+  }))
+);
 import { resolveDistinctOwnedAvatars } from './components/OwnedAvatarQuickPicker';
 import { musicManager } from './audio/music-manager';
 import { getTopicById } from './game/catalog';
@@ -299,6 +304,10 @@ export default function App() {
     useState<SurvivalMatchSummary | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [devPreviewOpen, setDevPreviewOpen] = useState(false);
+  const [devStageLabOpen, setDevStageLabOpen] = useState(() => {
+    if (!import.meta.env.DEV || typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('stage-lab') === '1';
+  });
   const [authSession, setAuthSession] = useState<AuthSessionState>({
     authenticated: false,
     mode: 'guest',
@@ -1395,17 +1404,32 @@ export default function App() {
 
       {import.meta.env.DEV && (
         <>
-          <button
-            type="button"
-            data-testid="dev-open-avatar-preview-btn"
-            onClick={() => setDevPreviewOpen(true)}
-            className="fixed bottom-14 left-2 z-40 border border-[#F0C66A]/70 bg-[#151B32]/90 px-2 py-1 font-pixel-hud text-xs text-[#F0C66A] hover:bg-[#243056] cursor-pointer"
-          >
-            DEV · AVATARES
-          </button>
+          <div className="fixed bottom-14 left-2 z-40 flex gap-1.5">
+            <button
+              type="button"
+              data-testid="dev-open-avatar-preview-btn"
+              onClick={() => setDevPreviewOpen(true)}
+              className="border border-[#F0C66A]/70 bg-[#151B32]/90 px-2 py-1 font-pixel-hud text-xs text-[#F0C66A] hover:bg-[#243056] cursor-pointer"
+            >
+              DEV · AVATARES
+            </button>
+            <button
+              type="button"
+              data-testid="dev-open-stage-lab-btn"
+              onClick={() => setDevStageLabOpen(true)}
+              className="border border-[#77D8D5]/70 bg-[#151B32]/90 px-2 py-1 font-pixel-hud text-xs text-[#77D8D5] hover:bg-[#243056] cursor-pointer"
+            >
+              DEV · STAGE LAB
+            </button>
+          </div>
           {devPreviewOpen && (
             <Suspense fallback={null}>
               <DevAvatarPreviewModal onClose={() => setDevPreviewOpen(false)} />
+            </Suspense>
+          )}
+          {devStageLabOpen && (
+            <Suspense fallback={null}>
+              <DevStageLabModal onClose={() => setDevStageLabOpen(false)} />
             </Suspense>
           )}
         </>
