@@ -15,10 +15,8 @@ import {
   subscribePageVisibility,
 } from '../hooks/pageVisibility';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
-import { PixelSprite } from '../pixel/PixelSprite';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
-import { getFinialFrames, getTowerTheme } from '../pixel/towerThemes';
-import { AnimeTowerEmblem } from './AnimeTowerEmblem';
+import { getTowerTheme } from '../pixel/towerThemes';
 import { AvatarSprite } from './AvatarSprite';
 import type { TowerSceneParticipant } from './tower/TowerScene';
 
@@ -123,10 +121,6 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
     : null;
 
   const theme = useMemo(() => getTowerTheme(topic.id), [topic.id]);
-  const finialFrames = useMemo(
-    () => getFinialFrames(theme.finial),
-    [theme.finial]
-  );
   const particles = useMemo(
     () => buildThemeParticles(topic.id, theme.weatherColors, theme.weather),
     [topic.id, theme.weatherColors, theme.weather]
@@ -307,27 +301,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
       </div>
 
       {/* Centered Thematic Cover Card */}
-      <div className="relative z-10 w-full max-w-2xl">
-        {/* ANIME TOWER Emblem + Bespoke Animated Pixel Finial */}
-        <div className="landscape-compact-intro-finial mb-2.5 flex items-center justify-center gap-3">
-          <AnimeTowerEmblem compact />
-          <div
-            className="px-3 py-1"
-            style={{
-              backgroundColor: `${theme.palette.roofShadow}DD`,
-              border: `3px solid ${theme.palette.borderActive}`,
-              boxShadow: `0 5px 0 #0A0D18`,
-            }}
-          >
-            <PixelSprite
-              frames={finialFrames}
-              size={48}
-              fps={3}
-              title={theme.towerTitle}
-            />
-          </div>
-        </div>
-
+      <div className="relative z-10 w-full max-w-2xl my-auto">
         {/* Main Pixel-RPG Framed Cover Panel */}
         <section
           className="landscape-compact-intro-card relative overflow-hidden px-5 py-5 sm:px-9 sm:py-7 text-center"
