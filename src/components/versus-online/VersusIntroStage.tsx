@@ -10,7 +10,9 @@ export interface VersusIntroStageProps {
   topic: TopicDefinition;
   /** Shared tower selected in the Versus Online lobby */
   towerId?: TowerId | null;
-  players: readonly VersusPlayerPublicState[];
+  players: ReadonlyArray<
+    Pick<VersusPlayerPublicState, 'id' | 'slot' | 'name' | 'avatarId'>
+  >;
   localPlayerId: string | null;
   introEndsAt: number | null;
   clockOffsetMs?: number;

@@ -43,8 +43,14 @@ import type {
   OnlineRoomUsedAnswer,
   OnlineTopicSelectionMode,
   ServerRoomMessage,
+  TowerRushTowerFloors,
 } from '../game/roomTypes.ts';
 import type { AiQuestionBankIndex } from './aiQuestionBankService.ts';
+import {
+  TowerRushMatchEngine,
+  type TowerRushMatchInitPlayer,
+} from './towerRushMatchEngine.ts';
+import { prepareTowerRushSequence } from './towerRushQuestionProvider.ts';
 import { VersusMatchEngine } from './versusMatchEngine.ts';
 import type { VersusInfiniteQuestionQueue } from './versusQuestionProvider.ts';
 import type {
@@ -118,6 +124,7 @@ interface InternalRoom {
   selectedTopicId: string;
   selectedTowerId: TowerId;
   towerOverriddenByHost: boolean;
+  towerFloors: TowerRushTowerFloors;
   poolFilter: RoulettePoolFilter;
   initialLives: number;
   roundNumber: number;
@@ -151,6 +158,8 @@ interface InternalRoom {
   roulette: OnlineRoomRouletteState | null;
   result: OnlineRoomResult | null;
   versusEngine: VersusMatchEngine | null;
+  towerRushEngine: TowerRushMatchEngine | null;
+  prepareSeq: number;
   lastActivityAt: number;
   turnTimer: ReturnType<typeof setTimeout> | null;
   phaseTimer: ReturnType<typeof setTimeout> | null;
@@ -247,6 +256,8 @@ export class RoomManager {
     versusRevealDurationMs?: number;
     versusRematchDurationMs?: number;
     versusMaxLatencyCompensationMs?: number;
+    towerRushFloorDurationMs?: number;
+    towerRushMaxLatencyCompensationMs?: number;
     versusQuestionQueue?: VersusInfiniteQuestionQueue;
     lobbyDisconnectGraceMs?: number;
     validateAnswer?: typeof validateAnswerWithAI;
@@ -273,6 +284,8 @@ export class RoomManager {
       versusRevealDurationMs?: number;
       versusRematchDurationMs?: number;
       versusMaxLatencyCompensationMs?: number;
+      towerRushFloorDurationMs?: number;
+      towerRushMaxLatencyCompensationMs?: number;
       versusQuestionQueue?: VersusInfiniteQuestionQueue;
       lobbyDisconnectGraceMs?: number;
       validateAnswer?: typeof validateAnswerWithAI;
@@ -304,6 +317,8 @@ export class RoomManager {
       this.clearRoomTimers(room);
       room.versusEngine?.dispose();
       room.versusEngine = null;
+      room.towerRushEngine?.dispose();
+      room.towerRushEngine = null;
     }
     this.rooms.clear();
     this.socketMembership.clear();
@@ -366,6 +381,7 @@ export class RoomManager {
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
+      towerFloors?: TowerRushTowerFloors;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
       accountPlayerId?: string | null;
@@ -397,9 +413,17 @@ export class RoomManager {
       }
     }
 
-    const mode: OnlineRoomMode = params.mode === 'survival' ? 'survival' : 'versus';
+    const mode: OnlineRoomMode =
+      params.mode === 'survival'
+        ? 'survival'
+        : params.mode === 'tower-rush'
+          ? 'tower-rush'
+          : 'versus';
     const topicMode: OnlineTopicSelectionMode =
-      params.topicMode === 'manual' && mode === 'versus' ? 'manual' : 'roulette';
+      params.topicMode === 'manual' && (mode === 'versus' || mode === 'tower-rush')
+        ? 'manual'
+        : 'roulette';
+    const towerFloors: TowerRushTowerFloors = params.towerFloors === 10 ? 10 : 7;
     const validTopic =
       params.selectedTopicId && getTopicById(params.selectedTopicId)
         ? params.selectedTopicId
@@ -473,6 +497,7 @@ export class RoomManager {
       selectedTopicId: validTopic,
       selectedTowerId: initialTowerId,
       towerOverriddenByHost: hasExplicitTower,
+      towerFloors,
       poolFilter,
       initialLives,
       roundNumber: 0,
@@ -504,6 +529,8 @@ export class RoomManager {
       roulette: null,
       result: null,
       versusEngine: null,
+      towerRushEngine: null,
+      prepareSeq: 0,
       lastActivityAt: Date.now(),
       turnTimer: null,
       phaseTimer: null,
@@ -669,7 +696,9 @@ export class RoomManager {
     if (
       !player ||
       !safeTokenEquals(player.token, params.playerToken) ||
-      (room.mode === 'versus' && room.versusEngine?.hasPlayerLeftSpectator(player.id))
+      (room.mode === 'versus' && room.versusEngine?.hasPlayerLeftSpectator(player.id)) ||
+      (room.mode === 'tower-rush' &&
+        room.towerRushEngine?.getPlayers().find((p) => p.id === player.id)?.status === 'left')
     ) {
       this.send(socket, {
         type: 'room:error',
@@ -705,16 +734,21 @@ export class RoomManager {
 
     player.connected = true;
     const handledByVersusEngine = Boolean(room.mode === 'versus' && room.versusEngine);
+    const handledByTowerRushEngine = Boolean(
+      room.mode === 'tower-rush' && room.towerRushEngine
+    );
     if (handledByVersusEngine) {
       // Update engine before attaching socket so the engine's onStateChanged()
       // broadcasts to peers without sending room:state before room:joined to the rejoining socket.
       room.versusEngine!.setPlayerConnection(player.id, true);
+    } else if (handledByTowerRushEngine) {
+      room.towerRushEngine!.setPlayerConnection(player.id, true);
     }
     player.socket = socket;
     room.lastActivityAt = Date.now();
     this.socketMembership.set(socket, { code: room.code, playerId: player.id });
 
-    const publicState = this.serializeRoom(room);
+    const publicState = this.serializeRoom(room, player.id);
     this.send(socket, {
       type: 'room:joined',
       code: room.code,
@@ -722,7 +756,7 @@ export class RoomManager {
       playerToken: player.token,
       state: publicState,
     });
-    if (!handledByVersusEngine) {
+    if (!handledByVersusEngine && !handledByTowerRushEngine) {
       this.broadcastState(room, player.id);
     }
     return true;
@@ -737,6 +771,7 @@ export class RoomManager {
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
+      towerFloors?: TowerRushTowerFloors;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     },
@@ -772,12 +807,20 @@ export class RoomManager {
       return false;
     }
 
-    if (params.mode === 'versus' || params.mode === 'survival') {
+    if (
+      params.mode === 'versus' ||
+      params.mode === 'survival' ||
+      params.mode === 'tower-rush'
+    ) {
       room.mode = params.mode;
       this.rebalanceSlotsAndTeams(room);
       if (room.mode === 'survival') {
         room.topicMode = 'roulette';
       }
+    }
+
+    if (params.towerFloors === 7 || params.towerFloors === 10) {
+      room.towerFloors = params.towerFloors;
     }
 
     if (params.topicMode === 'manual' || params.topicMode === 'roulette') {
@@ -888,11 +931,11 @@ export class RoomManager {
       return false;
     }
 
-    if (room.mode === 'versus' && room.phase === 'finished') {
+    if ((room.mode === 'versus' || room.mode === 'tower-rush') && room.phase === 'finished') {
       this.send(socket, {
         type: 'room:error',
         code: 'INVALID_ACTION',
-        message: 'En modo Versus debes usar la votación de revancha.',
+        message: 'Debes usar la votación de revancha para iniciar otra partida.',
       });
       return false;
     }
@@ -911,11 +954,11 @@ export class RoomManager {
   ): boolean {
     const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
     if (!auth) return false;
-    if (auth.room.mode === 'versus') {
+    if (auth.room.mode === 'versus' || auth.room.mode === 'tower-rush') {
       this.send(socket, {
         type: 'room:error',
         code: 'INVALID_ACTION',
-        message: 'En modo Versus debes usar la votación de revancha.',
+        message: 'Debes usar la votación de revancha para iniciar otra partida.',
       });
       return false;
     }
@@ -930,7 +973,7 @@ export class RoomManager {
     if (!auth) return false;
     const { room, player } = auth;
 
-    if (!player.isHost) {
+    if (room.mode !== 'tower-rush' && !player.isHost) {
       this.send(socket, {
         type: 'room:error',
         code: 'UNAUTHORIZED',
@@ -948,6 +991,10 @@ export class RoomManager {
       return false;
     }
 
+    if (room.mode === 'tower-rush' && room.towerRushEngine) {
+      return room.towerRushEngine.returnToLobby();
+    }
+
     this.clearRoomTimers(room);
     if (room.versusEngine) {
       const engine = room.versusEngine;
@@ -962,7 +1009,25 @@ export class RoomManager {
       this.pruneInactivePlayersForLobby(room);
       if (room.players.length === 0) {
         this.rooms.delete(room.code);
-        this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.');
+        this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.', room.mode);
+        return true;
+      }
+      this.rebalanceSlotsAndTeams(room);
+    }
+    if (room.towerRushEngine) {
+      const engine = room.towerRushEngine;
+      if (room.currentTopicId) {
+        room.recentPromptsByTopic.set(
+          room.currentTopicId,
+          engine.getRecentPrompts()
+        );
+      }
+      room.towerRushEngine = null;
+      engine.dispose();
+      this.pruneInactivePlayersForLobby(room);
+      if (room.players.length === 0) {
+        this.rooms.delete(room.code);
+        this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.', room.mode);
         return true;
       }
       this.rebalanceSlotsAndTeams(room);
@@ -1164,6 +1229,8 @@ export class RoomManager {
       this.clearRoomTimers(room);
       room.versusEngine?.dispose();
       room.versusEngine = null;
+      room.towerRushEngine?.dispose();
+      room.towerRushEngine = null;
       this.rooms.delete(room.code);
       this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.');
       return true;
@@ -1209,6 +1276,100 @@ export class RoomManager {
     return true;
   }
 
+  public async submitTowerRushAnswer(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      floor: number;
+      answer: string;
+    },
+    socket: RoomSocketLike
+  ): Promise<boolean> {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'tower-rush' || !room.towerRushEngine) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Tower Rush.',
+      });
+      return false;
+    }
+
+    const res = await room.towerRushEngine.submitAnswer(
+      player.id,
+      params.floor,
+      params.answer
+    );
+    if (!res.accepted) {
+      if (res.reason === 'VALIDATION_IN_PROGRESS') {
+        this.send(socket, {
+          type: 'rush:answer-feedback',
+          floor: params.floor,
+          status: 'error',
+          message: 'Validando tu respuesta anterior…',
+        });
+      } else if (res.reason === 'FLOOR_EXPIRED') {
+        this.send(socket, {
+          type: 'rush:answer-feedback',
+          floor: params.floor,
+          status: 'error',
+          message: 'El tiempo del piso ya expiró.',
+        });
+      } else if (res.reason === 'FLOOR_MISMATCH' || res.reason === 'WINNER_ARBITRATION_PENDING') {
+        this.send(socket, {
+          type: 'rush:answer-feedback',
+          floor: params.floor,
+          status: 'error',
+          message: 'Tu respuesta corresponde a un piso o estado ya cerrado.',
+        });
+      }
+      return false;
+    }
+
+    room.lastActivityAt = Date.now();
+    return true;
+  }
+
+  public voteTowerRushRematch(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      accept: boolean;
+    },
+    socket: RoomSocketLike
+  ): boolean {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'tower-rush' || !room.towerRushEngine) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Tower Rush.',
+      });
+      return false;
+    }
+
+    const ok = room.towerRushEngine.voteRematch(player.id, params.accept);
+    if (!ok) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'REMATCH_NOT_AVAILABLE',
+        message: 'La votación de revancha no está disponible en este momento.',
+      });
+      return false;
+    }
+
+    room.lastActivityAt = Date.now();
+    return true;
+  }
+
   public async submitAnswer(
     params: {
       code: string;
@@ -1221,6 +1382,15 @@ export class RoomManager {
     const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
     if (!auth) return false;
     const { room, player } = auth;
+
+    if (room.mode !== 'survival') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Supervivencia.',
+      });
+      return false;
+    }
 
     if (room.phase !== 'playing' || !room.currentQuestion) {
       return false;
@@ -1485,6 +1655,15 @@ export class RoomManager {
     if (!auth) return false;
     const { room, player } = auth;
 
+    if (room.mode === 'tower-rush') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_ACTION',
+        message: 'Tower Rush no permite rendirse.',
+      });
+      return false;
+    }
+
     if (room.mode === 'versus' && room.versusEngine) {
       return room.versusEngine.forfeitPlayer(player.id);
     }
@@ -1522,6 +1701,8 @@ export class RoomManager {
     if (room.mode === 'versus' && room.versusEngine) {
       // VersusMatchEngine.setPlayerConnection invokes onStateChanged -> broadcastState
       room.versusEngine.setPlayerConnection(player.id, false);
+    } else if (room.mode === 'tower-rush' && room.towerRushEngine) {
+      room.towerRushEngine.setPlayerConnection(player.id, false);
     } else {
       this.broadcastState(room);
     }
@@ -1543,6 +1724,7 @@ export class RoomManager {
 
   private beginFreshMatch(room: InternalRoom): void {
     this.clearRoomTimers(room);
+    room.prepareSeq += 1;
     room.roundNumber = 0;
     room.playedTopicIds = [];
     room.towerHistory = [];
@@ -1576,7 +1758,7 @@ export class RoomManager {
     room.activePlayerId = room.players[startIdx]?.id ?? room.players[0].id;
     room.lastActivityAt = Date.now();
 
-    if (room.mode === 'versus' && room.topicMode === 'manual') {
+    if ((room.mode === 'versus' || room.mode === 'tower-rush') && room.topicMode === 'manual') {
       const topic = getTopicById(room.selectedTopicId) ?? ALL_TOPICS[0];
       this.startTowerRound(room, topic, 'manual');
       return;
@@ -1636,6 +1818,10 @@ export class RoomManager {
   ): void {
     if (room.mode === 'versus') {
       this.startVersusEngineMatch(room, topic, source);
+      return;
+    }
+    if (room.mode === 'tower-rush') {
+      void this.prepareAndStartTowerRushMatch(room, topic, source);
       return;
     }
 
@@ -2152,13 +2338,17 @@ export class RoomManager {
 
     if (room.players.length === 0) {
       this.clearRoomTimers(room);
+      room.prepareSeq += 1;
       room.versusEngine?.dispose();
       room.versusEngine = null;
+      room.towerRushEngine?.dispose();
+      room.towerRushEngine = null;
       this.rooms.delete(room.code);
       this.emitRoomClosed(
         room.code,
         room.phase === 'finished' ? 'finished' : 'expired',
-        'Todos los jugadores salieron de la sala.'
+        'Todos los jugadores salieron de la sala.',
+        room.mode
       );
       return;
     }
@@ -2170,6 +2360,7 @@ export class RoomManager {
       nextHost.isHost = true;
       room.hostPlayerId = nextHost.id;
       room.versusEngine?.syncHost(nextHost.id);
+      room.towerRushEngine?.syncHost(nextHost.id);
     }
 
     if (room.mode === 'versus' && room.versusEngine && room.phase !== 'lobby') {
@@ -2178,11 +2369,23 @@ export class RoomManager {
       return;
     }
 
-    if (room.mode === 'versus' && room.phase === 'roulette' && !room.versusEngine) {
+    if (room.mode === 'tower-rush' && room.towerRushEngine && room.phase !== 'lobby') {
+      room.towerRushEngine.handlePlayerLeave(playerId);
+      room.lastActivityAt = Date.now();
+      return;
+    }
+
+    if (
+      (room.mode === 'versus' || room.mode === 'tower-rush') &&
+      (room.phase === 'roulette' || room.phase === 'preparing') &&
+      !room.versusEngine &&
+      !room.towerRushEngine
+    ) {
       if (room.players.length >= 2) {
         this.rebalanceSlotsAndTeams(room);
       } else {
         this.clearRoomTimers(room);
+        room.prepareSeq += 1;
         room.roulette = null;
         room.phase = 'lobby';
         this.rebalanceSlotsAndTeams(room);
@@ -2401,15 +2604,20 @@ export class RoomManager {
           }
         }
         this.clearRoomTimers(room);
+        room.prepareSeq += 1;
         room.versusEngine?.dispose();
         room.versusEngine = null;
+        room.towerRushEngine?.dispose();
+        room.towerRushEngine = null;
         this.rooms.delete(code);
-        this.emitRoomClosed(code, 'expired', 'La sala expiró por inactividad.');
+        this.emitRoomClosed(code, 'expired', 'La sala expiró por inactividad.', room.mode);
       }
     }
   }
 
   private emitSnapshot(room: InternalRoom): void {
+    // Tower Rush v1 is isolated from persistence / room_snapshots
+    if (room.mode === 'tower-rush') return;
     const hook = this.options.persistenceHooks?.onSnapshot;
     if (!hook) return;
     const host = room.players.find((p) => p.id === room.hostPlayerId);
@@ -2466,8 +2674,10 @@ export class RoomManager {
   private emitRoomClosed(
     roomCode: string,
     status: 'expired' | 'finished',
-    reason?: string
+    reason?: string,
+    mode?: OnlineRoomMode
   ): void {
+    if (mode === 'tower-rush') return;
     const hook = this.options.persistenceHooks?.onRoomClosed;
     if (!hook) return;
     try {
@@ -2485,6 +2695,7 @@ export class RoomManager {
     winnerId: string,
     finishReason: 'timeout' | 'forfeit' | 'disconnect'
   ): void {
+    if (room.mode === 'tower-rush') return;
     const hook = this.options.persistenceHooks?.onMatchFinished;
     if (!hook) return;
 
@@ -2593,7 +2804,10 @@ export class RoomManager {
     });
   }
 
-  private serializeRoom(room: InternalRoom): OnlineRoomState {
+  private serializeRoom(
+    room: InternalRoom,
+    viewerPlayerId?: string
+  ): OnlineRoomState {
     const currentQuestion = room.currentQuestion
       ? {
           level: room.currentQuestion.level,
@@ -2611,12 +2825,23 @@ export class RoomManager {
     const versusPublic = room.versusEngine
       ? room.versusEngine.serialize(publicPlayers)
       : null;
+    const towerRushPublic =
+      room.mode === 'tower-rush' && room.towerRushEngine
+        ? room.towerRushEngine.serializeForPlayer(viewerPlayerId ?? '')
+        : null;
 
     let effectivePhase: OnlineRoomPhase = room.phase;
     if (room.mode === 'versus' && versusPublic) {
       if (versusPublic.matchPhase === 'lobby') effectivePhase = 'lobby';
       else if (versusPublic.matchPhase === 'intro') effectivePhase = 'intro';
       else if (versusPublic.matchPhase === 'podium' || versusPublic.matchPhase === 'closed') {
+        effectivePhase = 'finished';
+      } else {
+        effectivePhase = 'playing';
+      }
+    } else if (room.mode === 'tower-rush' && towerRushPublic) {
+      if (towerRushPublic.matchPhase === 'intro') effectivePhase = 'intro';
+      else if (towerRushPublic.matchPhase === 'podium' || towerRushPublic.matchPhase === 'closed') {
         effectivePhase = 'finished';
       } else {
         effectivePhase = 'playing';
@@ -2632,6 +2857,7 @@ export class RoomManager {
       topicMode: room.topicMode,
       selectedTopicId: room.selectedTopicId,
       selectedTowerId: room.selectedTowerId,
+      towerFloors: room.towerFloors,
       poolFilter: room.poolFilter,
       initialLives: room.initialLives,
       roundNumber: versusPublic ? versusPublic.roundId : room.roundNumber,
@@ -2641,10 +2867,14 @@ export class RoomManager {
       activeFloorNumber: versusPublic ? versusPublic.currentFloor : room.activeFloorNumber,
       currentTopicId: room.currentTopicId,
       currentTopicName: room.currentTopicName,
-      currentQuestion,
+      currentQuestion: room.mode === 'tower-rush' ? null : currentQuestion,
       turnEndsAt: room.turnEndsAt,
       pausedRemainingMs: room.isValidating ? room.remainingMsWhileValidating : null,
-      introEndsAt: versusPublic ? versusPublic.introEndsAt : room.introEndsAt,
+      introEndsAt: versusPublic
+        ? versusPublic.introEndsAt
+        : towerRushPublic
+          ? towerRushPublic.introEndsAt
+          : room.introEndsAt,
       introSource: room.introSource,
       isValidating: room.isValidating,
       ascendingLevel: room.ascendingLevel,
@@ -2652,9 +2882,229 @@ export class RoomManager {
       usedAnswers: versusPublic ? versusPublic.globalUsedAnswers : [...room.publicUsedAnswers],
       feedback: room.feedback,
       roulette: room.roulette,
-      result: room.versusEngine ? room.versusEngine.getResult() : room.result,
+      result: room.versusEngine
+        ? room.versusEngine.getResult()
+        : room.towerRushEngine
+          ? room.towerRushEngine.getResult()
+          : room.result,
       versus: versusPublic,
+      towerRush: towerRushPublic,
     };
+  }
+
+  private async prepareAndStartTowerRushMatch(
+    room: InternalRoom,
+    topic: TopicDefinition,
+    source: 'manual' | 'roulette',
+    explicitPlayers?: TowerRushMatchInitPlayer[]
+  ): Promise<void> {
+    this.clearRoomTimers(room);
+    if (room.towerRushEngine) {
+      room.towerRushEngine.dispose();
+      room.towerRushEngine = null;
+    }
+
+    room.prepareSeq += 1;
+    const capturedPrepareSeq = room.prepareSeq;
+
+    room.phase = 'preparing';
+    room.currentTopicId = topic.id;
+    room.currentTopicName = topic.name;
+    if (!room.towerOverriddenByHost) {
+      room.selectedTowerId = getDefaultTowerIdForTopic(topic.id);
+    }
+    room.roulette = null;
+    room.introSource = source;
+    room.activePlayerId = null;
+    room.result = null;
+    room.lastActivityAt = Date.now();
+    this.broadcastState(room);
+
+    const prepResult = await prepareTowerRushSequence({
+      topicId: topic.id,
+      totalFloors: room.towerFloors,
+      recentPrompts: room.recentPromptsByTopic.get(topic.id) ?? [],
+      useAi: this.options.useAi,
+      aiQuestionBankIndex: this.options.aiQuestionBankIndex,
+      generateInfiniteNext: this.options.generateInfiniteNext,
+    });
+
+    if (
+      !this.rooms.has(room.code) ||
+      room.prepareSeq !== capturedPrepareSeq ||
+      room.mode !== 'tower-rush'
+    ) {
+      return;
+    }
+
+    if (!prepResult.ok) {
+      room.phase = 'lobby';
+      room.currentTopicId = null;
+      room.currentTopicName = null;
+      room.introSource = null;
+      room.lastActivityAt = Date.now();
+      for (const p of room.players) {
+        if (p.socket) {
+          this.send(p.socket, {
+            type: 'room:error',
+            code: prepResult.code,
+            message: prepResult.message,
+          });
+        }
+      }
+      this.broadcastState(room);
+      return;
+    }
+
+    if (room.players.length < 2) {
+      room.phase = 'lobby';
+      room.currentTopicId = null;
+      room.currentTopicName = null;
+      room.introSource = null;
+      room.lastActivityAt = Date.now();
+      this.broadcastState(room);
+      return;
+    }
+
+    room.matchStartedAt = Date.now();
+    room.departedPlayers = [];
+
+    const engine = new TowerRushMatchEngine({
+      topicId: topic.id,
+      topicName: topic.name,
+      totalFloors: room.towerFloors,
+      questions: prepResult.questions,
+      introDurationMs: this.options.introDurationMs ?? 7_220,
+      floorDurationMs: this.options.towerRushFloorDurationMs,
+      maxLatencyCompensationMs: this.options.towerRushMaxLatencyCompensationMs,
+      getDynamicAliasesForTopic: this.options.getDynamicAliasesForTopic,
+      validateAnswer: this.options.validateAnswer,
+      callbacks: {
+        onPrivatePlayerMessage: (playerId, message) => {
+          const target = room.players.find((p) => p.id === playerId);
+          if (target?.socket) {
+            this.send(target.socket, message);
+          }
+        },
+        onStateChanged: () => {
+          if (!this.rooms.has(room.code)) return;
+          const trPhase = engine.getPhase();
+          if (trPhase === 'intro') room.phase = 'intro';
+          else if (trPhase === 'podium' || trPhase === 'closed') room.phase = 'finished';
+          else room.phase = 'playing';
+
+          for (const tp of engine.getPlayers()) {
+            const rp = room.players.find((p) => p.id === tp.id);
+            if (rp) {
+              rp.wins = tp.wins;
+              rp.floorsCleared = tp.floorsCompletedByAnswer;
+              rp.score = tp.floorsCompletedByAnswer * 100;
+            }
+          }
+          room.lastActivityAt = Date.now();
+          this.broadcastState(room);
+        },
+        onMatchFinished: () => {
+          if (!this.rooms.has(room.code)) return;
+          room.seriesMatchesPlayed += 1;
+          room.phase = 'finished';
+          room.result = engine.getResult();
+          // Tower Rush v1 intentionally does NOT call persistenceHooks.onMatchFinished
+        },
+        onRequestRematch: (acceptedPlayers) => {
+          if (!this.rooms.has(room.code)) return;
+          if (room.currentTopicId) {
+            room.recentPromptsByTopic.set(
+              room.currentTopicId,
+              engine.getRecentPrompts()
+            );
+          }
+          room.towerRushEngine?.dispose();
+          room.towerRushEngine = null;
+          room.result = null;
+          const rematchTopic = getTopicById(topic.id) ?? topic;
+          void this.prepareAndStartTowerRushMatch(
+            room,
+            rematchTopic,
+            room.introSource ?? 'manual',
+            acceptedPlayers
+          );
+        },
+        onKickNonRematchPlayers: (playerIds, reason) => {
+          const kickSet = new Set(playerIds);
+          const remaining: InternalPlayer[] = [];
+          for (const p of room.players) {
+            if (kickSet.has(p.id)) {
+              if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+              if (p.socket) {
+                this.socketMembership.delete(p.socket);
+                this.send(p.socket, { type: 'room:kicked', reason });
+              }
+            } else {
+              remaining.push(p);
+            }
+          }
+          room.players = remaining;
+          this.rebalanceSlotsAndTeams(room);
+        },
+        onHostChanged: (newHostPlayerId) => {
+          room.hostPlayerId = newHostPlayerId;
+          for (const p of room.players) {
+            p.isHost = p.id === newHostPlayerId;
+          }
+        },
+        onReturnToLobby: () => {
+          if (!this.rooms.has(room.code)) return;
+          if (room.towerRushEngine && room.currentTopicId) {
+            room.recentPromptsByTopic.set(
+              room.currentTopicId,
+              room.towerRushEngine.getRecentPrompts()
+            );
+          }
+          room.towerRushEngine?.dispose();
+          room.towerRushEngine = null;
+          this.pruneInactivePlayersForLobby(room);
+          if (room.players.length === 0) {
+            this.clearRoomTimers(room);
+            this.rooms.delete(room.code);
+            this.emitRoomClosed(
+              room.code,
+              'finished',
+              'Todos los jugadores salieron de la sala.',
+              room.mode
+            );
+            return;
+          }
+          room.phase = 'lobby';
+          room.result = null;
+          this.rebalanceSlotsAndTeams(room);
+          this.broadcastState(room);
+        },
+        onRoomClosed: (reason) => {
+          if (!this.rooms.has(room.code)) return;
+          this.clearRoomTimers(room);
+          room.towerRushEngine?.dispose();
+          room.towerRushEngine = null;
+          this.rooms.delete(room.code);
+          this.emitRoomClosed(room.code, 'finished', reason, room.mode);
+        },
+      },
+    });
+
+    room.towerRushEngine = engine;
+    const initList: TowerRushMatchInitPlayer[] =
+      explicitPlayers ??
+      room.players.map((p) => ({
+        id: p.id,
+        slot: p.slot,
+        name: p.name,
+        avatarId: p.avatarId,
+        isHost: p.isHost,
+        connected: p.connected,
+        accountPlayerId: p.accountPlayerId,
+        wins: p.wins,
+      }));
+    engine.startMatch(initList);
   }
 
   private startVersusEngineMatch(
@@ -2902,6 +3352,22 @@ export class RoomManager {
   }
 
   private broadcastState(room: InternalRoom, excludePlayerId?: string): void {
+    if (room.mode === 'tower-rush' && room.towerRushEngine) {
+      for (const player of room.players) {
+        if (excludePlayerId && player.id === excludePlayerId) continue;
+        if (player.socket && player.socket.readyState === WS_OPEN_STATE) {
+          const state = this.serializeRoom(room, player.id);
+          const payload: ServerRoomMessage = { type: 'room:state', state };
+          try {
+            player.socket.send(JSON.stringify(payload));
+          } catch {
+            // Ignore write errors on closing sockets
+          }
+        }
+      }
+      return;
+    }
+
     const state = this.serializeRoom(room);
     const payload: ServerRoomMessage = { type: 'room:state', state };
     const serialized = JSON.stringify(payload);

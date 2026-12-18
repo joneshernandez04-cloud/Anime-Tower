@@ -88,6 +88,8 @@ export interface TowerSceneProps {
   classicTowerUrlOverride?: string | null;
   /** When true, locks backdrop + tower + platforms + characters into a single shared 2D world camera rig */
   unifiedWorldCamera?: boolean;
+  /** Optional maximum floor cap when using modular infinite tower for fixed-length races (e.g. Tower Rush 7/10) */
+  maxFloors?: number | null;
   /** Optional data-testid for automated verification */
   testId?: string;
   className?: string;
@@ -408,6 +410,7 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
   ambientIntegrationOverride,
   classicTowerUrlOverride = null,
   unifiedWorldCamera = false,
+  maxFloors = null,
   testId = 'tower-scene',
   className = '',
 }) => {
@@ -486,8 +489,17 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
     return isInfinite ? maxF : Math.min(CLASSIC_TOWER_FLOOR_COUNT, maxF);
   }, [focusFloor, participants, isInfinite]);
 
+  const normalizedMaxFloors =
+    isInfinite && typeof maxFloors === 'number' && maxFloors > 0
+      ? Math.floor(maxFloors)
+      : null;
+
   // Infinite stage scales dynamically with zero upper ceiling (supports 30, 50, 100+ floors)
-  const stageTotalFloors = isInfinite ? Math.max(12, highestFloor + 6) : CLASSIC_TOWER_FLOOR_COUNT;
+  const stageTotalFloors = normalizedMaxFloors
+    ? Math.max(normalizedMaxFloors + 1, highestFloor + 1)
+    : isInfinite
+      ? Math.max(12, highestFloor + 6)
+      : CLASSIC_TOWER_FLOOR_COUNT;
   const stageHeight = isInfinite
     ? INFINITE_BASE_HEIGHT + stageTotalFloors * FLOOR_STEP + 96
     : CLASSIC_TOWER_HEIGHT;
@@ -505,12 +517,22 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
     if (!isInfinite) {
       return [1, 2, 3, 4, 5, 6, 7];
     }
+    if (normalizedMaxFloors) {
+      const hi = Math.min(
+        normalizedMaxFloors,
+        Math.max(7, Math.floor(focusFloor) + 5)
+      );
+      const lo = Math.max(1, Math.min(Math.floor(focusFloor) - 4, hi - 6));
+      const out: number[] = [];
+      for (let f = lo; f <= hi; f += 1) out.push(f);
+      return out;
+    }
     const lo = Math.max(1, Math.floor(focusFloor) - 4);
     const hi = Math.max(lo + 8, Math.floor(focusFloor) + 6);
     const out: number[] = [];
     for (let f = lo; f <= hi; f += 1) out.push(f);
     return out;
-  }, [isInfinite, focusFloor]);
+  }, [isInfinite, focusFloor, normalizedMaxFloors]);
 
   // Multi-character lane assignment (1–4 concurrent players without overlap)
   const displayWidth = getAvatarWidthForCount(participants.length);
@@ -930,6 +952,87 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
                   />
                 )}
               </div>
+            ) : config.towerId === 'konoha' ? (
+              <div
+                data-testid="konoha-v6-infinite-tower"
+                data-tower-asset="konoha_tower_v6.png"
+                className="relative z-[1] h-full w-full"
+              >
+                {/* Konoha V6 Stone Foundation (PNG y=576..668 = 92px) aligned so P1 feet sit at stageHeight - 100 */}
+                <div
+                  aria-hidden="true"
+                  className="pixel-art absolute left-0"
+                  style={{
+                    top: `${stageHeight - INFINITE_BASE_HEIGHT}px`,
+                    width: `${TOWER_STAGE_WIDTH}px`,
+                    height: '92px',
+                    backgroundImage: `url(${resolvedClassicTowerUrl})`,
+                    backgroundSize: `${TOWER_STAGE_WIDTH}px ${CLASSIC_TOWER_HEIGHT}px`,
+                    backgroundPosition: '0px -576px',
+                    backgroundRepeat: 'no-repeat',
+                  }}
+                />
+                {/* 8px stone plinth bridging 92px V6 base to stageHeight */}
+                <div
+                  aria-hidden="true"
+                  className="absolute left-0 border-b-2 border-[#080B16]"
+                  style={{
+                    top: `${stageHeight - 8}px`,
+                    width: `${TOWER_STAGE_WIDTH}px`,
+                    height: '8px',
+                    backgroundColor: '#2A3147',
+                  }}
+                />
+                {visibleFloors.map((lvl) => {
+                  const feetY = getFloorY(lvl);
+                  const isSummit =
+                    normalizedMaxFloors !== null && lvl === normalizedMaxFloors;
+                  if (isSummit) {
+                    // V6 Summit wall + pagoda roof (PNG y=0..120) directly above P(N) feet
+                    return (
+                      <div
+                        key={lvl}
+                        data-floor-module={lvl}
+                        aria-hidden="true"
+                        className="pixel-art absolute left-0"
+                        style={{
+                          top: `${feetY - 120}px`,
+                          width: `${TOWER_STAGE_WIDTH}px`,
+                          height: '120px',
+                          zIndex: 2,
+                          backgroundImage: `url(${resolvedClassicTowerUrl})`,
+                          backgroundSize: `${TOWER_STAGE_WIDTH}px ${CLASSIC_TOWER_HEIGHT}px`,
+                          backgroundPosition: '0px 0px',
+                          backgroundRepeat: 'no-repeat',
+                        }}
+                      />
+                    );
+                  }
+                  const v6SliceYOffsets = [500, 424, 348, 272, 196] as const;
+                  const sliceY =
+                    lvl === 1
+                      ? 500
+                      : v6SliceYOffsets[1 + ((lvl - 2) % (v6SliceYOffsets.length - 1))];
+                  return (
+                    <div
+                      key={lvl}
+                      data-floor-module={lvl}
+                      aria-hidden="true"
+                      className="pixel-art absolute left-0"
+                      style={{
+                        top: `${feetY - FLOOR_STEP}px`,
+                        width: `${TOWER_STAGE_WIDTH}px`,
+                        height: `${FLOOR_STEP}px`,
+                        zIndex: 2,
+                        backgroundImage: `url(${resolvedClassicTowerUrl})`,
+                        backgroundSize: `${TOWER_STAGE_WIDTH}px ${CLASSIC_TOWER_HEIGHT}px`,
+                        backgroundPosition: `0px -${sliceY}px`,
+                        backgroundRepeat: 'no-repeat',
+                      }}
+                    />
+                  );
+                })}
+              </div>
             ) : (
               <div className="relative z-[1] h-full w-full">
                 <img
@@ -994,9 +1097,14 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
           {showFloorBadges &&
             isZoomed &&
             visibleFloors
-              .filter((lvl) => Math.abs(lvl - focusFloor) <= 3)
+              .filter(
+                (lvl) =>
+                  Math.abs(lvl - focusFloor) <= 3 ||
+                  (normalizedMaxFloors !== null && lvl === normalizedMaxFloors)
+              )
               .map((lvl) => {
                 const isActive = lvl === focusFloor;
+                const isGoal = normalizedMaxFloors !== null && lvl === normalizedMaxFloors;
                 return (
                   <div
                     key={`marker-${lvl}`}
@@ -1004,13 +1112,15 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
                     data-floor-active={isActive ? 'true' : 'false'}
                     aria-hidden="true"
                     className={`absolute border border-[#080B16] px-1.5 py-0.5 font-pixel-hud text-[9px] leading-none ${
-                      isActive
-                        ? isSuddenDeath
-                          ? 'bg-[#B43D45] text-[#FFFDF7]'
-                          : isUrgent
-                            ? 'bg-[#D99B26] text-[#101426]'
-                            : 'bg-[#151B32]/92 text-[#FCE6A6]'
-                        : 'bg-[#101426]/75 text-[#8993A8]'
+                      isGoal
+                        ? 'bg-[#F0C66A] text-[#101426]'
+                        : isActive
+                          ? isSuddenDeath
+                            ? 'bg-[#B43D45] text-[#FFFDF7]'
+                            : isUrgent
+                              ? 'bg-[#D99B26] text-[#101426]'
+                              : 'bg-[#151B32]/92 text-[#FCE6A6]'
+                          : 'bg-[#101426]/75 text-[#8993A8]'
                     }`}
                     style={{
                       left: `${TOWER_STAGE_AXIS_X - 82}px`,
@@ -1018,7 +1128,7 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
                       zIndex: 15,
                     }}
                   >
-                    P{lvl}
+                    {isGoal ? `META P${lvl}` : `P${lvl}`}
                   </div>
                 );
               })}

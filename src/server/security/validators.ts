@@ -5,6 +5,7 @@ import type {
   ClientRoomMessage,
   OnlineRoomMode,
   OnlineTopicSelectionMode,
+  TowerRushTowerFloors,
 } from '../../game/roomTypes.ts';
 import type {
   DifficultyLabel,
@@ -102,7 +103,7 @@ const VALID_TRAP_TIERS = new Set<InfiniteTrapTier>([
   'extreme',
 ]);
 
-const VALID_ROOM_MODES = new Set<OnlineRoomMode>(['versus', 'survival']);
+const VALID_ROOM_MODES = new Set<OnlineRoomMode>(['versus', 'survival', 'tower-rush']);
 const VALID_TOPIC_MODES = new Set<OnlineTopicSelectionMode>([
   'roulette',
   'manual',
@@ -948,6 +949,7 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
     'topicMode',
     'selectedTopicId',
     'selectedTowerId',
+    'towerFloors',
     'poolFilter',
     'initialLives',
   ]),
@@ -969,6 +971,7 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
     'topicMode',
     'selectedTopicId',
     'selectedTowerId',
+    'towerFloors',
     'poolFilter',
     'initialLives',
   ]),
@@ -1001,6 +1004,21 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
   ]),
   'versus:spectate-leave': new Set(['type', 'code', 'playerId', 'playerToken']),
   'versus:rematch-vote': new Set([
+    'type',
+    'code',
+    'playerId',
+    'playerToken',
+    'accept',
+  ]),
+  'rush:submit-answer': new Set([
+    'type',
+    'code',
+    'playerId',
+    'playerToken',
+    'floor',
+    'answer',
+  ]),
+  'rush:rematch-vote': new Set([
     'type',
     'code',
     'playerId',
@@ -1172,6 +1190,18 @@ export function parseAndValidateWsMessage(
         };
       }
       if (
+        parsed.towerFloors !== undefined &&
+        parsed.towerFloors !== 7 &&
+        parsed.towerFloors !== 10
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'La torre debe tener 7 o 10 pisos.',
+        };
+      }
+      if (
         parsed.avatarId !== undefined &&
         (!isBoundedString(parsed.avatarId, 1, 64) || !isValidAvatarId(parsed.avatarId))
       ) {
@@ -1192,6 +1222,7 @@ export function parseAndValidateWsMessage(
           topicMode: parsed.topicMode as OnlineTopicSelectionMode | undefined,
           selectedTopicId: parsed.selectedTopicId as string | undefined,
           selectedTowerId: parsed.selectedTowerId as TowerId | undefined,
+          towerFloors: parsed.towerFloors as TowerRushTowerFloors | undefined,
           poolFilter: parsed.poolFilter as RoulettePoolFilter | undefined,
           initialLives: parsed.initialLives as number | undefined,
         },
@@ -1330,6 +1361,65 @@ export function parseAndValidateWsMessage(
       };
     }
 
+    case 'rush:submit-answer': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (
+        typeof parsed.floor !== 'number' ||
+        !Number.isInteger(parsed.floor) ||
+        parsed.floor < 1 ||
+        parsed.floor > 10
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Piso inválido.',
+        };
+      }
+      if (
+        !isBoundedString(parsed.answer, 1, 140) ||
+        sanitizeText(parsed.answer, 140).length === 0
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Respuesta inválida o demasiado larga.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'rush:submit-answer',
+          ...auth.value,
+          floor: parsed.floor,
+          answer: sanitizeText(parsed.answer, 140),
+        },
+      };
+    }
+
+    case 'rush:rematch-vote': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (typeof parsed.accept !== 'boolean') {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Voto de revancha inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'rush:rematch-vote',
+          ...auth.value,
+          accept: parsed.accept,
+        },
+      };
+    }
+
     case 'room:kick': {
       const auth = validateRoomAuthFields(parsed);
       if (!auth.ok) return auth;
@@ -1425,6 +1515,18 @@ export function parseAndValidateWsMessage(
         };
       }
       if (
+        parsed.towerFloors !== undefined &&
+        parsed.towerFloors !== 7 &&
+        parsed.towerFloors !== 10
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'La torre debe tener 7 o 10 pisos.',
+        };
+      }
+      if (
         parsed.poolFilter !== undefined &&
         (typeof parsed.poolFilter !== 'string' ||
           !VALID_POOL_FILTERS.has(parsed.poolFilter as RoulettePoolFilter))
@@ -1459,6 +1561,7 @@ export function parseAndValidateWsMessage(
           topicMode: parsed.topicMode as OnlineTopicSelectionMode | undefined,
           selectedTopicId: parsed.selectedTopicId as string | undefined,
           selectedTowerId: parsed.selectedTowerId as TowerId | undefined,
+          towerFloors: parsed.towerFloors as TowerRushTowerFloors | undefined,
           poolFilter: parsed.poolFilter as RoulettePoolFilter | undefined,
           initialLives: parsed.initialLives as number | undefined,
         },

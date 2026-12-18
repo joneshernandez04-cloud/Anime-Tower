@@ -1211,6 +1211,7 @@ export function createAnimeTowerServer(
               topicMode: msg.topicMode,
               selectedTopicId: msg.selectedTopicId,
               selectedTowerId: msg.selectedTowerId,
+              towerFloors: msg.towerFloors,
               poolFilter: msg.poolFilter,
               initialLives: msg.initialLives,
               accountPlayerId: meta.accountPlayerId,
@@ -1378,6 +1379,12 @@ export function createAnimeTowerServer(
           break;
         case 'versus:rematch-vote':
           roomManager.voteVersusRematch(msg, ws);
+          break;
+        case 'rush:submit-answer':
+          void roomManager.submitTowerRushAnswer(msg, ws);
+          break;
+        case 'rush:rematch-vote':
+          roomManager.voteTowerRushRematch(msg, ws);
           break;
       }
     });

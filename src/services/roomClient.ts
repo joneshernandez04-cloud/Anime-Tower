@@ -5,6 +5,7 @@ import type {
   OnlineRoomState,
   OnlineTopicSelectionMode,
   ServerRoomMessage,
+  TowerRushTowerFloors,
 } from '../game/roomTypes';
 import type { TowerId } from '../game/towerIds';
 import type { RoulettePoolFilter } from '../game/types';
@@ -28,6 +29,9 @@ export interface RoomClientListeners {
   onKicked: (reason: string) => void;
   onVersusAnswerFeedback?: (
     feedback: Extract<ServerRoomMessage, { type: 'versus:answer-feedback' }>
+  ) => void;
+  onTowerRushAnswerFeedback?: (
+    feedback: Extract<ServerRoomMessage, { type: 'rush:answer-feedback' }>
   ) => void;
   onReconnectingChange?: (reconnecting: boolean) => void;
   onWakeupStateChange?: (state: ServerWakeupState) => void;
@@ -175,6 +179,9 @@ export class OnlineRoomClient {
         case 'versus:answer-feedback':
           this.listeners.onVersusAnswerFeedback?.(msg);
           break;
+        case 'rush:answer-feedback':
+          this.listeners.onTowerRushAnswerFeedback?.(msg);
+          break;
       }
     });
 
@@ -213,6 +220,7 @@ export class OnlineRoomClient {
     topicMode?: OnlineTopicSelectionMode;
     selectedTopicId?: string;
     selectedTowerId?: TowerId;
+    towerFloors?: TowerRushTowerFloors;
     poolFilter?: RoulettePoolFilter;
     initialLives?: number;
   }): void {
@@ -256,6 +264,7 @@ export class OnlineRoomClient {
     topicMode?: OnlineTopicSelectionMode;
     selectedTopicId?: string;
     selectedTowerId?: TowerId;
+    towerFloors?: TowerRushTowerFloors;
     poolFilter?: RoulettePoolFilter;
     initialLives?: number;
   }): void {
@@ -318,6 +327,25 @@ export class OnlineRoomClient {
     if (!this.credentials) return;
     this.send({
       type: 'versus:rematch-vote',
+      ...this.credentials,
+      accept,
+    });
+  }
+
+  public submitTowerRushAnswer(floor: number, answer: string): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'rush:submit-answer',
+      ...this.credentials,
+      floor,
+      answer,
+    });
+  }
+
+  public voteTowerRushRematch(accept: boolean): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'rush:rematch-vote',
       ...this.credentials,
       accept,
     });

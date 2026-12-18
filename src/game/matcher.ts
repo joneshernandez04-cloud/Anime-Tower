@@ -563,7 +563,7 @@ const CANONICAL_ID_EQUIVALENCE_MAP: ReadonlyMap<string, string> = new Map([
   ['re-zero-kara-hajimeru-isekai-seikatsu', 're-zero'],
 ]);
 
-function resolveEquivalentCanonicalId(value: string): string {
+export function resolveEquivalentCanonicalId(value: string): string {
   const slug = slugifyCanonicalId(value);
   return CANONICAL_ID_EQUIVALENCE_MAP.get(slug) ?? slug;
 }

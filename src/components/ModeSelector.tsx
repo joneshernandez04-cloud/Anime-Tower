@@ -302,6 +302,19 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
                 <PixelUiIcon name="heart" size={16} />
                 Supervivencia
               </motion.button>
+
+              <motion.button
+                type="button"
+                data-testid="mode-online-tower-rush-btn"
+                onClick={() => onOpenOnlineRoom('tower-rush')}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.97 }}
+                transition={MICRO_INTERACTION_TRANSITION}
+                className="rpg-btn rpg-btn-gold min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
+              >
+                <PixelUiIcon name="crown" size={16} />
+                Tower Rush
+              </motion.button>
             </div>
           </div>
         </motion.section>

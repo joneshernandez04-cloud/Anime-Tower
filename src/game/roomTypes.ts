@@ -9,9 +9,64 @@ import type {
   VersusTeam,
 } from './types.ts';
 
-export type OnlineRoomMode = 'versus' | 'survival';
-export type OnlineRoomPhase = 'lobby' | 'roulette' | 'intro' | 'playing' | 'finished';
+export type OnlineRoomMode = 'versus' | 'survival' | 'tower-rush';
+export type OnlineRoomPhase = 'lobby' | 'roulette' | 'preparing' | 'intro' | 'playing' | 'finished';
 export type OnlineTopicSelectionMode = 'roulette' | 'manual';
+export type TowerRushTowerFloors = 7 | 10;
+
+export type TowerRushMatchPhase = 'intro' | 'playing' | 'podium' | 'closed';
+
+export type TowerRushPlayerStatus =
+  | 'racing'
+  | 'locked_timeout'
+  | 'won'
+  | 'finished'
+  | 'left';
+
+export interface TowerRushPlayerPublicState {
+  id: string;
+  slot: SurvivalSeatSlot;
+  name: string;
+  avatarId: string;
+  isHost: boolean;
+  connected: boolean;
+  status: TowerRushPlayerStatus;
+  currentFloor: number;
+  highestFloorReached: number;
+  floorsCompletedByAnswer: number;
+  correctAnswers: number;
+  wrongAttempts: number;
+  wrongAttemptsCurrentFloor: number;
+  isValidatingCurrentFloor: boolean;
+  floorStartedAtMs: number | null;
+  floorEndsAt: number | null;
+  effectiveDeadlineAt: number | null;
+  totalCorrectTimeMs: number;
+  placement: number | null;
+  wins: number;
+  rematchVote: 'pending' | 'accepted' | 'declined';
+}
+
+export interface TowerRushQuestionRecap {
+  floor: number;
+  question: string;
+  possibleAnswers: string[];
+  mostObviousAnswer: string | null;
+}
+
+export interface TowerRushPublicState {
+  matchPhase: TowerRushMatchPhase;
+  totalFloors: TowerRushTowerFloors;
+  introEndsAt: number | null;
+  rematchEndsAt: number | null;
+  myQuestion: VersusQuestionPublic | null;
+  myUsedAnswers: string[];
+  players: TowerRushPlayerPublicState[];
+  winnerPlayerId: string | null;
+  hasWinner: boolean;
+  winnerElapsedMs: number | null;
+  questionRecap?: TowerRushQuestionRecap[];
+}
 
 export type VersusMatchPhase =
   | 'lobby'
@@ -183,7 +238,7 @@ export interface OnlineRoomResult {
   winnerName: string;
   winnerSlot: SurvivalSeatSlot;
   winnerTeam?: VersusTeam;
-  finishReason: 'timeout' | 'forfeit' | 'disconnect' | 'elimination' | 'tie';
+  finishReason: 'timeout' | 'forfeit' | 'disconnect' | 'elimination' | 'tie' | 'race_win' | 'all_locked';
   decisiveFloor: number;
   decisivePrompt: string;
   decisiveTopicId: string;
@@ -206,6 +261,8 @@ export interface OnlineRoomState {
   selectedTopicId: string;
   /** Shared complete tower selected for the room (host-controlled in lobby, locked on match start) */
   selectedTowerId: TowerId;
+  /** Number of floors for Tower Rush (7 or 10, host-controlled in lobby) */
+  towerFloors?: TowerRushTowerFloors;
   poolFilter: RoulettePoolFilter;
   initialLives: number;
   roundNumber: number;
@@ -228,6 +285,7 @@ export interface OnlineRoomState {
   roulette: OnlineRoomRouletteState | null;
   result: OnlineRoomResult | null;
   versus?: VersusPublicState | null;
+  towerRush?: TowerRushPublicState | null;
 }
 
 export interface OnlineRoomPreview {
@@ -253,6 +311,7 @@ export type ClientRoomMessage =
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
+      towerFloors?: TowerRushTowerFloors;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     }
@@ -284,6 +343,7 @@ export type ClientRoomMessage =
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
+      towerFloors?: TowerRushTowerFloors;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     }
@@ -353,6 +413,21 @@ export type ClientRoomMessage =
       accept: boolean;
     }
   | {
+      type: 'rush:submit-answer';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      floor: number;
+      answer: string;
+    }
+  | {
+      type: 'rush:rematch-vote';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      accept: boolean;
+    }
+  | {
       type: 'ping';
     };
 
@@ -384,6 +459,13 @@ export type ServerRoomMessage =
       message: string;
       canonicalAnswer?: string;
       points?: number;
+    }
+  | {
+      type: 'rush:answer-feedback';
+      floor: number;
+      status: 'accepted' | 'invalid' | 'duplicate_self' | 'error';
+      message: string;
+      canonicalAnswer?: string;
     }
   | {
       type: 'pong';

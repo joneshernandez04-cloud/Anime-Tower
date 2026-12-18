@@ -4,6 +4,7 @@ import { ALL_TOPICS, getTopicById } from '../game/catalog';
 import type {
   OnlineRoomMode,
   OnlineRoomState,
+  TowerRushTowerFloors,
 } from '../game/roomTypes';
 import {
   getDifficultyForLevel,
@@ -42,6 +43,11 @@ import {
 } from './versus-online/VersusArenaView';
 import { VersusIntroStage } from './versus-online/VersusIntroStage';
 import { VersusPodiumView } from './versus-online/VersusPodiumView';
+import {
+  TowerRushArenaView,
+  type TowerRushPrivateFeedback,
+} from './tower-rush/TowerRushArenaView';
+import { TowerRushPodiumView } from './tower-rush/TowerRushPodiumView';
 
 interface OnlineRoomScreenProps {
   initialMode?: OnlineRoomMode;
@@ -130,6 +136,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     .slice(0, 6);
 
   const [createMode, setCreateMode] = useState<OnlineRoomMode>(initialMode);
+  const [createTowerFloors, setCreateTowerFloors] = useState<TowerRushTowerFloors>(7);
   const [hostNameInput, setHostNameInput] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState(normalizedInitialCode);
   const [joinNameInput, setJoinNameInput] = useState('');
@@ -146,6 +153,8 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   const [copiedTarget, setCopiedTarget] = useState<'link' | 'code' | null>(null);
   const [versusPrivateFeedback, setVersusPrivateFeedback] =
     useState<VersusPrivateFeedback | null>(null);
+  const [towerRushPrivateFeedback, setTowerRushPrivateFeedback] =
+    useState<TowerRushPrivateFeedback | null>(null);
 
   const [answerInput, setAnswerInput] = useState('');
   const [isTimerUrgent, setIsTimerUrgent] = useState(false);
@@ -229,6 +238,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
         setRoomState(state);
         setClockOffsetMs(offset);
         setVersusPrivateFeedback(null);
+        setTowerRushPrivateFeedback(null);
         setErrorBanner(null);
         setIsConnecting(false);
         setIsServerWaking(false);
@@ -260,6 +270,16 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           soundEngine.play('incorrect');
         }
       },
+      onTowerRushAnswerFeedback: (feedback) => {
+        setTowerRushPrivateFeedback(feedback);
+        if (feedback.status === 'accepted') {
+          soundEngine.play('correct');
+        } else if (feedback.status === 'duplicate_self') {
+          soundEngine.play('duplicate');
+        } else {
+          soundEngine.play('incorrect');
+        }
+      },
       onError: (message, code) => {
         if (
           code === 'NOT_FOUND' ||
@@ -271,6 +291,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           setCredentials(null);
           setRoomState(null);
           setVersusPrivateFeedback(null);
+          setTowerRushPrivateFeedback(null);
           setIsReconnecting(false);
           syncRoomUrlParam(null);
         }
@@ -284,6 +305,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
         setCredentials(null);
         setRoomState(null);
         setVersusPrivateFeedback(null);
+        setTowerRushPrivateFeedback(null);
         setErrorBanner(reason);
         syncRoomUrlParam(null);
         soundEngine.play('timeout');
@@ -307,6 +329,10 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   useEffect(() => {
     setVersusPrivateFeedback(null);
   }, [roomState?.versus?.roundId, roomState?.versus?.matchPhase]);
+
+  useEffect(() => {
+    setTowerRushPrivateFeedback(null);
+  }, [roomState?.towerRush?.matchPhase, roomState?.phase]);
 
   // Fetch room preview whenever a 6-char code is typed or provided via invite link.
   // Automatically retries if Render Free Tier is waking up from idle sleep.
@@ -425,6 +451,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
 
     // Victory fanfare when entering finished phase (skip automatic victory SFX in Versus Online ties/losses)
     const isVersusOnline = roomState.mode === 'versus' && Boolean(roomState.versus);
+    const isTowerRush = roomState.mode === 'tower-rush' && Boolean(roomState.towerRush);
     if (roomState.phase === 'finished' && lastPhaseRef.current !== 'finished') {
       if (isVersusOnline && roomState.versus) {
         const localWon =
@@ -432,6 +459,14 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           !roomState.versus.isTie &&
           credentials !== null &&
           roomState.versus.winnerPlayerIds.includes(credentials.playerId);
+        if (localWon) {
+          soundEngine.play('victory');
+        }
+      } else if (isTowerRush && roomState.towerRush) {
+        const localWon =
+          roomState.towerRush.hasWinner &&
+          credentials !== null &&
+          roomState.towerRush.winnerPlayerId === credentials.playerId;
         if (localWon) {
           soundEngine.play('victory');
         }
@@ -445,7 +480,11 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     if (roomState.phase !== 'playing') {
       lastActiveFloorRef.current = 0;
       setIsTimerUrgent(false);
-    } else if (!isVersusOnline && roomState.activeFloorNumber !== lastActiveFloorRef.current) {
+    } else if (
+      !isVersusOnline &&
+      !isTowerRush &&
+      roomState.activeFloorNumber !== lastActiveFloorRef.current
+    ) {
       lastActiveFloorRef.current = roomState.activeFloorNumber;
       if (roomState.activeFloorNumber > 1) {
         soundEngine.play('levelUp');
@@ -537,6 +576,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     clientRef.current?.createRoom({
       mode: createMode,
       playerName: accountUsername || hostNameInput.trim() || 'Jugador 1',
+      ...(createMode === 'tower-rush' ? { towerFloors: createTowerFloors } : {}),
       ...(activeAvatarId ? { avatarId: activeAvatarId } : {}),
     });
   };
@@ -630,6 +670,15 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   const handleVoteVersusRematch = (accept: boolean) => {
     soundEngine.play('select');
     clientRef.current?.voteVersusRematch(accept);
+  };
+
+  const handleSubmitTowerRushAnswer = (floor: number, answer: string) => {
+    clientRef.current?.submitTowerRushAnswer(floor, answer);
+  };
+
+  const handleVoteTowerRushRematch = (accept: boolean) => {
+    soundEngine.play('select');
+    clientRef.current?.voteTowerRushRematch(accept);
   };
 
   const towerTiers: TowerTierInfo[] = useMemo(() => {
@@ -831,7 +880,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                             SALA {roomPreview.code} ·{' '}
                             {roomPreview.mode === 'versus'
                               ? 'VERSUS'
-                              : 'SUPERVIVENCIA'}
+                              : roomPreview.mode === 'tower-rush'
+                                ? 'TOWER RUSH'
+                                : 'SUPERVIVENCIA'}
                           </span>
                           <span className="font-pixel-hud text-lg leading-none text-[#77D8D5]">
                             {roomPreview.playerCount}/{roomPreview.maxPlayers} JUG.
@@ -956,7 +1007,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     <span className="block font-pixel-hud text-lg tracking-wider text-[#D8CCB6] uppercase">
                       MODALIDAD DE LA SALA
                     </span>
-                    <div className="mt-1.5 grid grid-cols-2 gap-2.5 sm:gap-3">
+                    <div className="mt-1.5 grid grid-cols-3 gap-2">
                       <button
                         type="button"
                         data-testid="online-mode-versus-btn"
@@ -965,13 +1016,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                           soundEngine.play('select');
                           setCreateMode('versus');
                         }}
-                        className={`rpg-btn min-h-[48px] px-2.5 py-2 font-pixel-body text-sm sm:text-base font-bold ${
+                        className={`rpg-btn min-h-[48px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold ${
                           createMode === 'versus'
                             ? 'rpg-btn-red'
                             : 'rpg-btn-slate opacity-80'
                         }`}
                       >
-                        <PixelIcon name="swords" size={18} />
+                        <PixelIcon name="swords" size={16} />
                         VERSUS (2–4)
                       </button>
 
@@ -983,17 +1034,68 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                           soundEngine.play('select');
                           setCreateMode('survival');
                         }}
-                        className={`rpg-btn min-h-[48px] px-2.5 py-2 font-pixel-body text-sm sm:text-base font-bold ${
+                        className={`rpg-btn min-h-[48px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold ${
                           createMode === 'survival'
                             ? 'rpg-btn-emerald'
                             : 'rpg-btn-slate opacity-80'
                         }`}
                       >
-                        <PixelIcon name="heart" size={18} />
+                        <PixelIcon name="heart" size={16} />
                         SUPERV. (2–4)
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="online-mode-tower-rush-btn"
+                        aria-pressed={createMode === 'tower-rush'}
+                        onClick={() => {
+                          soundEngine.play('select');
+                          setCreateMode('tower-rush');
+                        }}
+                        className={`rpg-btn min-h-[48px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold ${
+                          createMode === 'tower-rush'
+                            ? 'rpg-btn-gold'
+                            : 'rpg-btn-slate opacity-80'
+                        }`}
+                      >
+                        <PixelIcon
+                          name="crown"
+                          size={16}
+                          tone={createMode === 'tower-rush' ? 'dark' : 'default'}
+                        />
+                        TOWER RUSH
                       </button>
                     </div>
                   </div>
+
+                  {createMode === 'tower-rush' && (
+                    <div>
+                      <span className="block font-pixel-hud text-lg tracking-wider text-[#D8CCB6] uppercase">
+                        LONGITUD DE TORRE
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                        {([7, 10] as const).map((floors) => (
+                          <button
+                            key={floors}
+                            type="button"
+                            data-testid={`online-create-floors-${floors}-btn`}
+                            aria-pressed={createTowerFloors === floors}
+                            onClick={() => {
+                              soundEngine.play('select');
+                              setCreateTowerFloors(floors);
+                            }}
+                            className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold ${
+                              createTowerFloors === floors
+                                ? 'rpg-btn-gold'
+                                : 'rpg-btn-slate opacity-80'
+                            }`}
+                          >
+                            {floors} pisos
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <label
@@ -1031,7 +1133,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                   <p className="font-pixel-body text-xs sm:text-sm leading-relaxed text-[#D8CCB6]">
                     {createMode === 'versus'
                       ? 'Duelo simultáneo de 2 a 4 jugadores: todos responden la misma pregunta, ascienden juntos por la torre y sellan respuestas válidas.'
-                      : 'Batalla de 2 a 4 amigos con vidas y ruleta de temáticas sincronizada. Quien pierde una vida bloquea la torre y gira la ruleta.'}
+                      : createMode === 'tower-rush'
+                        ? `Carrera de velocidad de ${createTowerFloors} pisos: todos reciben las mismas preguntas y gana quien complete la torre primero.`
+                        : 'Batalla de 2 a 4 amigos con vidas y ruleta de temáticas sincronizada. Quien pierde una vida bloquea la torre y gira la ruleta.'}
                   </p>
 
                   <button
@@ -1308,7 +1412,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                   <span className="block font-pixel-hud text-lg text-[#D8CCB6] uppercase">
                     MODO DE JUEGO
                   </span>
-                  <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                  <div className="mt-1.5 grid grid-cols-3 gap-2">
                     <button
                       type="button"
                       disabled={!isHost}
@@ -1317,14 +1421,14 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         soundEngine.play('select');
                         clientRef.current?.updateSettings({ mode: 'versus' });
                       }}
-                      className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                      className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
                         roomState.mode === 'versus'
                           ? 'rpg-btn-red'
                           : 'rpg-btn-slate opacity-75'
                       }`}
                     >
                       <PixelIcon name="swords" size={16} />
-                      VERSUS (2–4)
+                      VERSUS
                     </button>
                     <button
                       type="button"
@@ -1334,21 +1438,82 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         soundEngine.play('select');
                         clientRef.current?.updateSettings({ mode: 'survival' });
                       }}
-                      className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                      className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
                         roomState.mode === 'survival'
                           ? 'rpg-btn-emerald'
                           : 'rpg-btn-slate opacity-75'
                       }`}
                     >
                       <PixelIcon name="heart" size={16} />
-                      SUPERVIVENCIA (2–4)
+                      SUPERV.
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="online-lobby-mode-tower-rush-btn"
+                      disabled={!isHost}
+                      aria-pressed={roomState.mode === 'tower-rush'}
+                      onClick={() => {
+                        soundEngine.play('select');
+                        clientRef.current?.updateSettings({ mode: 'tower-rush' });
+                      }}
+                      className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
+                        roomState.mode === 'tower-rush'
+                          ? 'rpg-btn-gold'
+                          : 'rpg-btn-slate opacity-75'
+                      }`}
+                    >
+                      <PixelIcon
+                        name="crown"
+                        size={16}
+                        tone={roomState.mode === 'tower-rush' ? 'dark' : 'default'}
+                      />
+                      TOWER RUSH
                     </button>
                   </div>
                 </div>
 
                 {/* Mode-specific configuration */}
-                {roomState.mode === 'versus' ? (
+                {roomState.mode === 'versus' || roomState.mode === 'tower-rush' ? (
                   <div className="mt-4 space-y-4">
+                    {roomState.mode === 'tower-rush' && (
+                      <div data-testid="online-lobby-tower-floors-selector">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-pixel-hud text-lg text-[#D8CCB6] uppercase">
+                            PISOS ({roomState.towerFloors ?? 7})
+                          </span>
+                          <span className="font-pixel-hud text-xs tracking-wider text-[#9EB2D4] uppercase">
+                            {isHost ? 'ANFITRIÓN' : 'BLOQUEADO'}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                          {([7, 10] as const).map((floors) => {
+                            const selected = (roomState.towerFloors ?? 7) === floors;
+                            return (
+                              <button
+                                key={floors}
+                                type="button"
+                                data-testid={`online-lobby-floors-${floors}-btn`}
+                                disabled={!isHost}
+                                aria-pressed={selected}
+                                onClick={() => {
+                                  soundEngine.play('select');
+                                  clientRef.current?.updateSettings({
+                                    towerFloors: floors,
+                                  });
+                                }}
+                                className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                                  selected
+                                    ? 'rpg-btn-gold'
+                                    : 'rpg-btn-slate opacity-75'
+                                }`}
+                              >
+                                {floors} pisos
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div>
                       <span className="block font-pixel-hud text-lg text-[#D8CCB6] uppercase">
                         SELECCIÓN DE TEMÁTICA
@@ -1758,6 +1923,10 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <p className="mt-5 font-pixel-hud text-2xl text-[#77D8D5]">
                 RONDA SIMULTÁNEA · TODOS INICIAN EN PISO 1
               </p>
+            ) : roomState.mode === 'tower-rush' ? (
+              <p className="mt-5 font-pixel-hud text-2xl text-[#F0C66A]">
+                TOWER RUSH ({roomState.towerFloors ?? 7} PISOS) · TODOS INICIAN EN PISO 1
+              </p>
             ) : (
               activePlayer && (
                 <p className="mt-5 font-pixel-hud text-2xl text-[#77D8D5]">
@@ -1769,6 +1938,116 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
         </main>
       </div>
     );
+  }
+
+  /* ==========================================================================
+     VIEW 3.35: TOWER RUSH PREPARING / ENGINE VIEWS
+     ========================================================================== */
+  if (roomState.phase === 'preparing') {
+    return (
+      <div className="app-screen-shell relative flex min-h-screen w-full flex-col items-center justify-center bg-[#101426] px-4 py-8 text-[#F2E8D5]">
+        <PixelSceneBackdrop variant="arena" dimLevel="deep" />
+        <div
+          data-testid="tower-rush-preparing-view"
+          className="rpg-panel-gold relative z-10 max-w-md p-6 text-center"
+        >
+          <PixelIcon name="hourglass" size={28} className="mx-auto animate-px-float" />
+          <h1 className="mt-3 font-pixel-title text-base text-[#F0C66A] px-text-shadow">
+            PREPARANDO TOWER RUSH
+          </h1>
+          <p className="mt-2 font-pixel-body text-sm text-[#D8CCB6]">
+            Validando secuencia de {roomState.towerFloors ?? 7} pisos...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (roomState.mode === 'tower-rush' && roomState.towerRush) {
+    const rushState = roomState.towerRush;
+    const rushTopic =
+      getTopicById(
+        roomState.currentTopicId ?? roomState.selectedTopicId ?? ''
+      ) ?? ALL_TOPICS[0];
+
+    if (rushState.matchPhase === 'intro') {
+      return (
+        <VersusIntroStage
+          topic={rushTopic}
+          towerId={roomState.selectedTowerId}
+          players={rushState.players}
+          localPlayerId={credentials.playerId}
+          introEndsAt={rushState.introEndsAt ?? roomState.introEndsAt}
+          clockOffsetMs={clockOffsetMs}
+          isReconnecting={isReconnecting}
+        />
+      );
+    }
+
+    if (rushState.matchPhase === 'playing') {
+      return (
+        <TowerRushArenaView
+          topicId={rushTopic.id}
+          towerId={roomState.selectedTowerId}
+          topicName={rushTopic.name}
+          roomCode={roomState.code}
+          towerRush={rushState}
+          localPlayerId={credentials.playerId}
+          clockOffsetMs={clockOffsetMs}
+          privateFeedback={towerRushPrivateFeedback}
+          errorBanner={errorBanner}
+          isReconnecting={isReconnecting}
+          soundEnabled={soundEnabled}
+          onToggleSound={onToggleSound}
+          onOpenSettings={onOpenSettings}
+          onSubmitAnswer={handleSubmitTowerRushAnswer}
+          onLeaveRoom={handleLeaveAndExit}
+        />
+      );
+    }
+
+    if (rushState.matchPhase === 'podium') {
+      return (
+        <TowerRushPodiumView
+          topicId={rushTopic.id}
+          towerId={roomState.selectedTowerId}
+          topicName={rushTopic.name}
+          roomCode={roomState.code}
+          towerRush={rushState}
+          localPlayerId={credentials.playerId}
+          errorBanner={errorBanner}
+          isReconnecting={isReconnecting}
+          soundEnabled={soundEnabled}
+          onToggleSound={onToggleSound}
+          onOpenSettings={onOpenSettings}
+          onReturnToLobby={() => clientRef.current?.returnToLobby()}
+          onLeaveRoom={handleLeaveAndExit}
+        />
+      );
+    }
+
+    if (rushState.matchPhase === 'closed') {
+      return (
+        <div className="app-screen-shell relative flex min-h-screen w-full flex-col items-center justify-center bg-[#101426] px-4 py-8 text-[#F2E8D5]">
+          <PixelSceneBackdrop variant="select" dimLevel="medium" />
+          <div className="rpg-panel relative z-10 max-w-md p-6 text-center">
+            <h1 className="font-pixel-title text-base text-[#F0C66A] px-text-shadow">
+              SALA CERRADA
+            </h1>
+            <p className="mt-3 font-pixel-body text-sm text-[#D8CCB6]">
+              La partida de Tower Rush en la sala {roomState.code} ha finalizado.
+            </p>
+            <button
+              type="button"
+              onClick={handleLeaveAndExit}
+              className="rpg-btn rpg-btn-gold mt-5 min-h-[44px] px-5 py-2.5 font-pixel-title text-xs"
+            >
+              Volver
+            </button>
+          </div>
+        </div>
+      );
+    }
   }
 
   /* ==========================================================================
@@ -2067,6 +2346,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <div className="w-full max-w-[264px]">
                 <TowerScene
                   topicId={res.decisiveTopicId}
+                  towerId={roomState.selectedTowerId}
                   mode="infinite"
                   participants={res.podium.map((p) => {
                     const seat = SURVIVAL_SEAT_META[p.slot];
@@ -2289,7 +2569,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <TowerVisual
                 tiers={towerTiers}
                 variant="horizontal"
-                gameMode={roomState.mode}
+                gameMode={roomState.mode === 'tower-rush' ? 'versus' : roomState.mode}
                 topicId={roomState.currentTopicId ?? undefined}
                 activeTeam={activePlayer?.team}
                 activePlayerColor={activeSeatMeta.borderHex}
@@ -2509,7 +2789,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <TowerVisual
                 tiers={towerTiers}
                 variant="vertical"
-                gameMode={roomState.mode}
+                gameMode={roomState.mode === 'tower-rush' ? 'versus' : roomState.mode}
                 topicId={roomState.currentTopicId ?? undefined}
                 activeTeam={activePlayer?.team}
                 activePlayerColor={activeSeatMeta.borderHex}
