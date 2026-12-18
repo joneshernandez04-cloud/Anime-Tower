@@ -1,67 +1,60 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AVATAR_CATALOG, DEFAULT_AVATAR_ID } from '../game/avatarCatalog';
+import {
+  getKonohaWarehouseVariants,
+  type TowerWarehouseVariant,
+} from '../game/devTowerWarehouse';
 import { getTowerSceneConfig } from '../game/towerSceneRegistry';
 import { PixelIcon } from '../pixel/PixelIcons';
-import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
-import { TowerScene } from './tower/TowerScene';
+
+const DEV_QUARTET_AVATAR_IDS = [
+  'goku_saiyan',
+  'luffy_strawhat',
+  'naruto_uzumaki',
+  'zoro_santoryu',
+];
 
 interface DevStageLabModalProps {
   onClose: () => void;
+  /** Launches the REAL Classic Mode (GamePlayScreen) with the selected DEV variant */
+  onLaunchRealClassicMatch: (
+    variant: TowerWarehouseVariant,
+    avatarId?: string,
+    simultaneousAvatarIds?: string[]
+  ) => void;
+  activeVariantId?: string | null;
+  activeAvatarId?: string;
 }
 
-type BackdropOptionId = 'menu-title' | 'konoha-current' | 'sunny-current';
-type TowerOptionId =
-  | 'scene-konoha'
-  | 'scene-anime'
-  | 'scene-sunny'
-  | 'pilot-konoha-png';
-type AmbientTintId = 'none' | 'twilight' | 'warm' | 'ocean';
-
-interface StageLabConfig {
-  backdropId: BackdropOptionId;
-  towerId: TowerOptionId;
-  offsetY: number;
-  scale: number;
-  contactShadow: number;
-  bottomMist: number;
-  ambientBrightness: number;
-  ambientTint: AmbientTintId;
-  foregroundParticles: boolean;
-}
-
-const DEFAULT_LAB_CONFIG: StageLabConfig = {
-  backdropId: 'konoha-current',
-  towerId: 'scene-konoha',
-  offsetY: 0,
-  scale: 1,
-  contactShadow: 0.55,
-  bottomMist: 0.3,
-  ambientBrightness: 1,
-  ambientTint: 'none',
-  foregroundParticles: true,
-};
-
-const TINT_OVERLAYS: Record<AmbientTintId, string> = {
-  none: 'transparent',
-  twilight: 'rgba(22, 34, 78, 0.24)',
-  warm: 'rgba(92, 48, 18, 0.20)',
-  ocean: 'rgba(14, 62, 86, 0.22)',
-};
-
-const FG_PARTICLES = Array.from({ length: 18 }, (_, i) => ({
-  id: i,
-  leftPct: (i * 17 + 7) % 94,
-  topPct: (i * 23 + 11) % 86,
-  size: i % 3 === 0 ? 5 : 3,
-  color: i % 2 === 0 ? '#F6B96D' : '#8AD8FF',
-  delayMs: (i * 240) % 2400,
-}));
-
-export const DevStageLabModal: React.FC<DevStageLabModalProps> = ({ onClose }) => {
-  const [config, setConfig] = useState<StageLabConfig>(DEFAULT_LAB_CONFIG);
-  const [copied, setCopied] = useState(false);
-
+export const DevStageLabModal: React.FC<DevStageLabModalProps> = ({
+  onClose,
+  onLaunchRealClassicMatch,
+  activeVariantId,
+  activeAvatarId,
+}) => {
+  const variants = useMemo(() => getKonohaWarehouseVariants(), []);
   const konohaConfig = useMemo(() => getTowerSceneConfig('naruto'), []);
-  const sunnyConfig = useMemo(() => getTowerSceneConfig('one-piece'), []);
+  const backdropUrl = konohaConfig.assets?.backdropUrl ?? '';
+
+  const [selectedId, setSelectedId] = useState<string>(
+    activeVariantId || 'konoha-master-ref'
+  );
+  const [selectedAvatarId, setSelectedAvatarId] = useState<string>(
+    activeAvatarId || DEFAULT_AVATAR_ID
+  );
+  const [compareMode, setCompareMode] = useState<boolean>(false);
+  const [compareLeftId, setCompareLeftId] = useState<string>('konoha-original');
+  const [compareRightId, setCompareRightId] = useState<string>('konoha-master-ref');
+  const [previewOriginalToggle, setPreviewOriginalToggle] = useState<boolean>(false);
+
+  const selectedVariant: TowerWarehouseVariant =
+    variants.find((v) => v.id === selectedId) ?? variants[0];
+  const compareLeft: TowerWarehouseVariant =
+    variants.find((v) => v.id === compareLeftId) ?? variants[0];
+  const compareRight: TowerWarehouseVariant =
+    variants.find((v) => v.id === compareRightId) ?? variants[1] ?? variants[0];
+
+  const activePreviewVariant = previewOriginalToggle ? variants[0] : selectedVariant;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -71,366 +64,271 @@ export const DevStageLabModal: React.FC<DevStageLabModalProps> = ({ onClose }) =
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const backdropSrc =
-    config.backdropId === 'konoha-current'
-      ? konohaConfig.assets?.backdropUrl
-      : config.backdropId === 'sunny-current'
-        ? sunnyConfig.assets?.backdropUrl
-        : null;
-
-  const sceneTopicId =
-    config.towerId === 'scene-konoha'
-      ? 'naruto'
-      : config.towerId === 'scene-sunny'
-        ? 'one-piece'
-        : 'cultura-general';
-
-  const handleCopyConfig = async () => {
-    const payload = JSON.stringify(config, null, 2);
-    try {
-      await navigator.clipboard.writeText(payload);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
-  };
-
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Laboratorio visual de escenarios"
-      className="fixed inset-0 z-[95] flex flex-col bg-[#080B16]/95 text-[#FFFDF7] lg:flex-row"
+      aria-label="Almacén de Torres DEV"
+      data-testid="dev-stage-lab-modal"
+      className="fixed inset-0 z-[95] flex flex-col bg-[#080B16] text-[#FFFDF7]"
     >
-      {/* Live Stage Viewport */}
-      <div className="relative flex-1 overflow-hidden border-b-2 border-[#2A355A] bg-[#0B0E1A] lg:border-b-0 lg:border-r-2">
-        {/* Layer 0: Backdrop */}
-        <div
-          className="pointer-events-none absolute inset-0 z-0"
-          style={{
-            filter: `brightness(${config.ambientBrightness})`,
-          }}
-        >
-          {backdropSrc ? (
-            <img
-              src={backdropSrc}
-              alt=""
-              className="pixel-art h-full w-full object-cover object-bottom"
-            />
-          ) : (
-            <PixelSceneBackdrop variant="title" positioning="absolute" dimLevel="light" />
-          )}
-          {config.ambientTint !== 'none' && (
-            <div
-              aria-hidden="true"
-              className="absolute inset-0"
-              style={{ backgroundColor: TINT_OVERLAYS[config.ambientTint] }}
-            />
-          )}
-        </div>
-
-        {/* Layer 1: Contact shadow + Tower */}
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-          <div
-            className="relative flex h-full w-full items-center justify-center"
-            style={{
-              transform: `translateY(${config.offsetY}px) scale(${config.scale})`,
-              transformOrigin: '50% 65%',
-            }}
-          >
-            {config.contactShadow > 0 && (
-              <div
-                aria-hidden="true"
-                className="absolute bottom-[10%] left-1/2 h-9 w-[280px] -translate-x-1/2 rounded-full blur-md"
-                style={{
-                  background: `radial-gradient(ellipse at center, rgba(6,8,16,${config.contactShadow}) 0%, rgba(6,8,16,0) 72%)`,
-                }}
-              />
-            )}
-
-            {config.towerId === 'pilot-konoha-png' ? (
-              <img
-                src="/dev-stage-lab/konoha_tower_pilot.png"
-                alt="Torre piloto Konoha"
-                className="pixel-art relative z-10 h-[76%] w-auto max-w-[340px] object-contain"
-                style={{ imageRendering: 'pixelated' }}
-              />
-            ) : (
-              <div className="relative z-10 h-full w-full">
-                <TowerScene
-                  topicId={sceneTopicId}
-                  mode="classic"
-                  participants={[]}
-                  focusFloor={2}
-                  cameraMode="full"
-                  layout="stage"
-                  showBackdrop={false}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Layer 2: Bottom mist */}
-        {config.bottomMist > 0 && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[28%]"
-            style={{
-              background: `linear-gradient(to top, rgba(11,15,30,${config.bottomMist}) 0%, rgba(11,15,30,0) 100%)`,
-            }}
-          />
-        )}
-
-        {/* Layer 3: Foreground particles */}
-        {config.foregroundParticles && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
-          >
-            {FG_PARTICLES.map((p) => (
-              <span
-                key={p.id}
-                className="animate-px-float absolute block opacity-75"
-                style={{
-                  left: `${p.leftPct}%`,
-                  top: `${p.topPct}%`,
-                  width: `${p.size}px`,
-                  height: `${p.size}px`,
-                  backgroundColor: p.color,
-                  animationDelay: `${p.delayMs}ms`,
-                }}
-              />
-            ))}
-          </div>
-        )}
-
-        {/* Top-left lab badge */}
-        <div className="absolute left-3 top-3 z-40 border border-[#F0C66A]/60 bg-[#101426]/90 px-2.5 py-1 font-pixel-hud text-[11px] tracking-wider text-[#F0C66A]">
-          DEV · STAGE LAB
-        </div>
-      </div>
-
-      {/* Controls Sidebar */}
-      <aside className="flex w-full shrink-0 flex-col gap-3 overflow-y-auto bg-[#101426] p-4 lg:w-[340px]">
-        <div className="flex items-center justify-between border-b border-[#253052] pb-2.5">
-          <h2 className="font-pixel-title text-sm text-[#F0C66A]">
-            LABORATORIO DE ESCENARIOS
+      {/* Top Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#253052] bg-[#101426] px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="border border-[#F0C66A]/70 bg-[#1B2240] px-2 py-0.5 font-pixel-hud text-[11px] tracking-wider text-[#F0C66A]">
+            DEV · ISOLATED
+          </span>
+          <h2 className="font-pixel-title text-sm text-[#FFFDF7]">
+            ALMACÉN DE TORRES · KONOHA
           </h2>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="hidden font-pixel-body text-xs text-[#9FB0CE] sm:inline">
+            Seleccionada:{' '}
+            <strong className="text-[#F0C66A]">{selectedVariant.shortLabel}</strong>
+          </span>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Cerrar laboratorio"
-            className="border border-[#384673] bg-[#18203B] p-1.5 text-[#C4D0E5] hover:border-[#F0C66A] hover:text-[#FFFDF7]"
+            aria-label="Cerrar almacén"
+            className="border border-[#384673] bg-[#18203B] p-1.5 text-[#C4D0E5] hover:border-[#F0C66A] hover:text-[#FFFDF7] cursor-pointer"
           >
             <PixelIcon name="cross" size={14} />
           </button>
         </div>
+      </header>
 
-        {/* Backdrop selector */}
-        <label className="flex flex-col gap-1">
-          <span className="font-pixel-hud text-[11px] uppercase tracking-wider text-[#9FB0CE]">
-            Fondo de mapa
-          </span>
-          <select
-            value={config.backdropId}
-            onChange={(e) =>
-              setConfig((prev) => ({
-                ...prev,
-                backdropId: e.target.value as BackdropOptionId,
-              }))
-            }
-            className="border border-[#33416B] bg-[#161D35] px-2.5 py-2 font-pixel-body text-xs text-[#FFFDF7]"
-          >
-            <option value="konoha-current">Konoha (Actual · 1344×756)</option>
-            <option value="menu-title">Torre Principal (Menú)</option>
-            <option value="sunny-current">One Piece (Actual · 480×270)</option>
-          </select>
-        </label>
-
-        {/* Tower selector */}
-        <label className="flex flex-col gap-1">
-          <span className="font-pixel-hud text-[11px] uppercase tracking-wider text-[#9FB0CE]">
-            Torre
-          </span>
-          <select
-            value={config.towerId}
-            onChange={(e) =>
-              setConfig((prev) => ({
-                ...prev,
-                towerId: e.target.value as TowerOptionId,
-              }))
-            }
-            className="border border-[#33416B] bg-[#161D35] px-2.5 py-2 font-pixel-body text-xs text-[#FFFDF7]"
-          >
-            <option value="scene-konoha">Konoha (TowerScene actual)</option>
-            <option value="pilot-konoha-png">Piloto · Torre Konoha (PNG)</option>
-            <option value="scene-anime">Anime Tower (TowerScene actual)</option>
-            <option value="scene-sunny">One Piece (TowerScene actual)</option>
-          </select>
-        </label>
-
-        {/* Sliders */}
-        <div className="space-y-2.5 border-t border-[#253052] pt-2.5 font-pixel-body text-xs">
-          <label className="block">
-            <div className="flex justify-between text-[#C4D0E5]">
-              <span>Posición vertical (offsetY)</span>
-              <span className="tabular-nums text-[#F0C66A]">{config.offsetY}px</span>
+      {/* Main Warehouse Body: Preview + Catalog */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        {/* Left: Preview or Side-by-Side Comparison over real konoha_backdrop */}
+        <div className="relative flex min-h-[380px] flex-1 flex-col overflow-hidden border-b-2 border-[#253052] bg-[#0B0E1A] lg:min-h-0 lg:border-b-0 lg:border-r-2">
+          <div className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#253052] bg-[#101426]/95 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="lab-toggle-compare"
+                onClick={() => setCompareMode((c) => !c)}
+                className={`px-2.5 py-1 font-pixel-hud text-[11px] cursor-pointer ${
+                  compareMode
+                    ? 'border border-[#77D8D5] bg-[#112A36] text-[#77D8D5]'
+                    : 'border border-[#33416B] bg-[#17203B] text-[#C4D0E5]'
+                }`}
+              >
+                {compareMode ? 'Vista simple' : 'Comparar 2 variantes'}
+              </button>
+              {!compareMode && !selectedVariant.isOriginal && (
+                <button
+                  type="button"
+                  data-testid="lab-toggle-original"
+                  onClick={() => setPreviewOriginalToggle((p) => !p)}
+                  className="border border-[#F0C66A]/70 bg-[#2A2212] px-2.5 py-1 font-pixel-hud text-[11px] text-[#F0C66A] cursor-pointer"
+                >
+                  {previewOriginalToggle
+                    ? `Ver ${selectedVariant.shortLabel}`
+                    : 'Alternar con Original'}
+                </button>
+              )}
             </div>
-            <input
-              type="range"
-              min={-160}
-              max={160}
-              step={2}
-              value={config.offsetY}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, offsetY: Number(e.target.value) }))
-              }
-              className="mt-1 w-full accent-[#F0C66A]"
-            />
-          </label>
 
-          <label className="block">
-            <div className="flex justify-between text-[#C4D0E5]">
-              <span>Escala</span>
-              <span className="tabular-nums text-[#F0C66A]">{config.scale.toFixed(2)}×</span>
+            {compareMode && (
+              <div className="flex flex-wrap items-center gap-2 font-pixel-body text-xs">
+                <select
+                  aria-label="Variante izquierda"
+                  value={compareLeftId}
+                  onChange={(e) => setCompareLeftId(e.target.value)}
+                  className="border border-[#33416B] bg-[#161D35] px-2 py-1 text-xs text-[#FFFDF7]"
+                >
+                  {variants.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      Izq: {v.shortLabel}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Variante derecha"
+                  value={compareRightId}
+                  onChange={(e) => setCompareRightId(e.target.value)}
+                  className="border border-[#33416B] bg-[#161D35] px-2 py-1 text-xs text-[#FFFDF7]"
+                >
+                  {variants.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      Der: {v.shortLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {!compareMode ? (
+            <div className="relative flex flex-1 items-center justify-center overflow-hidden">
+              <img
+                src={backdropUrl}
+                alt=""
+                className="pixel-art pointer-events-none absolute inset-0 h-full w-full object-cover object-bottom"
+              />
+              <div className="relative z-10 flex h-full items-end justify-center pb-5 pt-4">
+                <img
+                  src={activePreviewVariant.previewUrl}
+                  alt={activePreviewVariant.label}
+                  className="pixel-art h-full max-h-[620px] w-auto object-contain"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              </div>
+              <div className="absolute bottom-3 left-3 z-20 border border-[#384673] bg-[#101426]/90 px-2.5 py-1 font-pixel-hud text-[11px] text-[#FFFDF7]">
+                {activePreviewVariant.label} ·{' '}
+                <span
+                  className={
+                    activePreviewVariant.isOriginal ? 'text-[#8BE098]' : 'text-[#F0C66A]'
+                  }
+                >
+                  {activePreviewVariant.isOriginal ? 'ORIGINAL PROTEGIDO' : 'EXPERIMENTAL'}
+                </span>
+              </div>
             </div>
-            <input
-              type="range"
-              min={0.6}
-              max={1.4}
-              step={0.02}
-              value={config.scale}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, scale: Number(e.target.value) }))
-              }
-              className="mt-1 w-full accent-[#F0C66A]"
-            />
-          </label>
+          ) : (
+            <div className="grid flex-1 grid-cols-1 divide-y-2 divide-[#253052] sm:grid-cols-2 sm:divide-x-2 sm:divide-y-0">
+              {[compareLeft, compareRight].map((v, idx) => (
+                <div
+                  key={`${v.id}-${idx}`}
+                  className="relative flex items-center justify-center overflow-hidden"
+                >
+                  <img
+                    src={backdropUrl}
+                    alt=""
+                    className="pixel-art pointer-events-none absolute inset-0 h-full w-full object-cover object-bottom"
+                  />
+                  <div className="relative z-10 flex h-full items-end justify-center pb-5 pt-4">
+                    <img
+                      src={v.previewUrl}
+                      alt={v.label}
+                      className="pixel-art h-full max-h-[560px] w-auto object-contain"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  </div>
+                  <div className="absolute bottom-2 left-2 z-20 border border-[#384673] bg-[#101426]/90 px-2 py-0.5 font-pixel-hud text-[10px] text-[#FFFDF7]">
+                    {v.shortLabel} ·{' '}
+                    <span className={v.isOriginal ? 'text-[#8BE098]' : 'text-[#F0C66A]'}>
+                      {v.isOriginal ? 'ORIGINAL' : 'EXPERIMENTAL'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
-          <label className="block">
-            <div className="flex justify-between text-[#C4D0E5]">
-              <span>Sombra de contacto</span>
-              <span className="tabular-nums text-[#F0C66A]">
-                {Math.round(config.contactShadow * 100)}%
+        {/* Right: Warehouse Selector & Launch Real Classic Match */}
+        <aside className="flex w-full shrink-0 flex-col gap-3 overflow-y-auto bg-[#101426] p-4 lg:w-[360px]">
+          <div>
+            <p className="font-pixel-body text-xs text-[#9FB0CE]">
+              Selector y comparador aislado en DEV. Al iniciar partida se ejecuta el{' '}
+              <strong className="text-[#FFFDF7]">Modo Clásico real</strong> (`GamePlayScreen` +
+              `TowerCinematicIntro` + `TowerScene` con cámara unificada), sin guardar estadísticas
+              ni recompensas.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            {variants.map((variant) => {
+              const isSelected = variant.id === selectedVariant.id;
+              return (
+                <button
+                  key={variant.id}
+                  type="button"
+                  data-testid={`warehouse-card-${variant.id}`}
+                  onClick={() => {
+                    setSelectedId(variant.id);
+                    setPreviewOriginalToggle(false);
+                  }}
+                  className={`flex w-full items-center gap-3 border p-2 text-left transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-[#F0C66A] bg-[#1D2542]'
+                      : 'border-[#2A355A] bg-[#141B32] hover:border-[#4A5E96]'
+                  }`}
+                >
+                  <div className="relative flex h-20 w-12 shrink-0 items-center justify-center overflow-hidden border border-[#253052] bg-[#0B0E1A]">
+                    <img
+                      src={variant.previewUrl}
+                      alt={variant.shortLabel}
+                      className="pixel-art h-full w-auto object-contain"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-pixel-title text-[11px] text-[#FFFDF7]">
+                        {variant.shortLabel}
+                      </span>
+                      <span
+                        className={`shrink-0 px-1.5 py-0.5 font-pixel-hud text-[9px] ${
+                          variant.isOriginal
+                            ? 'border border-[#8BE098]/60 bg-[#122D21] text-[#8BE098]'
+                            : 'border border-[#F0C66A]/60 bg-[#2B2210] text-[#F0C66A]'
+                        }`}
+                      >
+                        {variant.isOriginal ? 'ORIGINAL' : 'EXP'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 font-pixel-body text-[11px] leading-snug text-[#B8C6E0]">
+                      {variant.description}
+                    </p>
+                    <span className="font-pixel-hud text-[10px] text-[#7B8FB2]">
+                      {variant.dimensions}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-auto space-y-2.5 border-t border-[#253052] pt-3">
+            <label className="flex flex-col gap-1">
+              <span className="font-pixel-hud text-[10px] uppercase tracking-wider text-[#9FB0CE]">
+                Personaje (DEV · Todos desbloqueados)
               </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={0.95}
-              step={0.05}
-              value={config.contactShadow}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  contactShadow: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full accent-[#F0C66A]"
-            />
-          </label>
-
-          <label className="block">
-            <div className="flex justify-between text-[#C4D0E5]">
-              <span>Bruma inferior</span>
-              <span className="tabular-nums text-[#F0C66A]">
-                {Math.round(config.bottomMist * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={0.9}
-              step={0.05}
-              value={config.bottomMist}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  bottomMist: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full accent-[#F0C66A]"
-            />
-          </label>
-
-          <label className="block">
-            <div className="flex justify-between text-[#C4D0E5]">
-              <span>Brillo ambiental</span>
-              <span className="tabular-nums text-[#F0C66A]">
-                {Math.round(config.ambientBrightness * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.6}
-              max={1.3}
-              step={0.05}
-              value={config.ambientBrightness}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  ambientBrightness: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full accent-[#F0C66A]"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1">
-            <span className="text-[#C4D0E5]">Tinte ambiental</span>
-            <select
-              value={config.ambientTint}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  ambientTint: e.target.value as AmbientTintId,
-                }))
-              }
-              className="border border-[#33416B] bg-[#161D35] px-2.5 py-1.5 text-xs text-[#FFFDF7]"
+              <select
+                data-testid="lab-avatar-select"
+                value={selectedAvatarId}
+                onChange={(e) => setSelectedAvatarId(e.target.value)}
+                className="border border-[#33416B] bg-[#161D35] px-2.5 py-1.5 font-pixel-body text-xs text-[#FFFDF7]"
+              >
+                {AVATAR_CATALOG.map((av) => (
+                  <option key={av.id} value={av.id}>
+                    {av.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              data-testid="lab-launch-real-classic-btn"
+              onClick={() => onLaunchRealClassicMatch(selectedVariant, selectedAvatarId)}
+              className="rpg-btn rpg-btn-gold w-full px-3 py-2.5 font-pixel-title text-xs"
             >
-              <option value="none">Ninguno</option>
-              <option value="twilight">Crepúsculo índigo</option>
-              <option value="warm">Faroles cálidos</option>
-              <option value="ocean">Brisa oceánica</option>
-            </select>
-          </label>
-
-          <label className="flex cursor-pointer items-center justify-between pt-1 text-[#C4D0E5]">
-            <span>Partículas en primer plano</span>
-            <input
-              type="checkbox"
-              checked={config.foregroundParticles}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  foregroundParticles: e.target.checked,
-                }))
+              JUGAR MODO CLÁSICO REAL
+            </button>
+            <button
+              type="button"
+              data-testid="lab-launch-quartet-btn"
+              onClick={() =>
+                onLaunchRealClassicMatch(
+                  selectedVariant,
+                  DEV_QUARTET_AVATAR_IDS[0],
+                  DEV_QUARTET_AVATAR_IDS
+                )
               }
-              className="h-4 w-4 accent-[#F0C66A]"
-            />
-          </label>
-        </div>
-
-        {/* Actions */}
-        <div className="mt-auto flex gap-2 border-t border-[#253052] pt-3">
-          <button
-            type="button"
-            onClick={() => setConfig(DEFAULT_LAB_CONFIG)}
-            className="rpg-btn rpg-btn-slate flex-1 px-3 py-2 font-pixel-title text-[11px]"
-          >
-            Resetear
-          </button>
-          <button
-            type="button"
-            onClick={handleCopyConfig}
-            className="rpg-btn rpg-btn-gold flex-1 px-3 py-2 font-pixel-title text-[11px]"
-          >
-            {copied ? '¡Copiado!' : 'Copiar config'}
-          </button>
-        </div>
-      </aside>
+              className="rpg-btn rpg-btn-slate w-full px-3 py-2 font-pixel-hud text-[10px] tracking-wide"
+            >
+              PROBAR 4 SIMULTÁNEOS (GOKU · LUFFY · NARUTO · ZORO)
+            </button>
+            <p className="text-center font-pixel-hud text-[10px] text-[#7B8FB2]">
+              Temática: Naruto · 7 pisos · Cámara unificada DEV
+            </p>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 };

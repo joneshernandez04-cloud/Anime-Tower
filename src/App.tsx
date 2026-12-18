@@ -1,6 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig } from 'motion/react';
-import { DEFAULT_AVATAR_ID } from './game/avatarCatalog';
+import {
+  AVATAR_CATALOG,
+  DEFAULT_AVATAR_ID,
+  isValidAvatarId,
+} from './game/avatarCatalog';
 import {
   ScreenTransition,
   type ScreenTransitionDirection,
@@ -106,6 +110,7 @@ const DevStageLabModal = lazy(() =>
 import { resolveDistinctOwnedAvatars } from './components/OwnedAvatarQuickPicker';
 import { musicManager } from './audio/music-manager';
 import { getTopicById } from './game/catalog';
+import type { TowerWarehouseVariant } from './game/devTowerWarehouse';
 import type { OnlineRoomMode } from './game/roomTypes';
 import { soundEngine } from './game/sound';
 import {
@@ -308,6 +313,10 @@ export default function App() {
     if (!import.meta.env.DEV || typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('stage-lab') === '1';
   });
+  const [devWarehouseVariant, setDevWarehouseVariant] =
+    useState<TowerWarehouseVariant | null>(null);
+  const [devSimultaneousAvatarIds, setDevSimultaneousAvatarIds] = useState<string[] | null>(null);
+  const [devActiveAvatarId, setDevActiveAvatarId] = useState<string | null>(null);
   const [authSession, setAuthSession] = useState<AuthSessionState>({
     authenticated: false,
     mode: 'guest',
@@ -324,6 +333,38 @@ export default function App() {
   });
 
   const economy = usePlayerEconomy(authSession);
+  const devAllAvatarIds = useMemo(
+    () => (import.meta.env.DEV ? AVATAR_CATALOG.map((a) => a.id) : null),
+    []
+  );
+  const effectiveUnlockedAvatarIds =
+    devAllAvatarIds ?? economy.unlockedAvatarIds;
+  const handleSelectAvatar = useCallback(
+    async (avatarId: string) => {
+      if (import.meta.env.DEV) {
+        if (!isValidAvatarId(avatarId)) {
+          return {
+            ok: false as const,
+            activeAvatarId: economy.activeAvatarId,
+            code: 'INVALID_AVATAR',
+            error: 'Avatar inválido.',
+          };
+        }
+        if (economy.unlockedAvatarIds.includes(avatarId)) {
+          setDevActiveAvatarId(null);
+          return economy.selectActiveAvatar(avatarId);
+        }
+        // DEV-only in-memory override: never mutates guest storage, account DB, coins, or unlocks
+        setDevActiveAvatarId(avatarId);
+        return {
+          ok: true as const,
+          activeAvatarId: avatarId,
+        };
+      }
+      return economy.selectActiveAvatar(avatarId);
+    },
+    [economy]
+  );
   const progression = usePlayerProgression(authSession, {
     onEconomyChanged: () => {
       void economy.refreshEconomy();
@@ -331,9 +372,12 @@ export default function App() {
     unlockedAvatarsCount: economy.unlockedAvatarIds.length,
   });
   const { activeAvatarId } = useAvatarSelection({
-    activeAvatarId: economy.activeAvatarId,
-    unlockedAvatarIds: economy.unlockedAvatarIds,
-    onSelectAvatar: economy.selectActiveAvatar,
+    activeAvatarId:
+      import.meta.env.DEV && devActiveAvatarId && isValidAvatarId(devActiveAvatarId)
+        ? devActiveAvatarId
+        : economy.activeAvatarId,
+    unlockedAvatarIds: effectiveUnlockedAvatarIds,
+    onSelectAvatar: handleSelectAvatar,
   });
 
   const [matchRewardState, setMatchRewardState] = useState<{
@@ -559,7 +603,7 @@ export default function App() {
     const resolvedAvatars = resolveDistinctOwnedAvatars(
       4,
       survivalConfig.playerAvatars,
-      economy.unlockedAvatarIds,
+      effectiveUnlockedAvatarIds,
       activeAvatarId
     ) as [string, string, string, string];
     const sanitized = saveSurvivalConfig({
@@ -570,7 +614,7 @@ export default function App() {
     setRunKey((k) => k + 1);
     setIsPaused(false);
     setScreen('survival-playing');
-  }, [survivalConfig, economy.unlockedAvatarIds, activeAvatarId]);
+  }, [survivalConfig, effectiveUnlockedAvatarIds, activeAvatarId]);
 
   const handleSurvivalFinish = useCallback((summary: SurvivalMatchSummary) => {
     setLastSurvivalSummary(summary);
@@ -592,11 +636,44 @@ export default function App() {
         result: null,
       });
       setSelectedTopic(topic);
+      if (import.meta.env.DEV) {
+        setDevWarehouseVariant(null);
+        setDevSimultaneousAvatarIds(null);
+      }
       setRunKey((k) => k + 1);
       setIsPaused(false);
       setScreen('playing');
     },
     [gameMode, launchVersusDuel]
+  );
+
+  const handleLaunchDevClassicMatch = useCallback(
+    (
+      variant: TowerWarehouseVariant,
+      avatarId?: string,
+      simultaneousAvatarIds?: string[]
+    ) => {
+      if (!import.meta.env.DEV) return;
+      const konohaTopic = getTopicById('naruto');
+      if (!konohaTopic) return;
+      soundEngine.play('select');
+      if (avatarId && isValidAvatarId(avatarId)) {
+        void handleSelectAvatar(avatarId);
+      }
+      setDevWarehouseVariant(variant);
+      setDevSimultaneousAvatarIds(
+        simultaneousAvatarIds && simultaneousAvatarIds.length > 0
+          ? simultaneousAvatarIds
+          : null
+      );
+      setGameMode('classic');
+      setSelectedTopic(konohaTopic);
+      setRunKey((k) => k + 1);
+      setIsPaused(false);
+      setDevStageLabOpen(false);
+      setScreen('playing');
+    },
+    [handleSelectAvatar]
   );
 
   const handleStartVersusFromRoulette = useCallback(
@@ -609,6 +686,13 @@ export default function App() {
 
   const handleGameFinish = useCallback(
     (summary: GameSummary) => {
+      if (import.meta.env.DEV && devWarehouseVariant) {
+        setLastSummary({ ...summary, isNewInfiniteRecord: false });
+        setIsPaused(false);
+        setScreen('results');
+        return;
+      }
+
       const isAccountSession = Boolean(
         authSession.authenticated && authSession.player?.id
       );
@@ -733,7 +817,7 @@ export default function App() {
   const [resolvedRedAvatarId, resolvedBlueAvatarId] = resolveDistinctOwnedAvatars(
     2,
     [versusSession.redAvatarId, versusSession.blueAvatarId],
-    economy.unlockedAvatarIds,
+    effectiveUnlockedAvatarIds,
     activeAvatarId
   );
 
@@ -906,7 +990,7 @@ export default function App() {
               <AvatarStoreScreen
                 activeAvatarId={activeAvatarId}
                 onSelectAvatar={async (id) => {
-                  const res = await economy.selectActiveAvatar(id);
+                  const res = await handleSelectAvatar(id);
                   if (res.ok) {
                     soundEngine.play('select');
                   }
@@ -920,7 +1004,7 @@ export default function App() {
                 syncError={economy.syncError}
                 syncErrorCode={economy.syncErrorCode}
                 economyNotice={economy.notice}
-                unlockedAvatarIds={economy.unlockedAvatarIds}
+                unlockedAvatarIds={effectiveUnlockedAvatarIds}
                 transactions={economy.transactions}
                 onPurchaseAvatar={async (id) => {
                   const res = await economy.purchaseAvatar(id);
@@ -1004,7 +1088,7 @@ export default function App() {
         <VersusSetupScreen
           session={versusSession}
           activeAvatarId={activeAvatarId}
-          unlockedAvatarIds={economy.unlockedAvatarIds}
+          unlockedAvatarIds={effectiveUnlockedAvatarIds}
           onOpenAvatars={() => handleOpenAvatars('versus-setup')}
           onUpdateSession={handleUpdateVersusSession}
           onResetScoreboard={handleResetVersusScoreboard}
@@ -1084,10 +1168,10 @@ export default function App() {
         <TopicSelector
           gameMode={gameMode}
           activeAvatarId={activeAvatarId}
-          unlockedAvatarIds={economy.unlockedAvatarIds}
+          unlockedAvatarIds={effectiveUnlockedAvatarIds}
           onSelectAvatar={(id) => {
             soundEngine.play('select');
-            void economy.selectActiveAvatar(id);
+            void handleSelectAvatar(id);
           }}
           onOpenAvatars={() => handleOpenAvatars('select-topic')}
           versusNames={
@@ -1184,7 +1268,7 @@ export default function App() {
         <SurvivalSetupScreen
           config={survivalConfig}
           activeAvatarId={activeAvatarId}
-          unlockedAvatarIds={economy.unlockedAvatarIds}
+          unlockedAvatarIds={effectiveUnlockedAvatarIds}
           onOpenAvatars={() => handleOpenAvatars('survival-setup')}
           onUpdateConfig={handleUpdateSurvivalConfig}
           onStartMatch={handleStartSurvivalMatch}
@@ -1272,10 +1356,23 @@ export default function App() {
                     onFinish={handleGameFinish}
                     onExitToMenu={() => {
                       setIsPaused(false);
+                      if (import.meta.env.DEV) {
+                        setDevWarehouseVariant(null);
+                        setDevSimultaneousAvatarIds(null);
+                      }
                       setScreen('title');
                     }}
                     onRestartRun={handlePlayAgain}
                     onPauseStateChange={setIsPaused}
+                    devClassicTowerUrlOverride={
+                      import.meta.env.DEV ? (devWarehouseVariant?.towerUrl ?? null) : null
+                    }
+                    devUnifiedWorldCamera={
+                      import.meta.env.DEV ? Boolean(devWarehouseVariant) : false
+                    }
+                    devSimultaneousAvatarIds={
+                      import.meta.env.DEV ? devSimultaneousAvatarIds : null
+                    }
                   />
                 )}
 
@@ -1429,7 +1526,12 @@ export default function App() {
           )}
           {devStageLabOpen && (
             <Suspense fallback={null}>
-              <DevStageLabModal onClose={() => setDevStageLabOpen(false)} />
+              <DevStageLabModal
+                onClose={() => setDevStageLabOpen(false)}
+                onLaunchRealClassicMatch={handleLaunchDevClassicMatch}
+                activeVariantId={devWarehouseVariant?.id ?? null}
+                activeAvatarId={activeAvatarId}
+              />
             </Suspense>
           )}
         </>

@@ -35,6 +35,8 @@ Consulta el documento específico según la etapa en curso:
    [references/technical-specs-and-reuse.md](references/technical-specs-and-reuse.md)
 3. **12 errores históricos (T0–T2) que no deben repetirse y lista de comprobación final:**
    [references/known-pitfalls-and-checklist.md](references/known-pitfalls-and-checklist.md)
+4. **Pipeline obligatorio para editar o mejorar torres mediante image-to-image (img2img):**
+   [references/img2img-tower-pipeline.md](references/img2img-tower-pipeline.md) — **Consúltalo siempre** antes de generar, limpiar, extraer transparencia o normalizar a `264×668 RGBA` una ilustración completa de torre mediante IA.
 
 ---
 
@@ -47,8 +49,8 @@ Consulta el documento específico según la etapa en curso:
 3. **Validación del concepto:** confirmar que no es una mera recoloración de otra torre y que su geometría encaja exactamente con `FLOOR_STEP = 76`.
 4. **Producción:** generar y auditar los recursos 16-bit con `pixel-art` y `sprite-animation` (cuadrícula consistente, sin mixels, sin antialiasing ni halos).
 5. **Integración aislada:** probar primero en escena aislada o laboratorio DEV (`DevAvatarPreviewModal` / prototipo) sin alterar motores de producción.
-6. **Validación técnica:** verificar los 7 pisos de aterrizaje en Classic, continuidad modular en Infinite, anclajes de pies, sombras duales ancladas, espacio libre para el sombrero de Luffy (`40f`) y ausencia de colisiones con techos.
-7. **Validación visual:** comprobar en escritorio y móvil (`390×844` con y sin teclado virtual) y con los personajes V3.1 pertinentes.
+6. **Validación técnica:** verificar los 7 pisos de aterrizaje en Classic (`±1 px` sobre la superficie sólida de madera, nunca sobre el pasamanos), continuidad modular en Infinite, base apoyada a ras del suelo (`y = 668`), anclajes de pies, sombras duales ancladas, espacio libre para el sombrero de Luffy (`40f`) y ausencia de colisiones con techos.
+7. **Validación visual y simultánea:** comprobar sobre 4 fondos contrastantes (ajedrez, `#0B0E1A`, `#FF00FF`, `#FFFFFF`) y en partida real en escritorio (`1792×850`) y móvil (`390×844` con y sin teclado virtual), ejecutando una prueba **simultánea con 4 personajes distintos** (p. ej. Goku, Luffy, Naruto y Zoro) en los 7 pisos (`28` combinaciones).
 8. **Revisión independiente:** solicitar revisiones de ingeniería, gameplay y arte/UX cuando corresponda.
 9. **Corrección:** resolver todos los hallazgos críticos y altos antes de integrar en producción.
 10. **Integración en producción:** registrar en `towerSceneRegistry.ts` y renderizar mediante `TowerScene` compartido sin duplicar motores.

@@ -80,6 +80,24 @@ export type TowerMasterArchetype =
 
 export type TowerAssetTier = 'diorama-v2' | 'compat-adapter';
 
+export interface TowerAmbientIntegration {
+  /** Stepped pixel-art contact shadow behind the tower base */
+  contactShadow?: boolean;
+  /** Base ambient occlusion & ground transition blending stone base into cobblestone */
+  baseTransition?: boolean;
+  /** Subtle nocturnal tone harmonization without dimming warm windows */
+  nightTone?: boolean;
+  /** Subtle bottom twilight mist */
+  bottomMist?: boolean;
+  /** Optional foreground ambient particles */
+  ambientParticles?: boolean;
+  /** Opacity tuning (0..1) */
+  contactShadowOpacity?: number;
+  baseOcclusionOpacity?: number;
+  nightTintOpacity?: number;
+  bottomMistOpacity?: number;
+}
+
 export interface TowerDioramaAssetSet {
   classicTowerUrl: string;
   /** Static pixel-art backdrop URL (Konoha/Sunny) or null when reusing a shared PixelSceneBackdrop variant */
@@ -88,13 +106,15 @@ export interface TowerDioramaAssetSet {
   backdropComponentVariant?: 'title' | 'select' | 'arena';
   infiniteBaseUrl: string;
   infiniteModuleUrls: readonly [string, string, string, string];
-  /** Optional grounded stone/plaza apron below foundation (e.g. Konoha, Anime Tower) */
+  /** Optional grounded stone/plaza apron below foundation (e.g. Anime Tower) */
   groundApron?: {
     backgroundColor: string;
     borderTopColor: string;
     highlightColor: string;
     stripeColor: string;
   };
+  /** Optional non-destructive nocturnal/grounding integration parameters */
+  ambientIntegration?: TowerAmbientIntegration;
 }
 
 export interface TowerPresentationConfig {
@@ -161,9 +181,9 @@ const ANIME_TOWER_ASSETS: TowerDioramaAssetSet = {
   },
 };
 
-// Approved T1.3 migrated assets (Atalaya Konoha & Mástil Sunny)
+// Approved T1.3 / V6 migrated assets (Atalaya Konoha V6 & Mástil Sunny)
 const KONOHA_ASSETS: TowerDioramaAssetSet = {
-  classicTowerUrl: new URL('../assets/towers/konoha_tower.png', import.meta.url).href,
+  classicTowerUrl: new URL('../assets/towers/konoha_tower_v6.png', import.meta.url).href,
   backdropUrl: new URL('../assets/towers/konoha_backdrop.png', import.meta.url).href,
   infiniteBaseUrl: new URL('../assets/towers/konoha_inf_base.png', import.meta.url).href,
   infiniteModuleUrls: [

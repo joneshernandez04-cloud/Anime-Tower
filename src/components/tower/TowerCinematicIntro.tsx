@@ -30,6 +30,10 @@ export interface TowerCinematicIntroProps {
   syncEndsAtMs?: number | null;
   /** Clock offset relative to server (ms) when syncEndsAtMs is used */
   clockOffsetMs?: number;
+  /** DEV-only: experimental classic tower PNG URL override */
+  classicTowerUrlOverride?: string | null;
+  /** DEV-only: lock backdrop + tower into a single shared 2D world camera rig */
+  unifiedWorldCamera?: boolean;
   onComplete: () => void;
 }
 
@@ -53,6 +57,8 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
   timingsOverride,
   syncEndsAtMs,
   clockOffsetMs = 0,
+  classicTowerUrlOverride = null,
+  unifiedWorldCamera = false,
   onComplete,
 }) => {
   const config = useMemo(
@@ -234,6 +240,8 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
         showBackdrop
         dimmed={phase === 'start'}
         reducedMotion={reducedMotion}
+        classicTowerUrlOverride={classicTowerUrlOverride}
+        unifiedWorldCamera={unifiedWorldCamera}
         testId="tower-intro-scene"
       />
 

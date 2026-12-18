@@ -21,6 +21,7 @@ import {
   LUFFY_CLIMB_40F_URL,
   TOWER_STAGE_AXIS_X,
   TOWER_STAGE_WIDTH,
+  type TowerAmbientIntegration,
   type TowerId,
   type TowerSceneConfig,
 } from '../../game/towerSceneRegistry';
@@ -81,10 +82,27 @@ export interface TowerSceneProps {
   reducedMotion?: boolean;
   /** Optional bottom safe inset (px) in stage mode so tower base rests cleanly above controls */
   bottomInsetPx?: number;
+  /** Optional override for nocturnal/grounding integration (used by Dev Stage Lab) */
+  ambientIntegrationOverride?: TowerAmbientIntegration;
+  /** Optional override for classic tower PNG URL (used by Dev Stage Lab warehouse) */
+  classicTowerUrlOverride?: string | null;
+  /** When true, locks backdrop + tower + platforms + characters into a single shared 2D world camera rig */
+  unifiedWorldCamera?: boolean;
   /** Optional data-testid for automated verification */
   testId?: string;
   className?: string;
 }
+
+const KONOHA_FG_PARTICLES = [
+  { id: 0, left: '16%', top: '76%', size: 3, color: '#F6B96D', delay: '0ms' },
+  { id: 1, left: '84%', top: '68%', size: 4, color: '#F6B96D', delay: '400ms' },
+  { id: 2, left: '24%', top: '52%', size: 3, color: '#8AD8FF', delay: '850ms' },
+  { id: 3, left: '78%', top: '42%', size: 3, color: '#F6B96D', delay: '1200ms' },
+  { id: 4, left: '34%', top: '86%', size: 4, color: '#F6B96D', delay: '1600ms' },
+  { id: 5, left: '69%', top: '83%', size: 3, color: '#8AD8FF', delay: '1950ms' },
+  { id: 6, left: '12%', top: '34%', size: 3, color: '#8AD8FF', delay: '600ms' },
+  { id: 7, left: '89%', top: '28%', size: 3, color: '#F6B96D', delay: '1400ms' },
+] as const;
 
 interface AnchoredShadowState {
   originOpacity: number;
@@ -387,6 +405,9 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
   isUrgent = false,
   reducedMotion: reducedMotionProp,
   bottomInsetPx = 0,
+  ambientIntegrationOverride,
+  classicTowerUrlOverride = null,
+  unifiedWorldCamera = false,
   testId = 'tower-scene',
   className = '',
 }) => {
@@ -394,6 +415,11 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
     () => getTowerSceneConfig(topicId, towerId),
     [topicId, towerId]
   );
+  const ambient = ambientIntegrationOverride ?? config.assets?.ambientIntegration;
+  const resolvedClassicTowerUrl =
+    classicTowerUrlOverride || config.assets?.classicTowerUrl || '';
+  const useWorldLockedBackdrop =
+    unifiedWorldCamera && showBackdrop && Boolean(config.assets?.backdropUrl);
   const isInfinite = mode === 'infinite';
 
   const [systemReducedMotion, setSystemReducedMotion] = useState<boolean>(() => {
@@ -711,8 +737,8 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
             : 'w-full min-h-[380px] sm:min-h-[460px]'
       } ${className}`}
     >
-      {/* LAYER 0: Environmental Backdrop (strictly separated from tower architecture) */}
-      {showBackdrop && (
+      {/* LAYER 0: Environmental Backdrop (strictly separated unless unifiedWorldCamera locks it to the world rig) */}
+      {showBackdrop && !useWorldLockedBackdrop && (
         <motion.div
           aria-hidden="true"
           animate={{ scale: isZoomed ? (isMobile ? 1.06 : 1.1) : 1 }}
@@ -744,6 +770,16 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
               style={{ opacity: altitudeRatio * 0.38 }}
             />
           )}
+          {ambient?.bottomMist && (
+            <div
+              aria-hidden="true"
+              data-testid="tower-bottom-mist"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[18%]"
+              style={{
+                background: `linear-gradient(to top, rgba(11, 15, 30, ${ambient.bottomMistOpacity ?? 0.28}) 0%, rgba(11, 15, 30, 0) 100%)`,
+              }}
+            />
+          )}
         </motion.div>
       )}
 
@@ -759,8 +795,39 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
             transformOrigin: '50% 50%',
           }}
         >
-          {/* LAYER 1: Ground Apron (only when backdrop is shown so transparent showcases never clip a floating bar) */}
-          {showBackdrop && config.assets?.groundApron && (
+          {/* LAYER 0 (Unified World Camera): Backdrop locked to exact world coordinates with the tower */}
+          {useWorldLockedBackdrop && config.assets?.backdropUrl && (
+            <div
+              aria-hidden="true"
+              data-testid="tower-world-locked-backdrop"
+              className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+              style={{
+                bottom: '-62px',
+                width: '1440px',
+                height: '810px',
+                zIndex: -1,
+              }}
+            >
+              <img
+                src={config.assets.backdropUrl}
+                alt=""
+                className="pixel-art h-full w-full object-cover object-bottom"
+              />
+              {ambient?.bottomMist && (
+                <div
+                  aria-hidden="true"
+                  data-testid="tower-bottom-mist"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-[18%]"
+                  style={{
+                    background: `linear-gradient(to top, rgba(11, 15, 30, ${ambient.bottomMistOpacity ?? 0.28}) 0%, rgba(11, 15, 30, 0) 100%)`,
+                  }}
+                />
+              )}
+            </div>
+          )}
+
+          {/* LAYER 1: Ground Apron (for stages that use a solid apron) OR Pixel-Art Stepped Contact Shadow */}
+          {showBackdrop && !useWorldLockedBackdrop && config.assets?.groundApron && (
             <div
               aria-hidden="true"
               data-testid="tower-ground-apron"
@@ -778,16 +845,91 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
             />
           )}
 
+          {ambient?.contactShadow && (
+            <div
+              aria-hidden="true"
+              data-testid="tower-contact-shadow"
+              className="pointer-events-none absolute left-1/2 -translate-x-1/2"
+              style={{
+                top: `${stageHeight - 14}px`,
+                width: '308px',
+                height: '28px',
+                zIndex: 0,
+              }}
+            >
+              {/* Crisp 16-bit stepped pixel contact shadow (no blurry ovals) */}
+              <div
+                className="mx-auto h-[8px] w-[308px]"
+                style={{
+                  backgroundColor: `rgba(7, 10, 22, ${(ambient.contactShadowOpacity ?? 0.62) * 0.42})`,
+                }}
+              />
+              <div
+                className="mx-auto -mt-[4px] h-[12px] w-[288px]"
+                style={{
+                  backgroundColor: `rgba(7, 10, 22, ${(ambient.contactShadowOpacity ?? 0.62) * 0.72})`,
+                }}
+              />
+              <div
+                className="mx-auto -mt-[4px] h-[8px] w-[272px]"
+                style={{
+                  backgroundColor: `rgba(6, 9, 20, ${ambient.contactShadowOpacity ?? 0.62})`,
+                }}
+              />
+            </div>
+          )}
+
           {/* LAYER 2: Tower Architecture (Diorama V2 for Konoha & Sunny, Compat Adapter for other 34) */}
           {config.assets ? (
             !isInfinite ? (
-              <img
-                src={config.assets.classicTowerUrl}
-                alt={config.presentation.locationTitle}
-                width={TOWER_STAGE_WIDTH}
-                height={CLASSIC_TOWER_HEIGHT}
-                className="pixel-art relative z-[1] block h-full w-full"
-              />
+              <div className="relative z-[1] h-full w-full">
+                <img
+                  src={resolvedClassicTowerUrl}
+                  alt={config.presentation.locationTitle}
+                  width={TOWER_STAGE_WIDTH}
+                  height={CLASSIC_TOWER_HEIGHT}
+                  className="pixel-art block h-full w-full"
+                  style={
+                    ambient?.nightTone
+                      ? { filter: 'brightness(0.94) contrast(0.98) saturate(0.95)' }
+                      : undefined
+                  }
+                />
+                {ambient?.nightTone && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="tower-night-tone"
+                    className="pointer-events-none absolute inset-0 mix-blend-multiply"
+                    style={{
+                      backgroundColor: `rgba(28, 42, 88, ${ambient.nightTintOpacity ?? 0.2})`,
+                      WebkitMaskImage: `url(${resolvedClassicTowerUrl})`,
+                      maskImage: `url(${resolvedClassicTowerUrl})`,
+                      WebkitMaskSize: '100% 100%',
+                      maskSize: '100% 100%',
+                      WebkitMaskRepeat: 'no-repeat',
+                      maskRepeat: 'no-repeat',
+                    }}
+                  />
+                )}
+                {ambient?.baseTransition && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="tower-base-transition"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[28px]"
+                    style={{
+                      WebkitMaskImage: `url(${resolvedClassicTowerUrl})`,
+                      maskImage: `url(${resolvedClassicTowerUrl})`,
+                      WebkitMaskSize: `${TOWER_STAGE_WIDTH}px ${CLASSIC_TOWER_HEIGHT}px`,
+                      maskSize: `${TOWER_STAGE_WIDTH}px ${CLASSIC_TOWER_HEIGHT}px`,
+                      WebkitMaskPosition: 'bottom',
+                      maskPosition: 'bottom',
+                      WebkitMaskRepeat: 'no-repeat',
+                      maskRepeat: 'no-repeat',
+                      backgroundImage: `linear-gradient(to top, rgba(8, 12, 26, ${ambient.baseOcclusionOpacity ?? 0.45}) 0px, rgba(8, 12, 26, ${ambient.baseOcclusionOpacity ?? 0.45}) 6px, rgba(10, 15, 32, ${(ambient.baseOcclusionOpacity ?? 0.45) * 0.65}) 6px, rgba(10, 15, 32, ${(ambient.baseOcclusionOpacity ?? 0.45) * 0.65}) 14px, rgba(12, 18, 36, ${(ambient.baseOcclusionOpacity ?? 0.45) * 0.3}) 14px, rgba(12, 18, 36, ${(ambient.baseOcclusionOpacity ?? 0.45) * 0.3}) 22px, transparent 22px)`,
+                    }}
+                  />
+                )}
+              </div>
             ) : (
               <div className="relative z-[1] h-full w-full">
                 <img
@@ -796,7 +938,12 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
                   width={TOWER_STAGE_WIDTH}
                   height={INFINITE_BASE_HEIGHT}
                   className="pixel-art absolute left-0"
-                  style={{ top: `${stageHeight - INFINITE_BASE_HEIGHT}px` }}
+                  style={{
+                    top: `${stageHeight - INFINITE_BASE_HEIGHT}px`,
+                    ...(ambient?.nightTone
+                      ? { filter: 'brightness(0.94) contrast(0.98) saturate(0.95)' }
+                      : {}),
+                  }}
                 />
                 {visibleFloors.map((lvl) => {
                   const modIdx = getInfiniteModuleIndexForFloor(lvl);
@@ -810,10 +957,26 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
                       width={TOWER_STAGE_WIDTH}
                       height={INFINITE_MODULE_HEIGHT}
                       className="pixel-art absolute left-0"
-                      style={{ top: `${feetY - FLOOR_STEP}px`, zIndex: 2 }}
+                      style={{
+                        top: `${feetY - FLOOR_STEP}px`,
+                        zIndex: 2,
+                        ...(ambient?.nightTone
+                          ? { filter: 'brightness(0.94) contrast(0.98) saturate(0.95)' }
+                          : {}),
+                      }}
                     />
                   );
                 })}
+                {ambient?.baseTransition && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="tower-base-transition"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 z-[3] h-[24px]"
+                    style={{
+                      backgroundImage: `linear-gradient(to top, rgba(8, 12, 26, ${ambient.baseOcclusionOpacity ?? 0.45}) 0px, rgba(8, 12, 26, ${ambient.baseOcclusionOpacity ?? 0.45}) 6px, rgba(10, 15, 32, ${(ambient.baseOcclusionOpacity ?? 0.45) * 0.6}) 6px, rgba(10, 15, 32, ${(ambient.baseOcclusionOpacity ?? 0.45) * 0.6}) 14px, transparent 14px)`,
+                    }}
+                  />
+                )}
               </div>
             )
           ) : (
@@ -1030,6 +1193,30 @@ export const TowerScene: React.FC<TowerSceneProps> = ({
           })}
         </motion.div>
       </div>
+
+      {/* Optional foreground ambient pixel particles */}
+      {ambient?.ambientParticles && !reducedMotion && (
+        <div
+          aria-hidden="true"
+          data-testid="tower-ambient-particles"
+          className="pointer-events-none absolute inset-0 z-[15] overflow-hidden"
+        >
+          {KONOHA_FG_PARTICLES.map((p) => (
+            <span
+              key={p.id}
+              className="animate-px-float absolute block opacity-75"
+              style={{
+                left: p.left,
+                top: p.top,
+                width: `${p.size}px`,
+                height: `${p.size}px`,
+                backgroundColor: p.color,
+                animationDelay: p.delay,
+              }}
+            />
+          ))}
+        </div>
+      )}
 
       {/* LAYER 5: Optional Compositor-Only Lighting Scrim */}
       {dimmed && (

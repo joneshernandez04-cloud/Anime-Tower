@@ -63,6 +63,12 @@ interface GamePlayScreenProps {
   onExitToMenu: () => void;
   onRestartRun: () => void;
   onPauseStateChange: (paused: boolean) => void;
+  /** DEV-only: experimental classic tower PNG URL override from Dev Warehouse */
+  devClassicTowerUrlOverride?: string | null;
+  /** DEV-only: unified 2D world camera locking backdrop + tower during zoom */
+  devUnifiedWorldCamera?: boolean;
+  /** DEV-only: optional list of concurrent avatar IDs for multi-character tower validation */
+  devSimultaneousAvatarIds?: string[] | null;
 }
 
 type FeedbackState =
@@ -87,6 +93,9 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   onExitToMenu,
   onRestartRun,
   onPauseStateChange,
+  devClassicTowerUrlOverride = null,
+  devUnifiedWorldCamera = false,
+  devSimultaneousAvatarIds = null,
 }) => {
   const isInfinite = gameMode === 'infinite';
 
@@ -700,8 +709,23 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const activeTrapTier = getInfiniteTrapTier(activeFloorNumber);
   const isExtremeFloor = isInfinite && activeFloorNumber >= 11;
 
-  const soloParticipants: TowerSceneParticipant[] = useMemo(
-    () => [
+  const soloParticipants: TowerSceneParticipant[] = useMemo(() => {
+    const devRoster =
+      import.meta.env.DEV && devSimultaneousAvatarIds && devSimultaneousAvatarIds.length > 0
+        ? devSimultaneousAvatarIds
+        : null;
+    if (devRoster) {
+      return devRoster.map((avatarId, index) => ({
+        id: index === 0 ? 'solo' : `dev-peer-${index + 1}`,
+        name: index === 0 ? 'Jugador' : `DEV ${index + 1}`,
+        avatarId,
+        floor: ascendingLevel !== null ? ascendingLevel + 1 : activeFloorNumber,
+        ascendingFromFloor: ascendingLevel,
+        ascentTriggerKey: ascendingLevel ?? 0,
+        isLocal: index === 0,
+      }));
+    }
+    return [
       {
         id: 'solo',
         name: 'Jugador',
@@ -711,9 +735,8 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         ascentTriggerKey: ascendingLevel ?? 0,
         isLocal: true,
       },
-    ],
-    [activeAvatarId, ascendingLevel, activeFloorNumber]
-  );
+    ];
+  }, [activeAvatarId, ascendingLevel, activeFloorNumber, devSimultaneousAvatarIds]);
 
   const sealedItems: SealedAnswerItem[] = useMemo(
     () =>
@@ -790,15 +813,27 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         topic={topic}
         mode={isInfinite ? 'infinite' : 'classic'}
         modeLabel={isInfinite ? 'Modo Infinito' : 'Torre Clásica'}
-        participants={[
-          {
-            id: 'solo',
-            name: 'Jugador',
-            avatarId: activeAvatarId,
-            floor: 1,
-            isLocal: true,
-          },
-        ]}
+        participants={
+          import.meta.env.DEV && devSimultaneousAvatarIds && devSimultaneousAvatarIds.length > 0
+            ? devSimultaneousAvatarIds.map((avatarId, index) => ({
+                id: index === 0 ? 'solo' : `dev-peer-${index + 1}`,
+                name: index === 0 ? 'Jugador' : `DEV ${index + 1}`,
+                avatarId,
+                floor: 1,
+                isLocal: index === 0,
+              }))
+            : [
+                {
+                  id: 'solo',
+                  name: 'Jugador',
+                  avatarId: activeAvatarId,
+                  floor: 1,
+                  isLocal: true,
+                },
+              ]
+        }
+        classicTowerUrlOverride={devClassicTowerUrlOverride}
+        unifiedWorldCamera={devUnifiedWorldCamera}
         onComplete={() => setShowIntroCover(false)}
       />
     );
@@ -818,6 +853,8 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
           showBackdrop
           dimmed={!isCardDismissedForAscent && !loading}
           isUrgent={isUrgent}
+          classicTowerUrlOverride={devClassicTowerUrlOverride}
+          unifiedWorldCamera={devUnifiedWorldCamera}
           testId="gameplay-tower-scene"
         />
       </div>
