@@ -9,6 +9,8 @@ import type {
   TowerQuestion,
   UsedAnswerRecord,
 } from '../game/types';
+import { useModeTutorial } from '../hooks/useModeTutorial';
+import { ModeTutorialOverlay } from './ModeTutorialOverlay';
 import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
@@ -162,6 +164,25 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
 
   const activeAttemptIdRef = useRef<string | null>(null);
   activeAttemptIdRef.current = attempt?.attemptId ?? null;
+
+  const dailyTutorial = useModeTutorial('daily');
+  const autoTutorialCheckedRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      autoTutorialCheckedRef.current ||
+      loading ||
+      loadError ||
+      !challenge ||
+      inClassicPlay ||
+      finishedSummary ||
+      attempt?.status === 'in_progress'
+    ) {
+      return;
+    }
+    autoTutorialCheckedRef.current = true;
+    dailyTutorial.triggerIfUnseen('daily');
+  }, [loading, loadError, challenge, inClassicPlay, finishedSummary, attempt?.status, dailyTutorial]);
 
   const syncOffset = useCallback((serverNowIso: string) => {
     const serverMs = Date.parse(serverNowIso);
@@ -773,6 +794,14 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
                   <span className="border border-[#394D70] bg-[#101426] px-2.5 py-1 font-pixel-hud text-xs text-[#77D8D5]">
                     30s / piso
                   </span>
+                  <button
+                    type="button"
+                    data-testid="daily-how-to-play-btn"
+                    onClick={() => dailyTutorial.openManual('daily')}
+                    className="border border-[#5A6C8F] bg-[#1A2236] px-2.5 py-1 font-pixel-hud text-xs text-[#E9DFC9] hover:brightness-110"
+                  >
+                    Cómo jugar
+                  </button>
                 </div>
               </div>
 
@@ -843,6 +872,13 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
           </>
         )}
       </main>
+
+      <ModeTutorialOverlay
+        open={dailyTutorial.open}
+        tutorial={dailyTutorial.tutorial}
+        onComplete={dailyTutorial.handleComplete}
+        onSkip={dailyTutorial.handleSkip}
+      />
     </div>
   );
 };

@@ -58,6 +58,9 @@ describe('Lote 3 — TournamentRepository & migration 012_tournaments.sql', () =
     const { db, repo } = await setup({ allow32Players: false });
     const [host] = await seedPlayers(db, 1);
 
+    const t4 = await repo.createTournament({ host, topicId: 'blue-lock', maxPlayers: 4 });
+    expect(t4.maxPlayers).toBe(4);
+
     const t8 = await repo.createTournament({ host, topicId: 'naruto', maxPlayers: 8 });
     expect(t8.status).toBe('lobby');
     expect(t8.maxPlayers).toBe(8);

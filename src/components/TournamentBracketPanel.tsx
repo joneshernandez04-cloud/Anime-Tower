@@ -273,15 +273,27 @@ export const TournamentBracketPanel: React.FC<TournamentBracketPanelProps> = ({
             )}
 
             {isHost && (
-              <button
-                type="button"
-                data-testid="tournament-start-btn"
-                disabled={tournament.participantCount < 2}
-                onClick={() => onStartTournament(tournament.id)}
-                className="rounded bg-[#F4D06F] px-4 py-2 font-pixel-title text-xs uppercase text-[#161B26] hover:brightness-105 disabled:opacity-40"
-              >
-                Iniciar
-              </button>
+              <div className="flex items-center gap-2">
+                {tournament.participantCount < 4 && (
+                  <span
+                    data-testid="tournament-min-players-hint"
+                    className="font-pixel-title text-[10px] uppercase text-[#9FB4D1]"
+                  >
+                    {4 - tournament.participantCount === 1
+                      ? 'Falta 1'
+                      : `Faltan ${4 - tournament.participantCount}`}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="tournament-start-btn"
+                  disabled={tournament.participantCount < 4}
+                  onClick={() => onStartTournament(tournament.id)}
+                  className="rounded bg-[#F4D06F] px-4 py-2 font-pixel-title text-xs uppercase text-[#161B26] hover:brightness-105 disabled:opacity-40"
+                >
+                  Iniciar
+                </button>
+              </div>
             )}
           </div>
         </div>

@@ -16,6 +16,8 @@ import {
 } from './components/ScreenLoadingFallback';
 import { TitleScreen } from './components/TitleScreen';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { ModeTutorialOverlay } from './components/ModeTutorialOverlay';
+import { useModeTutorial } from './hooks/useModeTutorial';
 
 const ModeSelector = lazy(() =>
   import('./components/ModeSelector').then((m) => ({ default: m.ModeSelector }))
@@ -559,17 +561,22 @@ export default function App() {
     [versusSession, versusStartingTeam]
   );
 
+  const modeTutorial = useModeTutorial('classic');
+
   const handleSelectMode = useCallback((mode: GameMode) => {
     soundEngine.play('select');
-    setGameMode(mode);
-    if (mode === 'versus') {
-      setScreen('versus-setup');
-    } else if (mode === 'survival') {
-      setScreen('survival-setup');
-    } else {
-      setScreen('select-topic');
-    }
-  }, []);
+    const proceed = () => {
+      setGameMode(mode);
+      if (mode === 'versus') {
+        setScreen('versus-setup');
+      } else if (mode === 'survival') {
+        setScreen('survival-setup');
+      } else {
+        setScreen('select-topic');
+      }
+    };
+    modeTutorial.triggerIfUnseen(mode, proceed);
+  }, [modeTutorial]);
 
   const handleOpenAvatars = useCallback((returnTo: AppScreen = 'title') => {
     soundEngine.play('select');
@@ -1566,6 +1573,26 @@ export default function App() {
           )}
         </>
       )}
+
+      {(screen === 'select-topic' ||
+        screen === 'versus-setup' ||
+        screen === 'survival-setup') && (
+        <button
+          type="button"
+          data-testid="mode-how-to-play-btn"
+          onClick={() => modeTutorial.openManual(gameMode)}
+          className="fixed bottom-3 right-3 z-40 rounded border border-[#5A6C8F] bg-[#161D30]/95 px-3 py-1.5 font-pixel-title text-[10px] uppercase tracking-wider text-[#E9DFC9] shadow-lg hover:brightness-110"
+        >
+          Cómo jugar
+        </button>
+      )}
+
+      <ModeTutorialOverlay
+        open={modeTutorial.open}
+        tutorial={modeTutorial.tutorial}
+        onComplete={modeTutorial.handleComplete}
+        onSkip={modeTutorial.handleSkip}
+      />
 
       <div
         aria-label={`Versión del juego ${APP_VERSION}`}

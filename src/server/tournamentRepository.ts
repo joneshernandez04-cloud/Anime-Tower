@@ -379,14 +379,14 @@ export class TournamentRepository {
   }
 
   private assertAllowedCapacity(maxPlayers: number): asserts maxPlayers is TournamentCapacity {
-    if (maxPlayers === 8 || maxPlayers === 16) return;
+    if (maxPlayers === 4 || maxPlayers === 8 || maxPlayers === 16) return;
     if (maxPlayers === 32 && this.allow32Players) return;
     throw new TournamentRepositoryError(
       'INVALID_CAPACITY',
       400,
       this.allow32Players
-        ? 'La capacidad del torneo debe ser 8, 16 o 32.'
-        : 'La capacidad del torneo debe ser 8 o 16.'
+        ? 'La capacidad del torneo debe ser 4, 8, 16 o 32.'
+        : 'La capacidad del torneo debe ser 4, 8 o 16.'
     );
   }
 
@@ -879,11 +879,11 @@ export class TournamentRepository {
         [tournament.id]
       );
 
-      if (pRes.rows.length < 2) {
+      if (pRes.rows.length < 4) {
         throw new TournamentRepositoryError(
           'NOT_ENOUGH_PLAYERS',
           409,
-          'Se necesitan al menos 2 participantes para iniciar el torneo.'
+          'Se necesitan al menos 4 participantes para iniciar el torneo.'
         );
       }
 

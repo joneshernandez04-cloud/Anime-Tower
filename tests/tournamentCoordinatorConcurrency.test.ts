@@ -147,13 +147,15 @@ describe('Lote 4 — TournamentCoordinator concurrency & idempotency', () => {
     const db = new PgliteTestDatabase(new PGlite());
     await runMigrations(db);
     const repo = new TournamentRepository(db);
-    const players = await seedPlayers(db, 3);
+    const players = await seedPlayers(db, 5);
     const t = await repo.createTournament({
       host: players[0],
       topicId: 'naruto',
       maxPlayers: 8,
     });
     await repo.joinTournament({ code: t.code, player: players[1] });
+    await repo.joinTournament({ code: t.code, player: players[2] });
+    await repo.joinTournament({ code: t.code, player: players[3] });
     const started = await repo.startTournament({
       tournamentId: t.id,
       requesterPlayerId: players[0].playerId,
@@ -167,7 +169,7 @@ describe('Lote 4 — TournamentCoordinator concurrency & idempotency', () => {
         tournamentId: t.id,
         matchId: started.matches[0].id,
         outcome: 'completed',
-        winnerPlayerId: players[2].playerId,
+        winnerPlayerId: players[4].playerId,
         finishReason: 'versus_win',
       })
     ).rejects.toMatchObject({ code: 'INVALID_STATE' });

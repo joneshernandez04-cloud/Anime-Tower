@@ -47,6 +47,8 @@ import {
   TowerRushArenaView,
   type TowerRushPrivateFeedback,
 } from './tower-rush/TowerRushArenaView';
+import { useModeTutorial } from '../hooks/useModeTutorial';
+import { ModeTutorialOverlay } from './ModeTutorialOverlay';
 import {
   TournamentBracketPanel,
   type TournamentMatchAssignment,
@@ -176,8 +178,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   const [tournamentAssignment, setTournamentAssignment] =
     useState<TournamentMatchAssignment | null>(null);
   const [tournamentCodeInput, setTournamentCodeInput] = useState('');
-  const [tournamentCapacity, setTournamentCapacity] = useState<8 | 16>(8);
+  const [tournamentCapacity, setTournamentCapacity] = useState<4 | 8 | 16>(8);
   const [tournamentError, setTournamentError] = useState<string | null>(null);
+  const onlineTutorial = useModeTutorial('versus');
 
   const clientRef = useRef<OnlineRoomClient | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -604,12 +607,14 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   const handleCreateRoom = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorBanner(null);
-    setIsConnecting(true);
-    clientRef.current?.createRoom({
-      mode: createMode,
-      playerName: accountUsername || hostNameInput.trim() || 'Jugador 1',
-      ...(createMode === 'tower-rush' ? { towerFloors: createTowerFloors } : {}),
-      ...(activeAvatarId ? { avatarId: activeAvatarId } : {}),
+    onlineTutorial.triggerIfUnseen(createMode, () => {
+      setIsConnecting(true);
+      clientRef.current?.createRoom({
+        mode: createMode,
+        playerName: accountUsername || hostNameInput.trim() || 'Jugador 1',
+        ...(createMode === 'tower-rush' ? { towerFloors: createTowerFloors } : {}),
+        ...(activeAvatarId ? { avatarId: activeAvatarId } : {}),
+      });
     });
   };
 
@@ -621,12 +626,15 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       return;
     }
     setErrorBanner(null);
-    setIsConnecting(true);
-    clientRef.current?.joinRoom(
-      cleaned,
-      accountUsername || joinNameInput.trim() || 'Invitado',
-      activeAvatarId
-    );
+    const targetMode = roomPreview?.exists && roomPreview.mode ? roomPreview.mode : createMode;
+    onlineTutorial.triggerIfUnseen(targetMode, () => {
+      setIsConnecting(true);
+      clientRef.current?.joinRoom(
+        cleaned,
+        accountUsername || joinNameInput.trim() || 'Invitado',
+        activeAvatarId
+      );
+    });
   };
 
   const handleCancelConnecting = () => {
@@ -1036,9 +1044,19 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
 
                 <form onSubmit={handleCreateRoom} className="mt-5 space-y-4">
                   <div>
-                    <span className="block font-pixel-hud text-lg tracking-wider text-[#D8CCB6] uppercase">
-                      MODALIDAD DE LA SALA
-                    </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-pixel-hud text-lg tracking-wider text-[#D8CCB6] uppercase">
+                    MODALIDAD DE LA SALA
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="online-mode-how-to-play-btn"
+                    onClick={() => onlineTutorial.openManual(createMode)}
+                    className="rounded border border-[#5A6C8F] bg-[#1A2236] px-2 py-0.5 font-pixel-title text-[9px] uppercase text-[#E9DFC9] hover:brightness-110"
+                  >
+                    Cómo jugar
+                  </button>
+                </div>
                     <div className="mt-1.5 grid grid-cols-3 gap-2">
                       <button
                         type="button"
@@ -1055,7 +1073,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         }`}
                       >
                         <PixelIcon name="swords" size={16} />
-                        VERSUS (2–4)
+                        VERSUS
                       </button>
 
                       <button
@@ -1073,7 +1091,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         }`}
                       >
                         <PixelIcon name="heart" size={16} />
-                        SUPERV. (2–4)
+                        SUPERV.
                       </button>
 
                       <button
@@ -1218,9 +1236,17 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     <h2 className="font-pixel-title text-xs sm:text-sm uppercase tracking-wider text-[#F4D06F]">
                       Torneo Online
                     </h2>
+                    <button
+                      type="button"
+                      data-testid="tournament-how-to-play-btn"
+                      onClick={() => onlineTutorial.openManual('tournament')}
+                      className="rounded border border-[#5A6C8F] bg-[#1A2236] px-2 py-0.5 font-pixel-title text-[9px] uppercase text-[#E9DFC9] hover:brightness-110"
+                    >
+                      Cómo jugar
+                    </button>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {([8, 16] as const).map((cap) => (
+                    {([4, 8, 16] as const).map((cap) => (
                       <button
                         key={cap}
                         type="button"
@@ -1240,9 +1266,11 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       data-testid="tournament-create-btn"
                       onClick={() => {
                         setTournamentError(null);
-                        clientRef.current?.createTournament({
-                          topicId: ALL_TOPICS[0].id,
-                          maxPlayers: tournamentCapacity,
+                        onlineTutorial.triggerIfUnseen('tournament', () => {
+                          clientRef.current?.createTournament({
+                            topicId: ALL_TOPICS[0].id,
+                            maxPlayers: tournamentCapacity,
+                          });
                         });
                       }}
                       className="rpg-btn rpg-btn-gold px-3 py-1.5 font-pixel-title text-[11px] uppercase"
@@ -1271,7 +1299,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                     disabled={tournamentCodeInput.trim().length < 4}
                     onClick={() => {
                       setTournamentError(null);
-                      clientRef.current?.joinTournament(tournamentCodeInput);
+                      onlineTutorial.triggerIfUnseen('tournament', () => {
+                        clientRef.current?.joinTournament(tournamentCodeInput);
+                      });
                     }}
                     className="rpg-inset px-3 py-2 font-pixel-title text-[11px] uppercase text-[#77D8D5] hover:brightness-110 disabled:opacity-40"
                   >
@@ -1303,6 +1333,12 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             )}
           </div>
         </main>
+        <ModeTutorialOverlay
+          open={onlineTutorial.open}
+          tutorial={onlineTutorial.tutorial}
+          onComplete={onlineTutorial.handleComplete}
+          onSkip={onlineTutorial.handleSkip}
+        />
       </div>
     );
   }

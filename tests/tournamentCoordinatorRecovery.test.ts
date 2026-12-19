@@ -62,13 +62,15 @@ describe('Lote 4 — TournamentCoordinator restart recovery', () => {
     const db = new PgliteTestDatabase(new PGlite());
     await runMigrations(db);
     const repo = new TournamentRepository(db);
-    const players = await seedPlayers(db, 2);
+    const players = await seedPlayers(db, 4);
     const t = await repo.createTournament({
       host: players[0],
       topicId: 'naruto',
-      maxPlayers: 8,
+      maxPlayers: 4,
     });
-    await repo.joinTournament({ code: t.code, player: players[1] });
+    for (let i = 1; i < 4; i += 1) {
+      await repo.joinTournament({ code: t.code, player: players[i] });
+    }
 
     const coordinator1 = new TournamentCoordinator({
       repo,
@@ -94,17 +96,20 @@ describe('Lote 4 — TournamentCoordinator restart recovery', () => {
       tournamentId: t.id,
       requesterPlayerId: players[0].playerId,
     });
-    const m = started.matches[0];
-    await coordinator1.registerPresence({
-      tournamentId: t.id,
-      matchId: m.id,
-      playerId: m.slotAPlayerId!,
-    });
-    await coordinator1.registerPresence({
-      tournamentId: t.id,
-      matchId: m.id,
-      playerId: m.slotBPlayerId!,
-    });
+    const r1Matches = started.matches.filter((x) => x.roundNumber === 1);
+    const m = r1Matches[0];
+    for (const rm of r1Matches) {
+      await coordinator1.registerPresence({
+        tournamentId: t.id,
+        matchId: rm.id,
+        playerId: rm.slotAPlayerId!,
+      });
+      await coordinator1.registerPresence({
+        tournamentId: t.id,
+        matchId: rm.id,
+        playerId: rm.slotBPlayerId!,
+      });
+    }
     coordinator1.stop();
 
     // Simulate server restart: new coordinator with empty live engine runtime
@@ -134,16 +139,18 @@ describe('Lote 4 — TournamentCoordinator restart recovery', () => {
     const db = new PgliteTestDatabase(new PGlite());
     await runMigrations(db);
     const repo = new TournamentRepository(db);
-    const players = await seedPlayers(db, 2);
+    const players = await seedPlayers(db, 4);
     const t0 = new Date('2026-12-19T20:00:00.000Z');
     const t = await repo.createTournament({
       host: players[0],
       topicId: 'naruto',
-      maxPlayers: 8,
+      maxPlayers: 4,
       noShowTimeoutMs: 60_000,
       now: t0,
     });
-    await repo.joinTournament({ code: t.code, player: players[1], now: t0 });
+    for (let i = 1; i < 4; i += 1) {
+      await repo.joinTournament({ code: t.code, player: players[i], now: t0 });
+    }
 
     const c1 = new TournamentCoordinator({
       repo,

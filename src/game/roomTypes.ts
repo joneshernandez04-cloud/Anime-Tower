@@ -431,7 +431,7 @@ export type ClientRoomMessage =
       type: 'tournament:create';
       topicId: string;
       towerId?: string;
-      maxPlayers: 8 | 16 | 32;
+      maxPlayers: 4 | 8 | 16 | 32;
     }
   | {
       type: 'tournament:join';

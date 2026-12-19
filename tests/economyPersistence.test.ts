@@ -158,6 +158,7 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
       '010_online_rewards.sql',
       '011_daily_challenge.sql',
       '012_tournaments.sql',
+      '013_tournament_min_4.sql',
     ]);
 
     // Re-running migrations must be 100% idempotent
@@ -176,6 +177,7 @@ describe('PostgreSQL Economy & Avatars Persistence (ETAPA 5 · FASE 3 · LOTE 2)
       '010_online_rewards.sql',
       '011_daily_challenge.sql',
       '012_tournaments.sql',
+      '013_tournament_min_4.sql',
     ]);
 
     // Verify legacy account received wallet (balance 0, classic_climber) and default avatar automatically

@@ -1447,6 +1447,7 @@ export function parseAndValidateWsMessage(
         };
       }
       if (
+        parsed.maxPlayers !== 4 &&
         parsed.maxPlayers !== 8 &&
         parsed.maxPlayers !== 16 &&
         parsed.maxPlayers !== 32
@@ -1455,7 +1456,7 @@ export function parseAndValidateWsMessage(
           ok: false,
           status: 400,
           code: 'INVALID_MESSAGE',
-          error: 'Capacidad de torneo inválida (8, 16 o 32).',
+          error: 'Capacidad de torneo inválida (4, 8, 16 o 32).',
         };
       }
       return {

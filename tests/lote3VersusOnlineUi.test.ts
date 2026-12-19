@@ -675,7 +675,10 @@ describe('Lote V3 · AvatarSprite defeat e integración OnlineRoomScreen / App',
     expect(onlineSrc).toContain('VersusIntroStage');
     expect(onlineSrc).toContain('VersusArenaView');
     expect(onlineSrc).toContain('VersusPodiumView');
-    expect(onlineSrc).toContain('VERSUS (2–4)');
+    expect(onlineSrc).not.toContain('VERSUS (2–4)');
+    expect(onlineSrc).not.toContain('SUPERV. (2–4)');
+    expect(onlineSrc).toContain('VERSUS');
+    expect(onlineSrc).toContain('SUPERV.');
     expect(onlineSrc).toContain('spectateLeaveVersus');
     expect(onlineSrc).toContain('voteVersusRematch');
     expect(onlineSrc).toContain('submitVersusAnswer');

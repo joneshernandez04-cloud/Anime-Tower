@@ -92,14 +92,18 @@ describe('Lote 5 — Tournament WS protocol, privacy & independent subscriptions
 
     const host = await seedAccount(db, 'Host');
     const p2 = await seedAccount(db, 'P2');
+    const p3 = await seedAccount(db, 'P3');
+    const p4 = await seedAccount(db, 'P4');
 
     const hostSock = makeSocket();
     const p2Sock = makeSocket();
+    const p3Sock = makeSocket();
+    const p4Sock = makeSocket();
     const specSock = makeSocket();
 
     // Unauthenticated create rejected
     await hub.handleMessage(
-      { type: 'tournament:create', topicId: 'naruto', maxPlayers: 8 },
+      { type: 'tournament:create', topicId: 'naruto', maxPlayers: 4 },
       specSock.socket,
       null
     );
@@ -107,25 +111,35 @@ describe('Lote 5 — Tournament WS protocol, privacy & independent subscriptions
 
     // Host creates tournament
     await hub.handleMessage(
-      { type: 'tournament:create', topicId: 'naruto', maxPlayers: 8 },
+      { type: 'tournament:create', topicId: 'naruto', maxPlayers: 4 },
       hostSock.socket,
       host
     );
     const createdState = hostSock.sent.at(-1)!.state as { id: string; code: string };
     expect(createdState.code).toBeTruthy();
 
-    // P2 joins and Spectator subscribes (read-only)
+    // P2, P3, P4 join and Spectator subscribes (read-only)
     await hub.handleMessage(
       { type: 'tournament:join', code: createdState.code },
       p2Sock.socket,
       p2
     );
     await hub.handleMessage(
+      { type: 'tournament:join', code: createdState.code },
+      p3Sock.socket,
+      p3
+    );
+    await hub.handleMessage(
+      { type: 'tournament:join', code: createdState.code },
+      p4Sock.socket,
+      p4
+    );
+    await hub.handleMessage(
       { type: 'tournament:spectate', code: createdState.code },
       specSock.socket,
       null
     );
-    expect(hub.getSubscriberCount(createdState.id)).toBe(3);
+    expect(hub.getSubscriberCount(createdState.id)).toBe(5);
 
     // Non-host cannot start
     await hub.handleMessage(
@@ -159,6 +173,6 @@ describe('Lote 5 — Tournament WS protocol, privacy & independent subscriptions
 
     // Socket cleanup unsubscribes cleanly without affecting remaining subscribers
     hub.cleanupSocket(specSock.socket);
-    expect(hub.getSubscriberCount(createdState.id)).toBe(2);
+    expect(hub.getSubscriberCount(createdState.id)).toBe(4);
   });
 });

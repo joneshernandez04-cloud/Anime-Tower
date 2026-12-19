@@ -58,7 +58,7 @@ describe('Lote 8 — Full tournaments, BYE counts, and multi-room stress tests',
     }
   });
 
-  it.each([3, 5, 7, 8, 10, 13, 16, 17, 24, 32])(
+  it.each([4, 5, 7, 8, 10, 13, 16, 17, 24, 32])(
     'completes full tournament end-to-end with PGlite + RoomManager for N=%i',
     async (n) => {
       const db = new PgliteTestDatabase(new PGlite());
@@ -77,7 +77,7 @@ describe('Lote 8 — Full tournaments, BYE counts, and multi-room stress tests',
         await db.close();
       });
 
-      const maxPlayers = n <= 8 ? 8 : n <= 16 ? 16 : 32;
+      const maxPlayers = n <= 4 ? 4 : n <= 8 ? 8 : n <= 16 ? 16 : 32;
       const accounts = await seedAccounts(db, n);
       const sockets = accounts.map(() => makeSocket());
 

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export const TOURNAMENT_GENERATOR_VERSION = 'bracket-v1';
 
-export type TournamentCapacity = 8 | 16 | 32;
+export type TournamentCapacity = 4 | 8 | 16 | 32;
 export type NextMatchSlot = 'a' | 'b';
 
 export type TournamentMatchStatus =

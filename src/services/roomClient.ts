@@ -355,7 +355,7 @@ export class OnlineRoomClient {
   public createTournament(params: {
     topicId: string;
     towerId?: string;
-    maxPlayers: 8 | 16;
+    maxPlayers: 4 | 8 | 16;
   }): void {
     this.send({
       type: 'tournament:create',

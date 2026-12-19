@@ -107,8 +107,11 @@ describe('Lote 6 — room:rejoin hardening & UI reuse contract', () => {
     expect(screenSrc).toContain('VersusArenaView');
     expect(screenSrc).toContain('VersusPodiumView');
     expect(screenSrc).toContain('TournamentBracketPanel');
-    expect(screenSrc).toContain('([8, 16] as const)');
+    expect(screenSrc).toContain('([4, 8, 16] as const)');
     expect(screenSrc).not.toContain('([8, 16, 32] as const)');
+    expect(screenSrc).not.toContain('([4, 8, 16, 32] as const)');
+    expect(screenSrc).not.toContain('VERSUS (2–4)');
+    expect(screenSrc).not.toContain('SUPERV. (2–4)');
 
     // Complementary panel must not duplicate game screens or expose private fields
     expect(panelSrc).not.toContain('questionsJson');

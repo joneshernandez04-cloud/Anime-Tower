@@ -117,7 +117,7 @@ describe('Lote 4 — TournamentCoordinator full lifecycle & simulations', () => 
     return { db, repo, coordinator, fake, preparer, players, tournament: t, nowRef };
   }
 
-  it.each([2, 3, 5, 8, 10, 16])(
+  it.each([4, 5, 8, 10, 16])(
     'runs complete tournament to a single champion for N=%i with one shared packet per round',
     async (n) => {
       const { repo, coordinator, fake, preparer, players, tournament } = await setup(
@@ -176,13 +176,13 @@ describe('Lote 4 — TournamentCoordinator full lifecycle & simulations', () => 
   );
 
   it('resolves no-shows, double no-shows, and cancels tournament when 0 survivors remain', async () => {
-    const { repo, coordinator, players, tournament } = await setup(2, 8);
+    const { repo, coordinator, players, tournament } = await setup(4, 8);
     await coordinator.startTournament({
       tournamentId: tournament.id,
       requesterPlayerId: players[0].playerId,
     });
 
-    // Neither player checks in before deadline -> double_no_show -> cancelled without champion
+    // Neither player in either match checks in before deadline -> double_no_show -> cancelled without champion
     await coordinator.resolveCheckInDeadline(tournament.id, 1);
     const finalState = (await repo.getPublicTournamentState(tournament.id))!;
     expect(finalState.status).toBe('cancelled');
@@ -190,16 +190,16 @@ describe('Lote 4 — TournamentCoordinator full lifecycle & simulations', () => 
   });
 
   it('never fabricates a winner on unexpected tie in tournament mode (marks match suspended)', async () => {
-    const { repo, coordinator, players, tournament } = await setup(2, 8);
+    const { repo, coordinator, players, tournament } = await setup(4, 8);
     const state = await coordinator.startTournament({
       tournamentId: tournament.id,
       requesterPlayerId: players[0].playerId,
     });
-    const finalMatch = state.matches[0];
+    const match = state.matches.find((m) => m.roundNumber === 1)!;
 
     const res = await coordinator.handleMatchFinished({
       tournamentId: tournament.id,
-      matchId: finalMatch.id,
+      matchId: match.id,
       isTie: true,
       winnerPlayerId: null,
       finishReason: 'versus_win',
@@ -210,6 +210,16 @@ describe('Lote 4 — TournamentCoordinator full lifecycle & simulations', () => 
     const updated = (await repo.getPublicTournamentState(tournament.id))!;
     expect(updated.status).toBe('in_progress');
     expect(updated.championPlayerId).toBeNull();
-    expect(updated.matches[0].status).toBe('suspended');
+    expect(updated.matches.find((m) => m.id === match.id)?.status).toBe('suspended');
+  });
+
+  it('rejects starting an official tournament with fewer than 4 participants', async () => {
+    const { coordinator, players, tournament } = await setup(3, 8);
+    await expect(
+      coordinator.startTournament({
+        tournamentId: tournament.id,
+        requesterPlayerId: players[0].playerId,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_ENOUGH_PLAYERS' });
   });
 });
