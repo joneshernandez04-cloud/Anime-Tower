@@ -45,6 +45,8 @@ import {
   mountDailyChallengeRoutes,
   type DailyChallengeRateLimitOverrides,
 } from './dailyChallengeRoutes.ts';
+import { DailyChallengeRepository } from './dailyChallengeRepository.ts';
+import { DailyChallengeScheduler } from './dailyChallengeScheduler.ts';
 import {
   createGoogleIdTokenVerifier,
   type GoogleIdTokenVerifier,
@@ -127,6 +129,7 @@ export interface CreateAppServerOptions {
   googleClientId?: string | null;
   verifyGoogleIdToken?: GoogleIdTokenVerifier;
   dailyChallengeGetNow?: () => Date;
+  enableDailyChallengeScheduler?: boolean;
   answerLearningService?: AnswerLearningService;
   questionAnalyticsService?: QuestionAnalyticsService;
   approvedAliasIndex?: ApprovedAliasIndex;
@@ -280,6 +283,16 @@ export function createAnimeTowerServer(
       : DEFAULT_SESSION_TTL_DAYS;
 
   const authRepo = new AuthRepository(database, sessionTtlDays);
+  const dailyChallengeRepo = new DailyChallengeRepository(database);
+  const dailyChallengeSchedulerEnabled =
+    options.enableDailyChallengeScheduler ?? database.isConfigured();
+  const dailyChallengeScheduler = new DailyChallengeScheduler(
+    dailyChallengeRepo,
+    {
+      getNow: options.dailyChallengeGetNow,
+      autoStart: dailyChallengeSchedulerEnabled,
+    }
+  );
   const economyRepo = new EconomyRepository(database);
   const progressionRepo = new ProgressionRepository(database, economyRepo);
   const matchRepo = new MatchRepository(database, economyRepo, progressionRepo);
@@ -550,6 +563,7 @@ export function createAnimeTowerServer(
         probe,
         ai: getHealthDiagnostics(),
         persistence,
+        dailyChallenge: dailyChallengeScheduler.getStatus(),
       });
       return;
     }
@@ -561,6 +575,7 @@ export function createAnimeTowerServer(
       geminiConfigured,
       ai: getHealthDiagnostics(),
       persistence,
+      dailyChallenge: dailyChallengeScheduler.getStatus(),
     });
   });
 
@@ -796,9 +811,16 @@ export function createAnimeTowerServer(
     app,
     db: database,
     authRepo,
+    dailyChallengeRepo,
     allowedOrigins,
     isProduction,
+    rateLimits: rl.dailyChallenge,
     getNow: options.dailyChallengeGetNow,
+    onMissingChallenge: () => {
+      if (database.isConfigured() && dailyChallengeSchedulerEnabled) {
+        void dailyChallengeScheduler.ensureHorizon();
+      }
+    },
   });
   allSharedLimiters.push(...dailyChallengeHandles.limiters);
 
@@ -1442,6 +1464,7 @@ export function createAnimeTowerServer(
   const close = (): Promise<void> =>
     new Promise((resolve) => {
       clearInterval(wsKeepAliveTimer);
+      dailyChallengeScheduler.stop();
       for (const limiter of allSharedLimiters) {
         limiter.dispose();
       }

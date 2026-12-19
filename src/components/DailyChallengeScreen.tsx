@@ -14,6 +14,7 @@ import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { TopicPixelIcon } from '../pixel/TopicPixelIcons';
 import {
   DailyChallengeApiError,
+  abandonDailyChallengeAttempt,
   fetchDailyChallengeRanking,
   fetchDailyChallengeToday,
   startDailyChallengeAttempt,
@@ -409,6 +410,30 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
           };
         } catch {
           return {};
+        }
+      },
+      onSurrender: async () => {
+        const attemptId = activeAttemptIdRef.current;
+        if (!attemptId) {
+          return { ok: false, error: 'No hay un intento activo.' };
+        }
+        try {
+          const res = await abandonDailyChallengeAttempt(attemptId);
+          if (res.attempt) setAttempt(res.attempt);
+          setQuestion(null);
+          return {
+            ok: true,
+            totalTimeMs: res.attempt?.totalTimeMs,
+            floorsCompleted: res.attempt?.floorsCompleted,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            error:
+              err instanceof DailyChallengeApiError
+                ? err.message
+                : 'No se pudo conectar con el servidor para rendirse.',
+          };
         }
       },
       onComplete: ({ completedTower, totalTimeMs, usedAnswers, outcomes }) => {

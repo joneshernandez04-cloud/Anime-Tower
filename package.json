@@ -17,7 +17,8 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:legacy": "tsx src/game/rules.test.ts",
-    "db:migrate": "tsx src/server/db/migrate.ts"
+    "db:migrate": "tsx src/server/db/migrate.ts",
+    "daily:prepare": "tsx src/server/db/prepareDailyChallenges.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",

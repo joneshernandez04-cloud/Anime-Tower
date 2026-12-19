@@ -80,6 +80,12 @@ export interface DailyChallengePlayAdapter {
     totalTimeMs?: number;
     floorsCompleted?: number;
   }>;
+  onSurrender?: () => Promise<{
+    ok: boolean;
+    error?: string;
+    totalTimeMs?: number;
+    floorsCompleted?: number;
+  }>;
   onComplete: (result: {
     completedTower: boolean;
     floorsCompleted: number;
@@ -157,6 +163,8 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const [celebrateSummit, setCelebrateSummit] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [confirmSurrenderOpen, setConfirmSurrenderOpen] = useState(false);
+  const [isSurrendering, setIsSurrendering] = useState(false);
+  const [surrenderError, setSurrenderError] = useState<string | null>(null);
   const [showIntroCover, setShowIntroCover] = useState(true);
   const [shakeTrigger, setShakeTrigger] = useState(0);
   const isFormShaking = useShakeAnimation(shakeTrigger);
@@ -1602,11 +1610,23 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
             <p className="mt-2.5 font-pixel-body text-sm text-[#D8CCB6]">
               Si te rindes ahora, terminará tu ascenso actual y pasarás a la pantalla de resultados.
             </p>
+            {surrenderError && (
+              <p
+                data-testid="surrender-error-msg"
+                className="mt-3 font-pixel-body text-sm text-[#F2ACA6]"
+              >
+                {surrenderError}
+              </p>
+            )}
             <div className="mt-4 flex justify-center gap-3">
               <button
                 type="button"
                 data-testid="classic-surrender-cancel-btn"
-                onClick={() => setConfirmSurrenderOpen(false)}
+                disabled={isSurrendering}
+                onClick={() => {
+                  setSurrenderError(null);
+                  setConfirmSurrenderOpen(false);
+                }}
                 className="rpg-btn rpg-btn-slate px-4 py-2 font-pixel-title text-xs"
               >
                 CANCELAR
@@ -1614,7 +1634,59 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
               <button
                 type="button"
                 data-testid="classic-surrender-confirm-btn"
+                disabled={isSurrendering}
                 onClick={() => {
+                  if (dailyAdapter?.onSurrender) {
+                    if (isSurrendering) return;
+                    setIsSurrendering(true);
+                    setSurrenderError(null);
+                    void dailyAdapter
+                      .onSurrender()
+                      .then((res) => {
+                        if (!res.ok) {
+                          setSurrenderError(
+                            res.error ||
+                              'No se pudo abandonar el intento. Verifica tu conexión.'
+                          );
+                          return;
+                        }
+                        finishedRef.current = true;
+                        setConfirmSurrenderOpen(false);
+                        const finalOutcomes: LevelOutcome[] =
+                          currentQuestion &&
+                          !outcomes.some((o) => o.level === currentQuestion.level)
+                            ? [
+                                ...outcomes,
+                                {
+                                  level: currentQuestion.level,
+                                  prompt: currentQuestion.prompt,
+                                  difficulty: currentQuestion.difficulty,
+                                  status: 'failed',
+                                  timeUsedSeconds: 0,
+                                  timeRemainingSeconds: 0,
+                                  basePoints: 0,
+                                  speedBonus: 0,
+                                  totalPoints: 0,
+                                  attempts: attemptsOnLevel,
+                                },
+                              ]
+                            : outcomes;
+                        dailyAdapter.onComplete({
+                          completedTower: false,
+                          floorsCompleted:
+                            res.floorsCompleted ??
+                            finalOutcomes.filter((o) => o.status === 'completed')
+                              .length,
+                          totalTimeMs: res.totalTimeMs ?? 0,
+                          usedAnswers: usedAnswersRef.current,
+                          outcomes: finalOutcomes,
+                        });
+                      })
+                      .finally(() => {
+                        setIsSurrendering(false);
+                      });
+                    return;
+                  }
                   setConfirmSurrenderOpen(false);
                   if (!currentQuestion) {
                     onExitToMenu();
@@ -1644,7 +1716,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
                 }}
                 className="rpg-btn rpg-btn-danger px-4 py-2 font-pixel-title text-xs"
               >
-                SÍ, RENDIRSE
+                {isSurrendering ? 'SALIENDO...' : 'SÍ, RENDIRSE'}
               </button>
             </div>
           </div>

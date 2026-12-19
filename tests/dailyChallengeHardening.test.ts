@@ -4,6 +4,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAnimeTowerServer } from '../src/server/createAppServer.ts';
 import { DailyChallengeRepository } from '../src/server/dailyChallengeRepository.ts';
+import { prepareDailyChallengeHorizon } from '../src/server/dailyChallengeScheduler.ts';
 import { runMigrations } from '../src/server/db/migrator.ts';
 import { PgliteTestDatabase } from './helpers/pgliteExecutor.ts';
 
@@ -64,9 +65,15 @@ describe('Expert Daily Challenge Hardening Audit (Lote 6)', () => {
     let now = new Date(initialIso);
     const db = new PgliteTestDatabase(new PGlite());
     await runMigrations(db);
+    await prepareDailyChallengeHorizon({
+      repo: new DailyChallengeRepository(db),
+      now,
+      horizonDays: 2,
+    });
     const server = createAnimeTowerServer({
       database: db,
       dailyChallengeGetNow: () => now,
+      enableDailyChallengeScheduler: false,
     });
     await new Promise<void>((resolve) =>
       server.httpServer.listen(0, '127.0.0.1', resolve)

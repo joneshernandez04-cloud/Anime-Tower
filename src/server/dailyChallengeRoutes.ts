@@ -1,6 +1,5 @@
 import express from 'express';
 import {
-  generateDailyChallengeDefinition,
   getCurrentUtcDateString,
   isValidUtcDateString,
 } from './dailyChallengeQuestionProvider.ts';
@@ -33,6 +32,7 @@ export interface DailyChallengeRateLimitOverrides {
   today?: RateLimitConfig;
   start?: RateLimitConfig;
   answer?: RateLimitConfig;
+  abandon?: RateLimitConfig;
   ranking?: RateLimitConfig;
 }
 
@@ -45,6 +45,8 @@ export interface MountDailyChallengeRoutesOptions {
   isProduction: boolean;
   rateLimits?: DailyChallengeRateLimitOverrides;
   getNow?: () => Date;
+  /** Optional asynchronous recovery hook invoked when today's pre-generated challenge is missing */
+  onMissingChallenge?: (challengeDate: string) => void;
 }
 
 export interface MountedDailyChallengeHandles {
@@ -76,21 +78,21 @@ function handleDailyError(
   });
 }
 
-async function getOrCreateTodayChallenge(
+/**
+ * Strictly read-only lookup for today's pre-generated challenge.
+ * NEVER creates or generates a challenge as a side effect of a player request.
+ */
+async function readTodayChallenge(
   repo: DailyChallengeRepository,
-  now: Date
-): Promise<PersistedDailyChallengeRecord> {
+  now: Date,
+  onMissingChallenge?: (challengeDate: string) => void
+): Promise<PersistedDailyChallengeRecord | null> {
   const challengeDate = getCurrentUtcDateString(now);
-  const { challenge } = await repo.getOrCreateChallenge(challengeDate, () => {
-    const generated = generateDailyChallengeDefinition({
-      challengeDate,
-      createdAt: now.toISOString(),
-    });
-    if (!generated.ok) {
-      throw new Error(generated.message);
-    }
-    return generated.definition;
-  });
+  const challenge = await repo.getChallengeByDate(challengeDate);
+  if (!challenge) {
+    onMissingChallenge?.(challengeDate);
+    return null;
+  }
   return challenge;
 }
 
@@ -128,6 +130,7 @@ export function mountDailyChallengeRoutes(
     isProduction,
     rateLimits = {},
     getNow = () => new Date(),
+    onMissingChallenge,
   } = options;
 
   const todayLimiter = new MemoryRateLimiter(
@@ -138,6 +141,9 @@ export function mountDailyChallengeRoutes(
   );
   const answerLimiter = new MemoryRateLimiter(
     rateLimits.answer ?? { windowMs: 60_000, maxRequests: 60 }
+  );
+  const abandonLimiter = new MemoryRateLimiter(
+    rateLimits.abandon ?? { windowMs: 60_000, maxRequests: 20 }
   );
   const rankingLimiter = new MemoryRateLimiter(
     rateLimits.ranking ?? { windowMs: 60_000, maxRequests: 60 }
@@ -180,10 +186,19 @@ export function mountDailyChallengeRoutes(
       try {
         const now = getNow();
         const nowMs = now.getTime();
-        const challenge = await getOrCreateTodayChallenge(
+        const challenge = await readTodayChallenge(
           dailyChallengeRepo,
-          now
+          now,
+          onMissingChallenge
         );
+        if (!challenge) {
+          res.status(503).json({
+            error:
+              'El Reto Diario de hoy aún se está preparando. Intenta de nuevo en unos momentos.',
+            code: 'DAILY_CHALLENGE_NOT_PREPARED',
+          });
+          return;
+        }
         const player = await resolveAuthenticatedPlayer(req);
         const meta = toPublicChallengeMeta(challenge);
 
@@ -249,10 +264,19 @@ export function mountDailyChallengeRoutes(
 
         const now = getNow();
         const nowMs = now.getTime();
-        const challenge = await getOrCreateTodayChallenge(
+        const challenge = await readTodayChallenge(
           dailyChallengeRepo,
-          now
+          now,
+          onMissingChallenge
         );
+        if (!challenge) {
+          res.status(503).json({
+            error:
+              'El Reto Diario de hoy aún se está preparando. Intenta de nuevo en unos momentos.',
+            code: 'DAILY_CHALLENGE_NOT_PREPARED',
+          });
+          return;
+        }
 
         const started = await dailyChallengeRepo.startOrResumeAttempt({
           playerId: player.id,
@@ -438,6 +462,97 @@ export function mountDailyChallengeRoutes(
     }
   );
 
+  /* -------------------- POST /api/daily-challenge/abandon -------------------- */
+
+  app.post(
+    '/api/daily-challenge/abandon',
+    noStore,
+    csrfGuard,
+    createRateLimitMiddleware(abandonLimiter, {
+      errorMessage: 'Demasiadas solicitudes de abandono. Espera un momento.',
+    }),
+    jsonParser,
+    async (req, res) => {
+      if (!db.isConfigured()) {
+        res.status(503).json({
+          error:
+            'La base de datos no está configurada. El Reto Diario requiere persistencia en servidor.',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+
+      try {
+        const player = await resolveAuthenticatedPlayer(req);
+        if (!player) {
+          res.status(401).json({
+            error: 'Inicia sesión para gestionar tu intento del Reto Diario.',
+            code: 'AUTH_REQUIRED',
+          });
+          return;
+        }
+
+        const body = req.body as Record<string, unknown> | undefined;
+        const attemptId =
+          body && typeof body === 'object' && !Array.isArray(body) && typeof body.attemptId === 'string'
+            ? body.attemptId.trim()
+            : '';
+
+        if (!UUID_RE.test(attemptId)) {
+          res.status(400).json({
+            verdict: 'invalid_attempt',
+            error: 'Identificador de intento inválido.',
+            code: 'INVALID_ATTEMPT_ID',
+          });
+          return;
+        }
+
+        const now = getNow();
+        const nowMs = now.getTime();
+        const outcome = await dailyChallengeRepo.abandonAttempt({
+          playerId: player.id,
+          attemptId,
+          nowMs,
+        });
+
+        if (outcome.verdict === 'invalid_attempt') {
+          res.status(404).json({
+            verdict: outcome.verdict,
+            message: outcome.message,
+            finished: false,
+            serverNow: now.toISOString(),
+          });
+          return;
+        }
+
+        if (outcome.verdict === 'attempt_finished') {
+          res.status(409).json({
+            verdict: outcome.verdict,
+            message: outcome.message,
+            finished: true,
+            serverNow: now.toISOString(),
+            attempt: outcome.attempt
+              ? toPublicAttemptDTO(outcome.attempt, nowMs)
+              : null,
+          });
+          return;
+        }
+
+        res.json({
+          verdict: outcome.verdict,
+          message: outcome.message,
+          finished: true,
+          serverNow: now.toISOString(),
+          attempt: outcome.attempt
+            ? toPublicAttemptDTO(outcome.attempt, nowMs)
+            : null,
+        });
+      } catch (error) {
+        handleDailyError('/api/daily-challenge/abandon error', error, res);
+      }
+    }
+  );
+
   /* -------------------- GET /api/daily-challenge/ranking -------------------- */
 
   app.get(
@@ -482,7 +597,10 @@ export function mountDailyChallengeRoutes(
         }
 
         if (targetDate === todayUtc) {
-          await getOrCreateTodayChallenge(dailyChallengeRepo, now);
+          const existsToday = await dailyChallengeRepo.hasChallengeForDate(todayUtc);
+          if (!existsToday) {
+            onMissingChallenge?.(todayUtc);
+          }
         }
 
         const player = await resolveAuthenticatedPlayer(req);
@@ -503,7 +621,7 @@ export function mountDailyChallengeRoutes(
   );
 
   return {
-    limiters: [todayLimiter, startLimiter, answerLimiter, rankingLimiter],
+    limiters: [todayLimiter, startLimiter, answerLimiter, abandonLimiter, rankingLimiter],
     repo: dailyChallengeRepo,
   };
 }

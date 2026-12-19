@@ -131,6 +131,20 @@ export type StartAttemptResult =
       readonly attempt: PersistedDailyChallengeAttempt;
     };
 
+export type AbandonAttemptVerdict =
+  | 'abandoned'
+  | 'already_abandoned'
+  | 'expired'
+  | 'attempt_finished'
+  | 'invalid_attempt';
+
+export interface AbandonAttemptOutcome {
+  readonly verdict: AbandonAttemptVerdict;
+  readonly message: string;
+  readonly attempt?: PersistedDailyChallengeAttempt;
+  readonly finished: boolean;
+}
+
 export type SubmitAnswerVerdict =
   | 'correct'
   | 'incorrect'
@@ -897,6 +911,106 @@ export class DailyChallengeRepository {
         nextQuestion,
         finished: isFinalFloor,
         acceptedAnswerName: verdict.canonicalAnswer,
+      };
+    });
+  }
+
+  /**
+   * Authoritatively marks an active attempt as `abandoned` inside a row-locked transaction.
+   * - Idempotent if already `abandoned`.
+   * - Expires as `timeout` if `nowMs >= floorEndsAtMs`.
+   * - Never overwrites `completed`, `failed`, or `timeout`.
+   */
+  public async abandonAttempt(params: {
+    playerId: string;
+    attemptId: string;
+    nowMs?: number;
+  }): Promise<AbandonAttemptOutcome> {
+    const { playerId, attemptId } = params;
+    const nowMs = params.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    return this.db.withTransaction(async (tx) => {
+      const attemptRes = await tx.query<DailyChallengeAttemptRow>(
+        `
+        SELECT
+          id, daily_challenge_id, player_id, challenge_date, status,
+          current_floor, floors_completed, total_time_ms,
+          used_canonical_ids, used_answers_display, floor_results,
+          floor_started_at, floor_ends_at, started_at, finished_at
+        FROM daily_challenge_attempts
+        WHERE id = $1
+        FOR UPDATE
+        `,
+        [attemptId]
+      );
+
+      if (attemptRes.rows.length === 0) {
+        return {
+          verdict: 'invalid_attempt',
+          message: 'Intento no encontrado.',
+          finished: false,
+        };
+      }
+
+      const attempt = mapAttemptRow(attemptRes.rows[0]);
+      if (attempt.playerId !== playerId) {
+        return {
+          verdict: 'invalid_attempt',
+          message: 'No tienes permiso para acceder a este intento.',
+          finished: false,
+        };
+      }
+
+      if (attempt.status === 'abandoned') {
+        return {
+          verdict: 'already_abandoned',
+          message: 'El intento ya estaba abandonado.',
+          attempt,
+          finished: true,
+        };
+      }
+
+      if (attempt.status !== 'in_progress') {
+        return {
+          verdict: 'attempt_finished',
+          message: 'Este intento ya ha finalizado.',
+          attempt,
+          finished: true,
+        };
+      }
+
+      if (nowMs >= Date.parse(attempt.floorEndsAt)) {
+        const expiredAttempt = await this.expireAttemptInTx(tx, attempt, nowMs);
+        return {
+          verdict: 'expired',
+          message: 'El tiempo del piso ya se había agotado.',
+          attempt: expiredAttempt,
+          finished: true,
+        };
+      }
+
+      const updatedRes = await tx.query<DailyChallengeAttemptRow>(
+        `
+        UPDATE daily_challenge_attempts
+        SET
+          status = 'abandoned',
+          finished_at = $2::timestamptz
+        WHERE id = $1
+        RETURNING
+          id, daily_challenge_id, player_id, challenge_date, status,
+          current_floor, floors_completed, total_time_ms,
+          used_canonical_ids, used_answers_display, floor_results,
+          floor_started_at, floor_ends_at, started_at, finished_at
+        `,
+        [attempt.id, nowIso]
+      );
+
+      return {
+        verdict: 'abandoned',
+        message: 'Te rendiste en el Reto Diario. Tu intento quedó cerrado y no entra en el ranking.',
+        attempt: mapAttemptRow(updatedRes.rows[0]),
+        finished: true,
       };
     });
   }

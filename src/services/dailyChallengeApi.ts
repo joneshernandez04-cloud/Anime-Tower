@@ -198,6 +198,43 @@ export async function fetchDailyChallengeRanking(
   return data as DailyChallengeRankingResponse;
 }
 
+export interface DailyChallengeAbandonResponse {
+  verdict:
+    | 'abandoned'
+    | 'already_abandoned'
+    | 'expired'
+    | 'attempt_finished'
+    | 'invalid_attempt';
+  message: string;
+  finished: boolean;
+  serverNow: string;
+  attempt: DailyChallengeAttemptDTO | null;
+}
+
+export async function abandonDailyChallengeAttempt(
+  attemptId: string
+): Promise<DailyChallengeAbandonResponse> {
+  const res = await fetch('/api/daily-challenge/abandon', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ attemptId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new DailyChallengeApiError(
+      data.message || data.error || 'No se pudo abandonar el intento.',
+      res.status,
+      data.code || data.verdict || 'REQUEST_FAILED',
+      data.attempt ?? null
+    );
+  }
+  return data as DailyChallengeAbandonResponse;
+}
+
 export async function submitDailyChallengeAnswer(params: {
   attemptId: string;
   floor: number;
