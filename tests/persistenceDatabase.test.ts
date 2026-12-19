@@ -123,6 +123,7 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
       '009_username_identity.sql',
       '010_online_rewards.sql',
       '011_daily_challenge.sql',
+      '012_tournaments.sql',
     ]);
     expect(first.skipped).toEqual([]);
 
@@ -141,6 +142,7 @@ describe('PostgreSQL connection layer, migrations & degraded mode', () => {
       '009_username_identity.sql',
       '010_online_rewards.sql',
       '011_daily_challenge.sql',
+      '012_tournaments.sql',
     ]);
 
     // Verify all expected relational tables exist

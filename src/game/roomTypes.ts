@@ -428,6 +428,32 @@ export type ClientRoomMessage =
       accept: boolean;
     }
   | {
+      type: 'tournament:create';
+      topicId: string;
+      towerId?: string;
+      maxPlayers: 8 | 16 | 32;
+    }
+  | {
+      type: 'tournament:join';
+      code: string;
+    }
+  | {
+      type: 'tournament:leave';
+      tournamentId: string;
+    }
+  | {
+      type: 'tournament:start';
+      tournamentId: string;
+    }
+  | {
+      type: 'tournament:spectate';
+      code: string;
+    }
+  | {
+      type: 'tournament:sync';
+      tournamentId: string;
+    }
+  | {
       type: 'ping';
     };
 
@@ -466,6 +492,27 @@ export type ServerRoomMessage =
       status: 'accepted' | 'invalid' | 'duplicate_self' | 'error';
       message: string;
       canonicalAnswer?: string;
+    }
+  | {
+      type: 'tournament:state';
+      state: unknown;
+    }
+  | {
+      type: 'tournament:match-assigned';
+      tournamentId: string;
+      matchId: string;
+      roundNumber: number;
+      roomCode: string;
+    }
+  | {
+      type: 'tournament:round-advanced';
+      tournamentId: string;
+      roundNumber: number;
+    }
+  | {
+      type: 'tournament:error';
+      code?: string;
+      message: string;
     }
   | {
       type: 'pong';

@@ -1025,6 +1025,12 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
     'playerToken',
     'accept',
   ]),
+  'tournament:create': new Set(['type', 'topicId', 'towerId', 'maxPlayers']),
+  'tournament:join': new Set(['type', 'code']),
+  'tournament:leave': new Set(['type', 'tournamentId']),
+  'tournament:start': new Set(['type', 'tournamentId']),
+  'tournament:spectate': new Set(['type', 'code']),
+  'tournament:sync': new Set(['type', 'tournamentId']),
 };
 
 function isBoundedString(
@@ -1416,6 +1422,91 @@ export function parseAndValidateWsMessage(
           type: 'rush:rematch-vote',
           ...auth.value,
           accept: parsed.accept,
+        },
+      };
+    }
+
+    case 'tournament:create': {
+      if (!isBoundedString(parsed.topicId, 1, 80)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Temática de torneo inválida.',
+        };
+      }
+      if (
+        parsed.towerId !== undefined &&
+        !isBoundedString(parsed.towerId, 1, 80)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Torre de torneo inválida.',
+        };
+      }
+      if (
+        parsed.maxPlayers !== 8 &&
+        parsed.maxPlayers !== 16 &&
+        parsed.maxPlayers !== 32
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Capacidad de torneo inválida (8, 16 o 32).',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'tournament:create',
+          topicId: parsed.topicId.trim(),
+          towerId:
+            typeof parsed.towerId === 'string'
+              ? parsed.towerId.trim()
+              : undefined,
+          maxPlayers: parsed.maxPlayers,
+        },
+      };
+    }
+
+    case 'tournament:join':
+    case 'tournament:spectate': {
+      if (!isBoundedString(parsed.code, 4, 16)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Código de torneo inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: msgType,
+          code: parsed.code.trim().toUpperCase(),
+        },
+      };
+    }
+
+    case 'tournament:leave':
+    case 'tournament:start':
+    case 'tournament:sync': {
+      if (!isBoundedString(parsed.tournamentId, 8, 80)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Identificador de torneo inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: msgType,
+          tournamentId: parsed.tournamentId.trim(),
         },
       };
     }

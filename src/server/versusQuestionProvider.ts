@@ -182,6 +182,44 @@ export interface VersusQuestionQueueOptions {
   generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
   aiQuestionBankIndex?: AiQuestionBankIndex;
   onAiBankQuestionServed?: (info: { topicId: string; questionKey: string }) => void;
+  /**
+   * Optional frozen question packet shared by all matches of a tournament round.
+   * Each instance receives a defensive deep clone and maintains its own cursor.
+   */
+  preloadedQuestions?: readonly TowerQuestion[];
+  /**
+   * Optional deterministic seed for a tournament round. When set, every match in
+   * that round receives the exact same Sudden Death fallback sequence with an
+   * independent cursor and zero redundant per-table Gemini calls.
+   */
+  tournamentRoundSeed?: string;
+}
+
+function createSeededPrng(seedText: string): () => number {
+  const hash = crypto.createHash('sha256').update(seedText, 'utf8').digest();
+  let state = hash.readUInt32LE(0);
+  // Mulberry32 deterministic 32-bit PRNG (never uses Math.random()).
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function seededShuffle<T>(items: readonly T[], rng: () => number): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function cloneQuestion(q: TowerQuestion): TowerQuestion {
+  return structuredClone(q);
 }
 
 /**
@@ -205,6 +243,11 @@ export class VersusInfiniteQuestionQueue {
     questionKey: string;
   }) => void;
   private seedFloor1To3: TowerQuestion[] = [];
+  private preloadedQuestions: TowerQuestion[] = [];
+  private preloadedCursor = 0;
+  private tournamentRoundSeed: string | null = null;
+  private deterministicSuddenDeathPool: TowerQuestion[] = [];
+  private suddenDeathCursor = 0;
   private upcomingQueue: TowerQuestion[] = [];
   private askedQuestionsHistory: TowerQuestion[] = [];
   private recentPrompts: string[];
@@ -222,16 +265,44 @@ export class VersusInfiniteQuestionQueue {
       options.generateInfiniteNext ?? generateInfiniteNextQuestionsWithAI;
     this.aiQuestionBankIndex = options.aiQuestionBankIndex;
     this.onAiBankQuestionServed = options.onAiBankQuestionServed;
+    this.tournamentRoundSeed =
+      typeof options.tournamentRoundSeed === 'string' &&
+      options.tournamentRoundSeed.trim().length > 0
+        ? options.tournamentRoundSeed.trim()
+        : null;
 
-    const { seedQuestions } = buildInfiniteSeedQuestions(
-      this.topicId,
-      this.recentPrompts
-    );
-    this.seedFloor1To3 = seedQuestions.filter((q) => q.level <= 3);
-    this.recentPrompts = [
-      ...this.recentPrompts,
-      ...this.seedFloor1To3.map((q) => q.prompt),
-    ].slice(-24);
+    if (options.preloadedQuestions && options.preloadedQuestions.length > 0) {
+      this.preloadedQuestions = options.preloadedQuestions.map(cloneQuestion);
+      this.seedFloor1To3 = this.preloadedQuestions.slice(0, 3).map(cloneQuestion);
+      this.recentPrompts = [
+        ...this.recentPrompts,
+        ...this.seedFloor1To3.map((q) => q.prompt),
+      ].slice(-24);
+    } else {
+      const { seedQuestions } = buildInfiniteSeedQuestions(
+        this.topicId,
+        this.recentPrompts
+      );
+      this.seedFloor1To3 = seedQuestions.filter((q) => q.level <= 3);
+      this.recentPrompts = [
+        ...this.recentPrompts,
+        ...this.seedFloor1To3.map((q) => q.prompt),
+      ].slice(-24);
+    }
+
+    if (this.tournamentRoundSeed) {
+      const rng = createSeededPrng(`${this.tournamentRoundSeed}:${this.topicId}:sd`);
+      const pool = getThematicQuestionPool(this.topicId);
+      const sourcePool =
+        pool.length > 0
+          ? pool
+          : this.preloadedQuestions.length > 0
+            ? this.preloadedQuestions
+            : this.seedFloor1To3;
+      this.deterministicSuddenDeathPool = seededShuffle(sourcePool, rng).map(
+        cloneQuestion
+      );
+    }
   }
 
   public dispose(): void {
@@ -303,8 +374,21 @@ export class VersusInfiniteQuestionQueue {
 
     let candidate: TowerQuestion | undefined;
 
+    // 0. Tournament preloaded frozen packet (independent cursor per table)
+    if (!params.isSuddenDeath && this.preloadedQuestions.length > 0 && this.preloadedCursor < this.preloadedQuestions.length) {
+      candidate = cloneQuestion(this.preloadedQuestions[this.preloadedCursor]);
+      this.preloadedCursor += 1;
+    }
+
+    // 0.5. Tournament deterministic Sudden Death sequence (identical order per roundSeed, independent cursor per table)
+    if (!candidate && params.isSuddenDeath && this.deterministicSuddenDeathPool.length > 0) {
+      const idx = this.suddenDeathCursor % this.deterministicSuddenDeathPool.length;
+      this.suddenDeathCursor += 1;
+      candidate = cloneQuestion(this.deterministicSuddenDeathPool[idx]);
+    }
+
     // 1. Floors 1–3: initial curated seed
-    if (!params.isSuddenDeath && targetLevel <= 3) {
+    if (!candidate && !params.isSuddenDeath && targetLevel <= 3) {
       const seedCandidate = this.seedFloor1To3.find(
         (q) =>
           q.level === targetLevel &&
@@ -458,7 +542,7 @@ export class VersusInfiniteQuestionQueue {
     globalUsedAnswers: readonly UsedAnswerRecord[],
     isSuddenDeath = false
   ): void {
-    if (this.disposed || !this.useAi) return;
+    if (this.disposed || !this.useAi || this.tournamentRoundSeed !== null) return;
     if (!isSuddenDeath && currentFloor < 6) return;
 
     this.latestFloor = currentFloor;

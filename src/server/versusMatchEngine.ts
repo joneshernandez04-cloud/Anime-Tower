@@ -119,6 +119,13 @@ export interface VersusMatchEngineOptions {
   generateInfiniteNext?: typeof generateInfiniteNextQuestionsWithAI;
   aiQuestionBankIndex?: AiQuestionBankIndex;
   onAiBankQuestionServed?: (info: { topicId: string; questionKey: string }) => void;
+  /**
+   * Maximum Sudden Death rounds before declaring a tie (rule T3.5).
+   * - Omitted / undefined: 3 (default for normal Versus Online).
+   * - Positive integer: custom cap.
+   * - null: unlimited Sudden Death (used exclusively by Online Tournaments).
+   */
+  maxSuddenDeathRounds?: number | null;
   questionQueue?: VersusInfiniteQuestionQueue;
   callbacks: VersusEngineCallbacks;
 }
@@ -146,6 +153,7 @@ export class VersusMatchEngine {
   private readonly revealDurationOverrideMs: number | null;
   private readonly rematchDurationMs: number | null;
   private readonly maxLatencyCompensationMs: number;
+  private readonly maxSuddenDeathRounds: number | null;
   private readonly matchKey: string | null;
   private readonly getDynamicAliasesForTopic?: (
     topicId: string
@@ -207,6 +215,20 @@ export class VersusMatchEngine {
       0,
       options.maxLatencyCompensationMs ?? MAX_VERSUS_LATENCY_COMPENSATION_MS
     );
+    if (options.maxSuddenDeathRounds === undefined) {
+      this.maxSuddenDeathRounds = 3;
+    } else if (options.maxSuddenDeathRounds === null) {
+      this.maxSuddenDeathRounds = null;
+    } else if (
+      Number.isInteger(options.maxSuddenDeathRounds) &&
+      options.maxSuddenDeathRounds >= 1
+    ) {
+      this.maxSuddenDeathRounds = options.maxSuddenDeathRounds;
+    } else {
+      throw new Error(
+        `Invalid maxSuddenDeathRounds: expected positive integer or null (got ${String(options.maxSuddenDeathRounds)}).`
+      );
+    }
     this.matchKey = options.matchKey ?? null;
     this.getDynamicAliasesForTopic = options.getDynamicAliasesForTopic;
     this.onQuestionAnalytics = options.onQuestionAnalytics;
@@ -1132,10 +1154,11 @@ export class VersusMatchEngine {
       isSuddenDeath: this.isSuddenDeath,
     });
 
-    // T3.5: Sudden Death is capped at 3 rounds maximum. If still tied after SD round 3, declare EMPATE.
+    // T3.5: Sudden Death is capped at maxSuddenDeathRounds (default 3; null = unlimited for tournaments).
     const reachedSuddenDeathCap =
       this.isSuddenDeath &&
-      this.suddenDeathRound >= 3 &&
+      this.maxSuddenDeathRounds !== null &&
+      this.suddenDeathRound >= this.maxSuddenDeathRounds &&
       !rawEvaluation.matchFinished;
 
     const evaluation = reachedSuddenDeathCap

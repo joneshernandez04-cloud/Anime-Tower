@@ -35,6 +35,14 @@ export interface RoomClientListeners {
   ) => void;
   onReconnectingChange?: (reconnecting: boolean) => void;
   onWakeupStateChange?: (state: ServerWakeupState) => void;
+  onTournamentState?: (state: unknown) => void;
+  onTournamentMatchAssigned?: (
+    assignment: Extract<ServerRoomMessage, { type: 'tournament:match-assigned' }>
+  ) => void;
+  onTournamentRoundAdvanced?: (
+    event: Extract<ServerRoomMessage, { type: 'tournament:round-advanced' }>
+  ) => void;
+  onTournamentError?: (message: string, code?: string) => void;
 }
 
 const COLD_START_HINT_DELAY_MS = 3_000;
@@ -181,6 +189,18 @@ export class OnlineRoomClient {
           break;
         case 'rush:answer-feedback':
           this.listeners.onTowerRushAnswerFeedback?.(msg);
+          break;
+        case 'tournament:state':
+          this.listeners.onTournamentState?.(msg.state);
+          break;
+        case 'tournament:match-assigned':
+          this.listeners.onTournamentMatchAssigned?.(msg);
+          break;
+        case 'tournament:round-advanced':
+          this.listeners.onTournamentRoundAdvanced?.(msg);
+          break;
+        case 'tournament:error':
+          this.listeners.onTournamentError?.(msg.message, msg.code);
           break;
       }
     });
@@ -329,6 +349,54 @@ export class OnlineRoomClient {
       type: 'versus:rematch-vote',
       ...this.credentials,
       accept,
+    });
+  }
+
+  public createTournament(params: {
+    topicId: string;
+    towerId?: string;
+    maxPlayers: 8 | 16;
+  }): void {
+    this.send({
+      type: 'tournament:create',
+      topicId: params.topicId,
+      ...(params.towerId ? { towerId: params.towerId } : {}),
+      maxPlayers: params.maxPlayers,
+    });
+  }
+
+  public joinTournament(code: string): void {
+    this.send({
+      type: 'tournament:join',
+      code: code.trim().toUpperCase(),
+    });
+  }
+
+  public leaveTournament(tournamentId: string): void {
+    this.send({
+      type: 'tournament:leave',
+      tournamentId,
+    });
+  }
+
+  public startTournament(tournamentId: string): void {
+    this.send({
+      type: 'tournament:start',
+      tournamentId,
+    });
+  }
+
+  public spectateTournament(code: string): void {
+    this.send({
+      type: 'tournament:spectate',
+      code: code.trim().toUpperCase(),
+    });
+  }
+
+  public syncTournament(tournamentId: string): void {
+    this.send({
+      type: 'tournament:sync',
+      tournamentId,
     });
   }
 

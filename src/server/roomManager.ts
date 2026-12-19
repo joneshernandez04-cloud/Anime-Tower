@@ -52,7 +52,7 @@ import {
 } from './towerRushMatchEngine.ts';
 import { prepareTowerRushSequence } from './towerRushQuestionProvider.ts';
 import { VersusMatchEngine } from './versusMatchEngine.ts';
-import type { VersusInfiniteQuestionQueue } from './versusQuestionProvider.ts';
+import { VersusInfiniteQuestionQueue } from './versusQuestionProvider.ts';
 import type {
   RoulettePoolFilter,
   SurvivalSeatSlot,
@@ -74,6 +74,24 @@ import type { OnlineOutcomeStatus } from '../game/economyRules.ts';
 import type { ServerVerifiedMatchInput } from './db/matchRepository.ts';
 import type { UpsertRoomSnapshotInput } from './db/roomSnapshotRepository.ts';
 import { logServerWarn, safeSecretEquals } from './security/safeLogger.ts';
+
+export interface TournamentRoomContext {
+  readonly tournamentId: string;
+  readonly matchId: string;
+  readonly roundNumber: number;
+  readonly allowedPlayerIds: readonly [string, string];
+  readonly preloadedQuestions: readonly TowerQuestion[];
+  readonly roundSeed: string;
+  readonly onMatchFinished?: (params: {
+    tournamentId: string;
+    matchId: string;
+    roundNumber: number;
+    isTie: boolean;
+    winnerAccountPlayerId: string | null;
+    loserAccountPlayerId: string | null;
+    finishReason: 'versus_win' | 'forfeit';
+  }) => void;
+}
 
 export interface RoomSocketLike {
   readyState: number;
@@ -159,6 +177,9 @@ interface InternalRoom {
   result: OnlineRoomResult | null;
   versusEngine: VersusMatchEngine | null;
   towerRushEngine: TowerRushMatchEngine | null;
+  tournamentContext?: TournamentRoomContext | null;
+  tournamentStarted?: boolean;
+  tournamentReleaseTimer?: ReturnType<typeof setTimeout> | null;
   prepareSeq: number;
   lastActivityAt: number;
   turnTimer: ReturnType<typeof setTimeout> | null;
@@ -244,6 +265,7 @@ function getDecisiveValidAnswers(
 
 export class RoomManager {
   private readonly rooms = new Map<string, InternalRoom>();
+  private readonly tournamentMatchRooms = new Map<string, string>();
   private readonly socketMembership = new Map<
     RoomSocketLike,
     { code: string; playerId: string }
@@ -317,10 +339,15 @@ export class RoomManager {
       this.clearRoomTimers(room);
       room.versusEngine?.dispose();
       room.versusEngine = null;
+      if (room.tournamentReleaseTimer) {
+        clearTimeout(room.tournamentReleaseTimer);
+        room.tournamentReleaseTimer = null;
+      }
       room.towerRushEngine?.dispose();
       room.towerRushEngine = null;
     }
     this.rooms.clear();
+    this.tournamentMatchRooms.clear();
     this.socketMembership.clear();
   }
 
@@ -346,6 +373,222 @@ export class RoomManager {
     return this.rooms.size;
   }
 
+  public hasLiveTournamentMatch(matchId: string): boolean {
+    const code = this.tournamentMatchRooms.get(matchId);
+    if (!code) return false;
+    const room = this.rooms.get(code);
+    return Boolean(room && room.versusEngine && room.tournamentStarted);
+  }
+
+  public getTournamentRoomMeta(
+    rawCode: string
+  ): { tournamentId: string; matchId: string; roundNumber: number } | null {
+    const code = normalizeRoomCode(rawCode);
+    const room = this.rooms.get(code);
+    if (!room?.tournamentContext) return null;
+    return {
+      tournamentId: room.tournamentContext.tournamentId,
+      matchId: room.tournamentContext.matchId,
+      roundNumber: room.tournamentContext.roundNumber,
+    };
+  }
+
+  /**
+   * Idempotently reserves an isolated 2-player Versus room for a tournament match.
+   * Never alters getMaxPlayersForMode() or conventional room limits.
+   */
+  public reserveTournamentMatchRoom(
+    context: TournamentRoomContext & {
+      topicId: string;
+      towerId?: string | null;
+    }
+  ): { roomCode: string; reused: boolean } {
+    const existingCode = this.tournamentMatchRooms.get(context.matchId);
+    if (existingCode) {
+      const existing = this.rooms.get(existingCode);
+      if (existing) {
+        return { roomCode: existing.code, reused: true };
+      }
+      this.tournamentMatchRooms.delete(context.matchId);
+    }
+
+    const topic = getTopicById(context.topicId);
+    if (!topic) {
+      throw new Error(`Invalid tournament topicId: "${context.topicId}".`);
+    }
+
+    const code = this.generateUniqueCode();
+    const resolvedTowerId =
+      context.towerId && isValidTowerId(context.towerId)
+        ? context.towerId
+        : getDefaultTowerIdForTopic(topic.id);
+
+    const now = Date.now();
+    const room: InternalRoom = {
+      roomId: `tm_${crypto.randomBytes(8).toString('hex')}`,
+      code,
+      mode: 'versus',
+      phase: 'lobby',
+      hostPlayerId: '',
+      players: [],
+      departedPlayers: [],
+      matchStartedAt: null,
+      seriesMatchesPlayed: 0,
+      topicMode: 'manual',
+      selectedTopicId: topic.id,
+      selectedTowerId: resolvedTowerId,
+      towerOverriddenByHost: Boolean(context.towerId),
+      towerFloors: 7,
+      poolFilter: 'all',
+      initialLives: 3,
+      roundNumber: 0,
+      currentTopicId: topic.id,
+      currentTopicName: topic.name,
+      activePlayerId: null,
+      activeFloorNumber: 1,
+      questionQueue: [],
+      currentQuestion: null,
+      usedAnswers: [],
+      publicUsedAnswers: [],
+      floors: [],
+      playedTopicIds: [topic.id],
+      towerHistory: [],
+      eliminationCount: 0,
+      turnEndsAt: null,
+      remainingMsWhileValidating: null,
+      introEndsAt: null,
+      introSource: 'manual',
+      isValidating: false,
+      isTransitioning: false,
+      ascendingLevel: null,
+      feedback: null,
+      feedbackCounter: 0,
+      roulette: null,
+      result: null,
+      versusEngine: null,
+      towerRushEngine: null,
+      tournamentContext: {
+        tournamentId: context.tournamentId,
+        matchId: context.matchId,
+        roundNumber: context.roundNumber,
+        allowedPlayerIds: [...context.allowedPlayerIds] as [string, string],
+        preloadedQuestions: context.preloadedQuestions.map((q) => structuredClone(q)),
+        roundSeed: context.roundSeed,
+        onMatchFinished: context.onMatchFinished,
+      },
+      tournamentStarted: false,
+      tournamentReleaseTimer: null,
+      prepareSeq: 0,
+      lastActivityAt: now,
+      turnTimer: null,
+      phaseTimer: null,
+      prefetchingFloor: null,
+      recentPromptsByTopic: new Map(),
+    };
+
+    this.rooms.set(code, room);
+    this.tournamentMatchRooms.set(context.matchId, code);
+    return { roomCode: code, reused: false };
+  }
+
+  /**
+   * Starts multiple tournament Versus rooms simultaneously using the same logical startAtMs.
+   * Idempotent per matchId; never fails the entire batch if one room cannot start.
+   */
+  public startTournamentMatchesSimultaneously(
+    params: ReadonlyArray<{
+      readonly tournamentId: string;
+      readonly matchId: string;
+      readonly roomCode: string;
+      readonly startAtMs: number;
+    }>
+  ): { failedMatchIds: string[] } {
+    const failedMatchIds: string[] = [];
+    for (const item of params) {
+      const room = this.rooms.get(item.roomCode);
+      if (
+        !room ||
+        !room.tournamentContext ||
+        room.tournamentContext.matchId !== item.matchId ||
+        room.players.length < 2
+      ) {
+        failedMatchIds.push(item.matchId);
+        continue;
+      }
+      if (room.tournamentStarted) {
+        continue;
+      }
+      const topic = getTopicById(room.selectedTopicId ?? '');
+      if (!topic) {
+        failedMatchIds.push(item.matchId);
+        continue;
+      }
+      if (!room.hostPlayerId && room.players[0]) {
+        room.hostPlayerId = room.players[0].id;
+        room.players[0].isHost = true;
+      }
+      this.startVersusEngineMatch(room, topic, 'manual');
+      if (!room.versusEngine) {
+        failedMatchIds.push(item.matchId);
+        continue;
+      }
+      room.tournamentStarted = true;
+      room.matchStartedAt = item.startAtMs;
+      room.lastActivityAt = Date.now();
+    }
+    return { failedMatchIds };
+  }
+
+  /**
+   * Releases a finished tournament match room after preserving VersusPodiumView
+   * for a grace period (default 15s). Never modifies tournament subscriptions.
+   */
+  public releaseTournamentMatchRoom(
+    params: {
+      tournamentId: string;
+      matchId: string;
+      roomCode: string | null;
+      graceMs?: number;
+    }
+  ): void {
+    const code = params.roomCode ?? this.tournamentMatchRooms.get(params.matchId) ?? null;
+    if (!code) return;
+    const room = this.rooms.get(code);
+    if (!room) {
+      this.tournamentMatchRooms.delete(params.matchId);
+      return;
+    }
+    if (room.tournamentReleaseTimer) return;
+
+    const graceMs = Math.max(0, params.graceMs ?? 15_000);
+    const cleanup = () => {
+      room.tournamentReleaseTimer = null;
+      room.versusEngine?.dispose();
+      room.versusEngine = null;
+      this.clearRoomTimers(room);
+      for (const p of room.players) {
+        if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+        if (p.socket) {
+          const mem = this.socketMembership.get(p.socket);
+          if (mem && mem.code === code) {
+            this.socketMembership.delete(p.socket);
+          }
+        }
+      }
+      this.rooms.delete(code);
+      this.tournamentMatchRooms.delete(params.matchId);
+    };
+
+    if (graceMs === 0 || room.phase !== 'finished') {
+      cleanup();
+    } else {
+      room.tournamentReleaseTimer = setTimeout(cleanup, graceMs);
+      if (typeof room.tournamentReleaseTimer.unref === 'function') {
+        room.tournamentReleaseTimer.unref();
+      }
+    }
+  }
+
   public isSocketInRoom(socket: RoomSocketLike): boolean {
     return this.socketMembership.has(socket);
   }
@@ -359,7 +602,7 @@ export class RoomManager {
     if (!room) {
       return { exists: false, code };
     }
-    const maxPlayers = getMaxPlayersForMode(room.mode);
+    const maxPlayers = room.tournamentContext ? 2 : getMaxPlayersForMode(room.mode);
     const host = room.players.find((p) => p.id === room.hostPlayerId);
     return {
       exists: true,
@@ -596,6 +839,47 @@ export class RoomManager {
       return null;
     }
 
+    if (room.tournamentContext) {
+      if (
+        !params.accountPlayerId ||
+        !room.tournamentContext.allowedPlayerIds.includes(params.accountPlayerId)
+      ) {
+        this.send(socket, {
+          type: 'room:error',
+          code: 'FORBIDDEN',
+          message: 'No tienes permiso para entrar en esta mesa del torneo.',
+        });
+        return null;
+      }
+      const existingTournamentPlayer = room.players.find(
+        (p) => p.accountPlayerId === params.accountPlayerId
+      );
+      if (existingTournamentPlayer) {
+        this.rejoinRoom(
+          {
+            code: room.code,
+            playerId: existingTournamentPlayer.id,
+            playerToken: existingTournamentPlayer.token,
+          },
+          socket
+        );
+        return {
+          code: room.code,
+          playerId: existingTournamentPlayer.id,
+          playerToken: existingTournamentPlayer.token,
+          state: this.serializeRoom(room, existingTournamentPlayer.id),
+        };
+      }
+      if (room.players.length >= 2) {
+        this.send(socket, {
+          type: 'room:error',
+          code: 'ROOM_FULL',
+          message: 'Esta mesa del torneo ya tiene a sus 2 participantes.',
+        });
+        return null;
+      }
+    }
+
     if (room.phase !== 'lobby') {
       this.send(socket, {
         type: 'room:error',
@@ -605,7 +889,7 @@ export class RoomManager {
       return null;
     }
 
-    const maxPlayers = getMaxPlayersForMode(room.mode);
+    const maxPlayers = room.tournamentContext ? 2 : getMaxPlayersForMode(room.mode);
     if (room.players.length >= maxPlayers) {
       this.send(socket, {
         type: 'room:error',
@@ -678,7 +962,12 @@ export class RoomManager {
   }
 
   public rejoinRoom(
-    params: { code: string; playerId: string; playerToken: string },
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      accountPlayerId?: string | null;
+    },
     socket: RoomSocketLike
   ): boolean {
     const code = normalizeRoomCode(params.code);
@@ -706,6 +995,22 @@ export class RoomManager {
         message: 'No se pudo verificar tu sesión en esta sala.',
       });
       return false;
+    }
+
+    if (room.tournamentContext) {
+      if (
+        !player.accountPlayerId ||
+        !room.tournamentContext.allowedPlayerIds.includes(player.accountPlayerId) ||
+        (params.accountPlayerId !== undefined &&
+          params.accountPlayerId !== player.accountPlayerId)
+      ) {
+        this.send(socket, {
+          type: 'room:error',
+          code: 'FORBIDDEN',
+          message: 'No tienes permiso para reconectarte a esta mesa del torneo.',
+        });
+        return false;
+      }
     }
 
     // If this socket is currently attached to another room/player, detach cleanly first
@@ -789,6 +1094,7 @@ export class RoomManager {
       });
       return false;
     }
+
     if (room.phase !== 'lobby') {
       this.send(socket, {
         type: 'room:error',
@@ -954,6 +1260,14 @@ export class RoomManager {
   ): boolean {
     const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
     if (!auth) return false;
+    if (auth.room.tournamentContext) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'FORBIDDEN',
+        message: 'Las revanchas no están permitidas en salas de torneo.',
+      });
+      return false;
+    }
     if (auth.room.mode === 'versus' || auth.room.mode === 'tower-rush') {
       this.send(socket, {
         type: 'room:error',
@@ -972,6 +1286,15 @@ export class RoomManager {
     const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
     if (!auth) return false;
     const { room, player } = auth;
+
+    if (room.tournamentContext) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'FORBIDDEN',
+        message: 'No se puede regresar al lobby en una sala de torneo.',
+      });
+      return false;
+    }
 
     if (room.mode !== 'tower-rush' && !player.isHost) {
       this.send(socket, {
@@ -3130,13 +3453,14 @@ export class RoomManager {
     const engine = new VersusMatchEngine({
       topicId: topic.id,
       topicName: topic.name,
-      useAi: this.options.useAi,
+      useAi: room.tournamentContext ? false : this.options.useAi,
       recentPrompts: room.recentPromptsByTopic.get(topic.id) ?? [],
       introDurationMs: this.options.introDurationMs ?? 7_220,
       roundDurationMs: this.options.versusRoundDurationMs,
       revealDurationMs: this.options.versusRevealDurationMs,
       rematchDurationMs: this.options.versusRematchDurationMs,
       maxLatencyCompensationMs: this.options.versusMaxLatencyCompensationMs,
+      maxSuddenDeathRounds: room.tournamentContext ? null : undefined,
       matchKey: `online:${room.roomId}:s${room.seriesMatchesPlayed}`,
       getDynamicAliasesForTopic: this.options.getDynamicAliasesForTopic,
       onQuestionAnalytics: this.options.onQuestionAnalytics,
@@ -3145,7 +3469,14 @@ export class RoomManager {
       generateInfiniteNext: this.options.generateInfiniteNext,
       aiQuestionBankIndex: this.options.aiQuestionBankIndex,
       onAiBankQuestionServed: this.options.onAiBankQuestionServed,
-      questionQueue: this.options.versusQuestionQueue,
+      questionQueue: room.tournamentContext
+        ? new VersusInfiniteQuestionQueue({
+            topicId: topic.id,
+            useAi: false,
+            preloadedQuestions: room.tournamentContext.preloadedQuestions,
+            tournamentRoundSeed: room.tournamentContext.roundSeed,
+          })
+        : this.options.versusQuestionQueue,
       callbacks: {
         onMatchStarted: () => {
           room.matchStartedAt = Date.now();
@@ -3199,6 +3530,23 @@ export class RoomManager {
             decisiveFloor,
             roundNumber
           );
+          if (room.tournamentContext?.onMatchFinished) {
+            const winnerPlayer = winnerId
+              ? room.players.find((p) => p.id === winnerId)
+              : undefined;
+            const loserPlayer = winnerId
+              ? room.players.find((p) => p.id !== winnerId)
+              : undefined;
+            room.tournamentContext.onMatchFinished({
+              tournamentId: room.tournamentContext.tournamentId,
+              matchId: room.tournamentContext.matchId,
+              roundNumber: room.tournamentContext.roundNumber,
+              isTie,
+              winnerAccountPlayerId: winnerPlayer?.accountPlayerId ?? null,
+              loserAccountPlayerId: loserPlayer?.accountPlayerId ?? null,
+              finishReason: finishReason === 'forfeit' ? 'forfeit' : 'versus_win',
+            });
+          }
           this.emitSnapshot(room);
         },
         onKickNonRematchPlayers: (playerIds, reason) => {

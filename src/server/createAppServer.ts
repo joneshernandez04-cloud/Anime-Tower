@@ -47,6 +47,8 @@ import {
 } from './dailyChallengeRoutes.ts';
 import { DailyChallengeRepository } from './dailyChallengeRepository.ts';
 import { DailyChallengeScheduler } from './dailyChallengeScheduler.ts';
+import { TournamentRepository } from './tournamentRepository.ts';
+import { TournamentWsHub } from './tournamentWsHub.ts';
 import {
   createGoogleIdTokenVerifier,
   type GoogleIdTokenVerifier,
@@ -149,6 +151,7 @@ export interface AnimeTowerServerInstance {
   aiQuestionBankService: AiQuestionBankService;
   aiQuestionBankIndex: AiQuestionBankIndex;
   dailyChallengeReady: Promise<void>;
+  tournamentWsHub: TournamentWsHub;
   close: () => Promise<void>;
 }
 
@@ -512,6 +515,13 @@ export function createAnimeTowerServer(
   const localStatsJsonParser = express.json({
     limit: `${LOCAL_REPORT_LIMITS.maxBodyBytes}b`,
     strict: true,
+  });
+
+  const tournamentRepo = new TournamentRepository(database);
+  const tournamentWsHub = new TournamentWsHub({
+    repo: tournamentRepo,
+    roomManager,
+    onWarn: (msg) => logServerWarn(msg, null),
   });
 
   app.get('/api/health', async (req, res) => {
@@ -1116,6 +1126,7 @@ export function createAnimeTowerServer(
         activeSocketsByIp.set(meta.ip, remaining);
       }
       roomManager.handleDisconnect(ws);
+      tournamentWsHub.cleanupSocket(ws);
     };
 
     const scheduleIdleUnattachedCheck = () => {
@@ -1288,7 +1299,7 @@ export function createAnimeTowerServer(
             );
             return;
           }
-          roomManager.joinRoom(
+          const joined = roomManager.joinRoom(
             {
               code: msg.code,
               playerName: msg.playerName,
@@ -1300,6 +1311,16 @@ export function createAnimeTowerServer(
             },
             ws
           );
+          if (joined && meta.accountPlayerId) {
+            const tmMeta = roomManager.getTournamentRoomMeta(joined.code);
+            if (tmMeta) {
+              void tournamentWsHub.coordinator.registerPresence({
+                tournamentId: tmMeta.tournamentId,
+                matchId: tmMeta.matchId,
+                playerId: meta.accountPlayerId,
+              });
+            }
+          }
           break;
         }
         case 'room:select-avatar':
@@ -1376,6 +1397,7 @@ export function createAnimeTowerServer(
               code: msg.code,
               playerId: msg.playerId,
               playerToken: msg.playerToken,
+              accountPlayerId: meta.accountPlayerId,
             },
             ws
           );
@@ -1432,6 +1454,23 @@ export function createAnimeTowerServer(
         case 'rush:rematch-vote':
           roomManager.voteTowerRushRematch(msg, ws);
           break;
+        case 'tournament:create':
+        case 'tournament:join':
+        case 'tournament:leave':
+        case 'tournament:start':
+        case 'tournament:spectate':
+        case 'tournament:sync': {
+          const identity =
+            meta.accountPlayerId && meta.accountUsername
+              ? {
+                  playerId: meta.accountPlayerId,
+                  displayName: meta.accountUsername,
+                  avatarId: meta.unlockedAvatarIds?.[0] ?? 'classic_climber',
+                }
+              : null;
+          void tournamentWsHub.handleMessage(msg, ws, identity);
+          break;
+        }
       }
     });
 
@@ -1471,6 +1510,7 @@ export function createAnimeTowerServer(
     new Promise((resolve) => {
       clearInterval(wsKeepAliveTimer);
       dailyChallengeScheduler.stop();
+      tournamentWsHub.dispose();
       for (const limiter of allSharedLimiters) {
         limiter.dispose();
       }
@@ -1527,6 +1567,7 @@ export function createAnimeTowerServer(
     aiQuestionBankService,
     aiQuestionBankIndex,
     dailyChallengeReady,
+    tournamentWsHub,
     close,
   };
 }

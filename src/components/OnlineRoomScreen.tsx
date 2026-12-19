@@ -47,12 +47,18 @@ import {
   TowerRushArenaView,
   type TowerRushPrivateFeedback,
 } from './tower-rush/TowerRushArenaView';
+import {
+  TournamentBracketPanel,
+  type TournamentMatchAssignment,
+} from './TournamentBracketPanel';
+import type { PublicTournamentStateDTO } from '../server/tournamentRepository';
 import { TowerRushPodiumView } from './tower-rush/TowerRushPodiumView';
 
 interface OnlineRoomScreenProps {
   initialMode?: OnlineRoomMode;
   initialRoomCode?: string;
   accountUsername?: string | null;
+  accountPlayerId?: string | null;
   activeAvatarId?: string;
   unlockedAvatarIds?: readonly string[];
   onSelectAvatar?: (avatarId: string) => void;
@@ -119,6 +125,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   initialMode = 'versus',
   initialRoomCode = '',
   accountUsername = null,
+  accountPlayerId = null,
   activeAvatarId,
   unlockedAvatarIds,
   onSelectAvatar,
@@ -164,6 +171,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   const [confirmSurvivalSurrenderOpen, setConfirmSurvivalSurrenderOpen] =
     useState(false);
   const [rouletteDisplayIdx, setRouletteDisplayIdx] = useState(0);
+  const [tournamentState, setTournamentState] =
+    useState<PublicTournamentStateDTO | null>(null);
+  const [tournamentAssignment, setTournamentAssignment] =
+    useState<TournamentMatchAssignment | null>(null);
+  const [tournamentCodeInput, setTournamentCodeInput] = useState('');
+  const [tournamentCapacity, setTournamentCapacity] = useState<8 | 16>(8);
+  const [tournamentError, setTournamentError] = useState<string | null>(null);
 
   const clientRef = useRef<OnlineRoomClient | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -315,6 +329,24 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       },
       onWakeupStateChange: (state) => {
         setIsServerWaking(state === 'waking');
+      },
+      onTournamentState: (state) => {
+        setTournamentState(state as PublicTournamentStateDTO);
+        setTournamentError(null);
+      },
+      onTournamentMatchAssigned: (assigned) => {
+        setTournamentAssignment({
+          tournamentId: assigned.tournamentId,
+          matchId: assigned.matchId,
+          roundNumber: assigned.roundNumber,
+          roomCode: assigned.roomCode,
+        });
+      },
+      onTournamentRoundAdvanced: () => {
+        setTournamentAssignment(null);
+      },
+      onTournamentError: (message) => {
+        setTournamentError(message);
       },
     });
     clientRef.current = client;
@@ -1150,6 +1182,125 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                 </form>
               </div>
             </section>
+          </div>
+
+          {/* Compact Tournament section inside the existing Online entry screen (no separate screen) */}
+          <div className="mt-5" data-testid="online-tournament-section">
+            {tournamentState ? (
+              <TournamentBracketPanel
+                tournament={tournamentState}
+                currentAccountPlayerId={accountPlayerId}
+                assignment={tournamentAssignment}
+                errorMessage={tournamentError}
+                onStartTournament={(tid) => clientRef.current?.startTournament(tid)}
+                onLeaveTournament={(tid) => {
+                  clientRef.current?.leaveTournament(tid);
+                  setTournamentState(null);
+                  setTournamentAssignment(null);
+                }}
+                onEnterAssignedMatch={(assigned) => {
+                  clientRef.current?.joinRoom(
+                    assigned.roomCode,
+                    accountUsername || hostNameInput.trim() || joinNameInput.trim() || 'Jugador',
+                    activeAvatarId
+                  );
+                }}
+                onCloseView={() => {
+                  setTournamentState(null);
+                  setTournamentError(null);
+                }}
+              />
+            ) : (
+              <section className="rpg-panel p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <PixelIcon name="trophy" size={18} />
+                    <h2 className="font-pixel-title text-xs sm:text-sm uppercase tracking-wider text-[#F4D06F]">
+                      Torneo Online
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {([8, 16] as const).map((cap) => (
+                      <button
+                        key={cap}
+                        type="button"
+                        data-testid={`tournament-cap-${cap}-btn`}
+                        onClick={() => setTournamentCapacity(cap)}
+                        className={`rounded px-2.5 py-1 font-pixel-title text-[10px] uppercase ${
+                          tournamentCapacity === cap
+                            ? 'bg-[#F4D06F] text-[#161B26]'
+                            : 'bg-[#1B2230] text-[#9FB4D1]'
+                        }`}
+                      >
+                        {cap} jug.
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      data-testid="tournament-create-btn"
+                      onClick={() => {
+                        setTournamentError(null);
+                        clientRef.current?.createTournament({
+                          topicId: ALL_TOPICS[0].id,
+                          maxPlayers: tournamentCapacity,
+                        });
+                      }}
+                      className="rpg-btn rpg-btn-gold px-3 py-1.5 font-pixel-title text-[11px] uppercase"
+                    >
+                      Crear torneo
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={tournamentCodeInput}
+                    onChange={(e) =>
+                      setTournamentCodeInput(
+                        e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12)
+                      )
+                    }
+                    placeholder="Código torneo"
+                    data-testid="tournament-code-input"
+                    className="rpg-inset min-w-[160px] flex-1 px-3 py-2 font-pixel-title text-xs tracking-widest text-[#FFFDF7] uppercase placeholder:text-[#6B7A94]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="tournament-join-btn"
+                    disabled={tournamentCodeInput.trim().length < 4}
+                    onClick={() => {
+                      setTournamentError(null);
+                      clientRef.current?.joinTournament(tournamentCodeInput);
+                    }}
+                    className="rpg-inset px-3 py-2 font-pixel-title text-[11px] uppercase text-[#77D8D5] hover:brightness-110 disabled:opacity-40"
+                  >
+                    Unirse
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="tournament-spectate-btn"
+                    disabled={tournamentCodeInput.trim().length < 4}
+                    onClick={() => {
+                      setTournamentError(null);
+                      clientRef.current?.spectateTournament(tournamentCodeInput);
+                    }}
+                    className="rpg-inset px-3 py-2 font-pixel-title text-[11px] uppercase text-[#C9D3E6] hover:brightness-110 disabled:opacity-40"
+                  >
+                    Ver
+                  </button>
+                </div>
+
+                {tournamentError && (
+                  <p
+                    data-testid="tournament-entry-error"
+                    className="font-pixel-body text-xs text-[#FCA5A5]"
+                  >
+                    {tournamentError}
+                  </p>
+                )}
+              </section>
+            )}
           </div>
         </main>
       </div>
