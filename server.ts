@@ -78,6 +78,14 @@ async function startServer() {
     });
   }
 
+  await Promise.race([
+    instance.dailyChallengeReady,
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 5_000);
+      timer.unref();
+    }),
+  ]);
+
   httpServer.listen(PORT, HOST, () => {
     console.log(`ANIME TOWER server running at http://${HOST}:${PORT}`);
   });

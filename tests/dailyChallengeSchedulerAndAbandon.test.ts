@@ -165,4 +165,49 @@ describe('Lote 11 — Pre-generation scheduler & authoritative abandon', () => {
     expect(rankBody.myRank).toBeNull();
     expect(rankBody.myStatus).toBe('abandoned');
   });
+
+  it('never triggers generation from GET /today even with scheduler enabled, and exposes accurate /api/health indicators', async () => {
+    let currentNow = new Date('2026-12-19T12:00:00.000Z');
+    const db = new PgliteTestDatabase(new PGlite());
+    await runMigrations(db);
+    const repo = new DailyChallengeRepository(db);
+    const server = createAnimeTowerServer({
+      database: db,
+      dailyChallengeGetNow: () => currentNow,
+      enableDailyChallengeScheduler: true,
+    });
+    cleanupFns.push(async () => {
+      await server.close();
+      await db.close();
+    });
+
+    await server.dailyChallengeReady;
+    await new Promise<void>((resolve) =>
+      server.httpServer.listen(0, '127.0.0.1', resolve)
+    );
+    const { port } = server.httpServer.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // Verify /api/health indicators after initial awaited startup
+    const health = await (await fetch(`${baseUrl}/api/health`)).json();
+    expect(health.dailyChallenge.horizonDays).toBe(7);
+    expect(health.dailyChallenge.todayPrepared).toBe(true);
+    expect(health.dailyChallenge.preparedCount).toBe(7);
+    expect(health.dailyChallenge.lastError).toBeNull();
+    expect(typeof health.dailyChallenge.lastRunAt).toBe('string');
+
+    // Simulate UTC rollover past the pre-generated 7-day horizon (2026-12-26)
+    currentNow = new Date('2026-12-26T00:00:05.000Z');
+    expect(await repo.hasChallengeForDate('2026-12-26')).toBe(false);
+
+    // GET /today MUST return 503 and MUST NOT indirectly trigger generation
+    const missingRes = await fetch(`${baseUrl}/api/daily-challenge/today`);
+    expect(missingRes.status).toBe(503);
+    const missingBody = await missingRes.json();
+    expect(missingBody.code).toBe('DAILY_CHALLENGE_NOT_PREPARED');
+
+    // Give any hypothetical background promise a tick to settle
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await repo.hasChallengeForDate('2026-12-26')).toBe(false);
+  });
 });

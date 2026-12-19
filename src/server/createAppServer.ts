@@ -148,6 +148,7 @@ export interface AnimeTowerServerInstance {
   approvedAliasIndex: ApprovedAliasIndex;
   aiQuestionBankService: AiQuestionBankService;
   aiQuestionBankIndex: AiQuestionBankIndex;
+  dailyChallengeReady: Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -293,6 +294,10 @@ export function createAnimeTowerServer(
       autoStart: dailyChallengeSchedulerEnabled,
     }
   );
+  const dailyChallengeReady: Promise<void> =
+    dailyChallengeSchedulerEnabled && database.isConfigured()
+      ? dailyChallengeScheduler.ensureHorizon().then(() => undefined)
+      : Promise.resolve();
   const economyRepo = new EconomyRepository(database);
   const progressionRepo = new ProgressionRepository(database, economyRepo);
   const matchRepo = new MatchRepository(database, economyRepo, progressionRepo);
@@ -816,10 +821,11 @@ export function createAnimeTowerServer(
     isProduction,
     rateLimits: rl.dailyChallenge,
     getNow: options.dailyChallengeGetNow,
-    onMissingChallenge: () => {
-      if (database.isConfigured() && dailyChallengeSchedulerEnabled) {
-        void dailyChallengeScheduler.ensureHorizon();
-      }
+    onMissingChallenge: (challengeDate) => {
+      logServerWarn(
+        `DailyChallenge missing for ${challengeDate}; GET/POST route stayed strictly read-only awaiting independent scheduler.`,
+        null
+      );
     },
   });
   allSharedLimiters.push(...dailyChallengeHandles.limiters);
@@ -1520,6 +1526,7 @@ export function createAnimeTowerServer(
     approvedAliasIndex,
     aiQuestionBankService,
     aiQuestionBankIndex,
+    dailyChallengeReady,
     close,
   };
 }
