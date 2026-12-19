@@ -68,6 +68,11 @@ const OnlineRoomScreen = lazy(() =>
     default: m.OnlineRoomScreen,
   }))
 );
+const DailyChallengeScreen = lazy(() =>
+  import('./components/DailyChallengeScreen').then((m) => ({
+    default: m.DailyChallengeScreen,
+  }))
+);
 const ResultsScreen = lazy(() =>
   import('./components/ResultsScreen').then((m) => ({
     default: m.ResultsScreen,
@@ -168,6 +173,7 @@ const SCREEN_NAVIGATION_DEPTH: Record<AppScreen, number> = {
   avatars: 1,
   progression: 1,
   'online-room': 1,
+  'daily-challenge': 1,
   'versus-setup': 2,
   'survival-setup': 2,
   'select-topic': 2,
@@ -295,7 +301,8 @@ export default function App() {
     screen === 'playing' ||
     screen === 'versus-playing' ||
     screen === 'survival-playing' ||
-    screen === 'online-room';
+    screen === 'online-room' ||
+    screen === 'daily-challenge';
   const screenTransitionKey = screen;
   const [isPaused, setIsPaused] = useState(false);
   const [lastSummary, setLastSummary] = useState<GameSummary | null>(null);
@@ -940,6 +947,10 @@ export default function App() {
             soundEngine.play('select');
             setScreen('select-mode');
           }}
+          onOpenDailyChallenge={() => {
+            soundEngine.play('select');
+            setScreen('daily-challenge');
+          }}
           onOpenAvatars={() => handleOpenAvatars('title')}
           onOpenProgression={() => handleOpenProgression('title')}
           claimableMissionsCount={progression.summary.claimableMissions}
@@ -1454,6 +1465,22 @@ export default function App() {
                       setOnlineReturnScreen('title');
                       setOnlineBodyState('title');
                       setScreen(target);
+                    }}
+                  />
+                )}
+                {screen === 'daily-challenge' && (
+                  <DailyChallengeScreen
+                    activeAvatarId={activeAvatarId}
+                    playerDisplayName={
+                      authSession.player?.displayName ||
+                      authSession.player?.username ||
+                      'Jugador'
+                    }
+                    authenticated={authSession.authenticated}
+                    onRequestAuth={() => setActiveModal('stats')}
+                    onBack={() => {
+                      soundEngine.play('select');
+                      setScreen('title');
                     }}
                   />
                 )}

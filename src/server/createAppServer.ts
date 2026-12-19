@@ -42,6 +42,10 @@ import {
   type PersistenceRateLimitOverrides,
 } from './persistenceRoutes.ts';
 import {
+  mountDailyChallengeRoutes,
+  type DailyChallengeRateLimitOverrides,
+} from './dailyChallengeRoutes.ts';
+import {
   createGoogleIdTokenVerifier,
   type GoogleIdTokenVerifier,
 } from './security/googleAuth.ts';
@@ -102,7 +106,9 @@ export interface ServerSecurityOptions {
     wsRoomCreatePerIp?: RateLimitConfig;
     wsRoomJoinPerIp?: RateLimitConfig;
     wsRoomRejoinPerIp?: RateLimitConfig;
-  } & PersistenceRateLimitOverrides;
+  } & PersistenceRateLimitOverrides & {
+      dailyChallenge?: DailyChallengeRateLimitOverrides;
+    };
 }
 
 export interface CreateAppServerOptions {
@@ -120,6 +126,7 @@ export interface CreateAppServerOptions {
   reconcileOrphanedRooms?: boolean;
   googleClientId?: string | null;
   verifyGoogleIdToken?: GoogleIdTokenVerifier;
+  dailyChallengeGetNow?: () => Date;
   answerLearningService?: AnswerLearningService;
   questionAnalyticsService?: QuestionAnalyticsService;
   approvedAliasIndex?: ApprovedAliasIndex;
@@ -783,6 +790,17 @@ export function createAnimeTowerServer(
     verifyGoogleIdToken,
   });
   allSharedLimiters.push(...persistenceHandles.limiters);
+
+  // Authoritative Expert Daily Challenge routes
+  const dailyChallengeHandles = mountDailyChallengeRoutes({
+    app,
+    db: database,
+    authRepo,
+    allowedOrigins,
+    isProduction,
+    getNow: options.dailyChallengeGetNow,
+  });
+  allSharedLimiters.push(...dailyChallengeHandles.limiters);
 
   // Return JSON 404 for unknown API routes instead of falling through to SPA HTML
   app.use('/api', (_req, res) => {

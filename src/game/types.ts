@@ -299,4 +299,5 @@ export type AppScreen =
   | 'survival-setup'
   | 'survival-playing'
   | 'survival-results'
-  | 'online-room';
+  | 'online-room'
+  | 'daily-challenge';

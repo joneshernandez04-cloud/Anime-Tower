@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { getAvatarById } from '../game/avatarCatalog';
+import { PixelIcon } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { AvatarPortrait } from './AvatarSprite';
@@ -15,6 +16,7 @@ import {
 interface TitleScreenProps {
   activeAvatarId?: string;
   onPlay: () => void;
+  onOpenDailyChallenge?: () => void;
   onOpenAvatars?: () => void;
   onOpenProgression?: () => void;
   claimableMissionsCount?: number;
@@ -30,6 +32,7 @@ interface TitleScreenProps {
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   activeAvatarId,
   onPlay,
+  onOpenDailyChallenge,
   onOpenAvatars,
   onOpenProgression,
   claimableMissionsCount = 0,
@@ -130,6 +133,27 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <PixelUiIcon name="play" size={20} className="text-[#101426]" />
               JUGAR
             </motion.button>
+
+            {onOpenDailyChallenge && (
+              <motion.button
+                variants={STAGGER_ITEM_VARIANTS}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.98 }}
+                transition={MICRO_INTERACTION_TRANSITION}
+                type="button"
+                data-testid="title-daily-challenge-btn"
+                onClick={onOpenDailyChallenge}
+                className="rpg-btn rpg-btn-red min-h-[48px] w-full justify-between px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-[0.08em]"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <PixelIcon name="crown" size={20} />
+                  RETO DIARIO
+                </span>
+                <span className="border border-[#F0C66A]/80 bg-[#2B2210] px-2 py-0.5 font-pixel-hud text-[11px] tracking-wider text-[#FCE6A6]">
+                  Experto
+                </span>
+              </motion.button>
+            )}
 
             <motion.button
               variants={STAGGER_ITEM_VARIANTS}
