@@ -50,6 +50,45 @@ import {
   type SealedAnswerItem,
 } from './tower/TowerSealedAnswersWidget';
 
+export interface DailyChallengePlayAdapter {
+  challengeDate: string;
+  initialQuestion?: TowerQuestion | null;
+  initialFloor: number; // 1..7
+  initialRemainingMs: number;
+  initialUsedAnswers: UsedAnswerRecord[];
+  initialOutcomes: LevelOutcome[];
+  skipIntro?: boolean;
+  onStartAfterIntro?: () => Promise<{
+    question: TowerQuestion;
+    floor: number;
+    remainingMs: number;
+  } | null>;
+  onSubmitAnswer: (params: {
+    floor: number;
+    answer: string;
+  }) => Promise<{
+    verdict: 'correct' | 'incorrect' | 'duplicate' | 'expired' | 'error';
+    message: string;
+    acceptedAnswerName?: string;
+    nextQuestion?: TowerQuestion | null;
+    nextRemainingMs?: number;
+    floorTimeMs?: number;
+    totalTimeMs?: number;
+    finished?: boolean;
+  }>;
+  onTimeout: () => Promise<{
+    totalTimeMs?: number;
+    floorsCompleted?: number;
+  }>;
+  onComplete: (result: {
+    completedTower: boolean;
+    floorsCompleted: number;
+    totalTimeMs: number;
+    usedAnswers: UsedAnswerRecord[];
+    outcomes: LevelOutcome[];
+  }) => void;
+}
+
 interface GamePlayScreenProps {
   gameMode: GameMode;
   topic: TopicDefinition;
@@ -63,6 +102,8 @@ interface GamePlayScreenProps {
   onExitToMenu: () => void;
   onRestartRun: () => void;
   onPauseStateChange: (paused: boolean) => void;
+  /** Optional server-authoritative adapter used by Expert Daily Challenge to reuse the exact Classic UI */
+  dailyAdapter?: DailyChallengePlayAdapter;
   /** DEV-only: experimental classic tower PNG URL override from Dev Warehouse */
   devClassicTowerUrlOverride?: string | null;
   /** DEV-only: unified 2D world camera locking backdrop + tower during zoom */
@@ -93,11 +134,13 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   onExitToMenu,
   onRestartRun,
   onPauseStateChange,
+  dailyAdapter,
   devClassicTowerUrlOverride = null,
   devUnifiedWorldCamera = false,
   devSimultaneousAvatarIds = null,
 }) => {
-  const isInfinite = gameMode === 'infinite';
+  const isInfinite = gameMode === 'infinite' && !dailyAdapter;
+  const isDaily = Boolean(dailyAdapter);
 
   const [questions, setQuestions] = useState<TowerQuestion[]>([]);
   const [loading, setLoading] = useState(false);
@@ -141,6 +184,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const transitionTimeoutRef = useRef<number | null>(null);
   const prefetchInFlightRef = useRef(false);
   const runSessionRef = useRef(0);
+  const dailyStartCalledRef = useRef(false);
   const questionsRef = useRef<TowerQuestion[]>([]);
   const usedAnswersRef = useRef<UsedAnswerRecord[]>([]);
 
@@ -174,6 +218,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   useEffect(() => {
     runSessionRef.current += 1;
     finishedRef.current = false;
+    dailyStartCalledRef.current = false;
     prefetchInFlightRef.current = false;
     refocusAfterValidationRef.current = 'none';
 
@@ -200,7 +245,29 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     setIsCardDismissedForAscent(false);
     setCelebrateSummit(false);
     setIsPaused(false);
-    setShowIntroCover(true);
+    setShowIntroCover(dailyAdapter ? !dailyAdapter.skipIntro : true);
+
+    if (dailyAdapter) {
+      const startIndex = Math.max(
+        0,
+        Math.min(TOTAL_TOWER_LEVELS - 1, dailyAdapter.initialFloor - 1)
+      );
+      const seeded: TowerQuestion[] = [];
+      if (dailyAdapter.initialQuestion) {
+        seeded[startIndex] = dailyAdapter.initialQuestion;
+      }
+      questionsRef.current = seeded;
+      setQuestions(seeded);
+      setCurrentIndex(startIndex);
+      usedAnswersRef.current = dailyAdapter.initialUsedAnswers;
+      setUsedAnswers(dailyAdapter.initialUsedAnswers);
+      setOutcomes(dailyAdapter.initialOutcomes);
+      remainingMsRef.current = Math.max(0, dailyAdapter.initialRemainingMs);
+      setIsTimerUrgent(remainingMsRef.current <= 5_000);
+      setTimerResetKey((k) => k + 1);
+      setLoading(false);
+      return;
+    }
 
     const recentIds = loadRecentQuestionIds(topic.id);
 
@@ -226,7 +293,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
       topic.id,
       localTower.slice(0, 6).map((q) => q.prompt)
     );
-  }, [topic.id, runKey, isInfinite]);
+  }, [topic.id, runKey, isInfinite, isDaily]);
 
   // Background adaptive lookahead prefetch for Infinite Mode (strictly Floor 8+ via AI!)
   useEffect(() => {
@@ -428,6 +495,49 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
   const handleTimeout = useCallback(() => {
     if (!currentQuestion || isTransitioning || finishedRef.current) return;
 
+    if (dailyAdapter) {
+      finishedRef.current = true;
+      soundEngine.play('timeout');
+      setIsTransitioning(true);
+      setFeedback({
+        type: 'timeout',
+        message: 'Se agotó el tiempo. Fin del Reto Diario.',
+      });
+      const failedOutcome: LevelOutcome = {
+        level: currentQuestion.level,
+        prompt: currentQuestion.prompt,
+        difficulty: currentQuestion.difficulty,
+        status: 'failed',
+        timeUsedSeconds: QUESTION_TIME_LIMIT_SECONDS,
+        timeRemainingSeconds: 0,
+        basePoints: 0,
+        speedBonus: 0,
+        totalPoints: 0,
+        attempts: attemptsOnLevel,
+      };
+      const nextOutcomes = [...outcomes, failedOutcome];
+      setOutcomes(nextOutcomes);
+
+      void dailyAdapter.onTimeout().then((res) => {
+        transitionTimeoutRef.current = window.setTimeout(() => {
+          dailyAdapter.onComplete({
+            completedTower: false,
+            floorsCompleted:
+              res.floorsCompleted ??
+              nextOutcomes.filter((o) => o.status === 'completed').length,
+            totalTimeMs:
+              res.totalTimeMs ??
+              nextOutcomes
+                .filter((o) => o.status === 'completed')
+                .reduce((acc, o) => acc + o.timeUsedSeconds * 1000, 0),
+            usedAnswers: usedAnswersRef.current,
+            outcomes: nextOutcomes,
+          });
+        }, 850);
+      });
+      return;
+    }
+
     soundEngine.play('timeout');
     setIsTransitioning(true);
     const shouldEndRun =
@@ -547,6 +657,157 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
     setIsValidating(true);
     const nextAttempts = attemptsOnLevel + 1;
     setAttemptsOnLevel(nextAttempts);
+
+    if (dailyAdapter) {
+      const serverRes = await dailyAdapter.onSubmitAnswer({
+        floor: currentQuestion.level,
+        answer: trimmed,
+      });
+      setIsValidating(false);
+      if (finishedRef.current) return;
+
+      if (serverRes.verdict === 'error') {
+        refocusAfterValidationRef.current = 'focus';
+        setFeedback({ type: 'error', message: serverRes.message });
+        return;
+      }
+
+      if (serverRes.verdict === 'expired') {
+        finishedRef.current = true;
+        soundEngine.play('timeout');
+        setIsTransitioning(true);
+        setFeedback({ type: 'timeout', message: serverRes.message });
+        const failedOutcome: LevelOutcome = {
+          level: currentQuestion.level,
+          prompt: currentQuestion.prompt,
+          difficulty: currentQuestion.difficulty,
+          status: 'failed',
+          timeUsedSeconds: QUESTION_TIME_LIMIT_SECONDS,
+          timeRemainingSeconds: 0,
+          basePoints: 0,
+          speedBonus: 0,
+          totalPoints: 0,
+          attempts: nextAttempts,
+        };
+        const nextOutcomes = [...outcomes, failedOutcome];
+        setOutcomes(nextOutcomes);
+        transitionTimeoutRef.current = window.setTimeout(() => {
+          dailyAdapter.onComplete({
+            completedTower: false,
+            floorsCompleted: nextOutcomes.filter((o) => o.status === 'completed').length,
+            totalTimeMs: serverRes.totalTimeMs ?? 0,
+            usedAnswers: usedAnswersRef.current,
+            outcomes: nextOutcomes,
+          });
+        }, 850);
+        return;
+      }
+
+      if (serverRes.verdict === 'duplicate') {
+        soundEngine.play('duplicate');
+        refocusAfterValidationRef.current = 'select';
+        setFeedback({ type: 'duplicate', message: serverRes.message });
+        setShakeTrigger((n) => n + 1);
+        return;
+      }
+
+      if (serverRes.verdict === 'incorrect') {
+        soundEngine.play('incorrect');
+        refocusAfterValidationRef.current = 'select';
+        setFeedback({ type: 'invalid', message: serverRes.message });
+        setShakeTrigger((n) => n + 1);
+        return;
+      }
+
+      // Server-verified correct answer!
+      refocusAfterValidationRef.current = 'none';
+      const acceptedName = serverRes.acceptedAnswerName ?? trimmed;
+      const floorMs = Math.max(0, serverRes.floorTimeMs ?? 0);
+      const timeUsedSec = Math.max(1, Math.round(floorMs / 1000));
+      const remainingSec = Math.max(0, QUESTION_TIME_LIMIT_SECONDS - timeUsedSec);
+      const scoreBreakdown = calculateLevelScore(currentQuestion.level, remainingSec);
+
+      const newUsedRecord: UsedAnswerRecord = {
+        level: currentQuestion.level,
+        canonicalId: `daily-${currentQuestion.level}-${acceptedName.toLowerCase()}`,
+        canonicalName: acceptedName,
+        rawInput: trimmed,
+        aliases: [],
+        questionPrompt: currentQuestion.prompt,
+      };
+      const nextUsed = [...usedAnswers, newUsedRecord];
+      usedAnswersRef.current = nextUsed;
+      setUsedAnswers(nextUsed);
+
+      const completedOutcome: LevelOutcome = {
+        level: currentQuestion.level,
+        prompt: currentQuestion.prompt,
+        difficulty: currentQuestion.difficulty,
+        status: 'completed',
+        acceptedAnswer: acceptedName,
+        timeUsedSeconds: timeUsedSec,
+        timeRemainingSeconds: remainingSec,
+        basePoints: scoreBreakdown.basePoints,
+        speedBonus: scoreBreakdown.speedBonus,
+        totalPoints: scoreBreakdown.totalPoints,
+        attempts: nextAttempts,
+      };
+      const nextOutcomes = [...outcomes, completedOutcome];
+      setOutcomes(nextOutcomes);
+      setIsTransitioning(true);
+      setInputValue(acceptedName);
+      setFeedback({
+        type: 'accepted',
+        message: acceptedName,
+        points: scoreBreakdown.totalPoints,
+      });
+
+      if (serverRes.finished || currentIndex >= TOTAL_TOWER_LEVELS - 1) {
+        finishedRef.current = true;
+        setCelebrateSummit(true);
+        soundEngine.play('victory');
+        transitionTimeoutRef.current = window.setTimeout(() => {
+          dailyAdapter.onComplete({
+            completedTower: true,
+            floorsCompleted: TOTAL_TOWER_LEVELS,
+            totalTimeMs: serverRes.totalTimeMs ?? 0,
+            usedAnswers: nextUsed,
+            outcomes: nextOutcomes,
+          });
+        }, 1850);
+      } else {
+        soundEngine.play('correct');
+        const nextQ = serverRes.nextQuestion ?? null;
+        if (nextQ) {
+          setQuestions((prev) => {
+            const copy = [...prev];
+            copy[currentIndex + 1] = nextQ;
+            questionsRef.current = copy;
+            return copy;
+          });
+        }
+        const nextRemMs =
+          serverRes.nextRemainingMs ?? QUESTION_TIME_LIMIT_SECONDS * 1000;
+        transitionTimeoutRef.current = window.setTimeout(() => {
+          setIsCardDismissedForAscent(true);
+          setAscendingLevel(currentQuestion.level);
+          ascentTimeoutRef.current = window.setTimeout(() => {
+            soundEngine.play('levelUp');
+            setCurrentIndex((prev) => prev + 1);
+            remainingMsRef.current = Math.max(0, nextRemMs);
+            setIsTimerUrgent(nextRemMs <= 5_000);
+            setTimerResetKey((k) => k + 1);
+            setInputValue('');
+            setAttemptsOnLevel(0);
+            setFeedback({ type: 'idle' });
+            setAscendingLevel(null);
+            setIsCardDismissedForAscent(false);
+            setIsTransitioning(false);
+          }, 1220);
+        }, 1150);
+      }
+      return;
+    }
 
     const verdict = await validatePlayerAnswer({
       userAnswer: trimmed,
@@ -812,7 +1073,13 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         topicId={topic.id}
         topic={topic}
         mode={isInfinite ? 'infinite' : 'classic'}
-        modeLabel={isInfinite ? 'Modo Infinito' : 'Torre Clásica'}
+        modeLabel={
+          isDaily
+            ? 'Reto Diario · Experto'
+            : isInfinite
+              ? 'Modo Infinito'
+              : 'Torre Clásica'
+        }
         participants={
           import.meta.env.DEV && devSimultaneousAvatarIds && devSimultaneousAvatarIds.length > 0
             ? devSimultaneousAvatarIds.map((avatarId, index) => ({
@@ -834,7 +1101,36 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         }
         classicTowerUrlOverride={devClassicTowerUrlOverride}
         unifiedWorldCamera={devUnifiedWorldCamera}
-        onComplete={() => setShowIntroCover(false)}
+        onComplete={() => {
+          if (dailyAdapter?.onStartAfterIntro) {
+            if (dailyStartCalledRef.current) return;
+            dailyStartCalledRef.current = true;
+            setLoading(true);
+            setShowIntroCover(false);
+            void dailyAdapter.onStartAfterIntro().then((started) => {
+              if (!started) {
+                setLoading(false);
+                onExitToMenu();
+                return;
+              }
+              const idx = Math.max(
+                0,
+                Math.min(TOTAL_TOWER_LEVELS - 1, started.floor - 1)
+              );
+              const arr: TowerQuestion[] = [];
+              arr[idx] = started.question;
+              questionsRef.current = arr;
+              setQuestions(arr);
+              setCurrentIndex(idx);
+              remainingMsRef.current = Math.max(0, started.remainingMs);
+              setIsTimerUrgent(remainingMsRef.current <= 5_000);
+              setTimerResetKey((k) => k + 1);
+              setLoading(false);
+            });
+            return;
+          }
+          setShowIntroCover(false);
+        }}
       />
     );
   }

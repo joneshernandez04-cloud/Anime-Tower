@@ -39,6 +39,11 @@ interface ResultsScreenProps {
   onPlayAgain: () => void;
   onChangeTopic: () => void;
   onBackToMenu: () => void;
+  /** Optional extra section (e.g. Daily Ranking) rendered inside the standard ResultsScreen layout */
+  extraSection?: React.ReactNode;
+  hidePlayAgain?: boolean;
+  hideChangeTopic?: boolean;
+  modeBadgeLabel?: string;
 }
 
 function getNonGrantReasonCopy(reason?: EconomyNonGrantReason): string {
@@ -75,6 +80,10 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   onPlayAgain,
   onChangeTopic,
   onBackToMenu,
+  extraSection = null,
+  hidePlayAgain = false,
+  hideChangeTopic = false,
+  modeBadgeLabel,
 }) => {
   const isInfinite = summary.gameMode === 'infinite';
   const floorPrefix = isInfinite ? 'P' : 'N';
@@ -319,24 +328,28 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
 
             {/* Primary Retro Action Buttons */}
             <div className="mt-7 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                data-start="true"
-                onClick={onPlayAgain}
-                className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs tracking-wider"
-              >
-                <PixelIcon name="restart" size={16} tone="dark" />
-                JUGAR OTRA VEZ
-              </button>
+              {!hidePlayAgain && (
+                <button
+                  type="button"
+                  data-start="true"
+                  onClick={onPlayAgain}
+                  className="rpg-btn rpg-btn-gold min-h-[48px] px-5 py-2 font-pixel-title text-xs tracking-wider"
+                >
+                  <PixelIcon name="restart" size={16} tone="dark" />
+                  JUGAR OTRA VEZ
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={onChangeTopic}
-                className="rpg-btn rpg-btn-slate min-h-[48px] px-5 py-2 font-pixel-body text-base font-bold"
-              >
-                <PixelIcon name="grid" size={16} />
-                Otra temática
-              </button>
+              {!hideChangeTopic && (
+                <button
+                  type="button"
+                  onClick={onChangeTopic}
+                  className="rpg-btn rpg-btn-slate min-h-[48px] px-5 py-2 font-pixel-body text-base font-bold"
+                >
+                  <PixelIcon name="grid" size={16} />
+                  Otra temática
+                </button>
+              )}
 
               <button
                 type="button"
@@ -347,6 +360,11 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                 Menú principal
               </button>
             </div>
+            {modeBadgeLabel && (
+              <p className="mt-3 font-pixel-hud text-sm tracking-wider text-[#F0C66A]">
+                {modeBadgeLabel}
+              </p>
+            )}
           </div>
 
           {/* Right Shared Monumental TowerScene (Classic 7-floor or Infinite sliding window) */}
@@ -375,6 +393,8 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
             </div>
           </div>
         </section>
+
+        {extraSection}
 
         {/* Post-Match Internal Economy Reward Panel (strictly driven by usePlayerEconomy) */}
         {showEconomyRewardSection && (

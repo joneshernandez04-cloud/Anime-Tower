@@ -1471,6 +1471,9 @@ export default function App() {
                 {screen === 'daily-challenge' && (
                   <DailyChallengeScreen
                     activeAvatarId={activeAvatarId}
+                    settings={settings}
+                    soundEnabled={headerAudioActive}
+                    onToggleSound={handleToggleSound}
                     playerDisplayName={
                       authSession.player?.displayName ||
                       authSession.player?.username ||
