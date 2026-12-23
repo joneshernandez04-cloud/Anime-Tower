@@ -30,6 +30,7 @@ interface TopicSelectorProps {
   onSelectTopic: (topic: TopicDefinition) => void;
   onBack: () => void;
   onOpenSettings: () => void;
+  onOpenTutorial?: () => void;
   soundEnabled: boolean;
   onToggleSound: () => void;
 }
@@ -47,6 +48,7 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
   onSelectTopic,
   onBack,
   onOpenSettings,
+  onOpenTutorial,
   soundEnabled,
   onToggleSound,
 }) => {
@@ -227,10 +229,14 @@ export const TopicSelector: React.FC<TopicSelectorProps> = ({
               ))}
               <button
                 type="button"
-                aria-label="Ver reglas del modo"
-                aria-expanded={rulesOpen}
+                aria-label="Ver tutorial del modo"
+                aria-expanded={onOpenTutorial ? undefined : rulesOpen}
                 onClick={(event) => {
                   event.stopPropagation();
+                  if (onOpenTutorial) {
+                    onOpenTutorial();
+                    return;
+                  }
                   setRulesOpen((prev) => !prev);
                 }}
                 className="rpg-btn rpg-btn-slate h-7 w-7 p-0"

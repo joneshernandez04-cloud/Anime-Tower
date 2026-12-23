@@ -27,6 +27,7 @@ interface VersusSetupScreenProps {
   onOpenOnlineVersus?: () => void;
   onBack: () => void;
   onOpenSettings: () => void;
+  onOpenTutorial?: () => void;
   soundEnabled: boolean;
   onToggleSound: () => void;
 }
@@ -53,6 +54,7 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
   onOpenOnlineVersus,
   onBack,
   onOpenSettings,
+  onOpenTutorial,
   soundEnabled,
   onToggleSound,
 }) => {
@@ -187,10 +189,14 @@ export const VersusSetupScreen: React.FC<VersusSetupScreenProps> = ({
             ))}
             <button
               type="button"
-              aria-label="Ver reglas de Versus"
-              aria-expanded={rulesOpen}
+              aria-label="Ver tutorial de Versus"
+              aria-expanded={onOpenTutorial ? undefined : rulesOpen}
               onClick={(event) => {
                 event.stopPropagation();
+                if (onOpenTutorial) {
+                  onOpenTutorial();
+                  return;
+                }
                 setRulesOpen((prev) => !prev);
               }}
               className="rpg-btn rpg-btn-slate h-7 w-7 p-0"

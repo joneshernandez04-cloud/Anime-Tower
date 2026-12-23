@@ -33,6 +33,7 @@ interface SurvivalSetupScreenProps {
   onOpenOnlineSurvival?: () => void;
   onBack: () => void;
   onOpenSettings: () => void;
+  onOpenTutorial?: () => void;
   soundEnabled: boolean;
   onToggleSound: () => void;
 }
@@ -50,6 +51,7 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
   onOpenOnlineSurvival,
   onBack,
   onOpenSettings,
+  onOpenTutorial,
   soundEnabled,
   onToggleSound,
 }) => {
@@ -208,10 +210,14 @@ export const SurvivalSetupScreen: React.FC<SurvivalSetupScreenProps> = ({
             )}
             <button
               type="button"
-              aria-label="Ver reglas de Supervivencia"
-              aria-expanded={rulesOpen}
+              aria-label="Ver tutorial de Supervivencia"
+              aria-expanded={onOpenTutorial ? undefined : rulesOpen}
               onClick={(event) => {
                 event.stopPropagation();
+                if (onOpenTutorial) {
+                  onOpenTutorial();
+                  return;
+                }
                 setRulesOpen((prev) => !prev);
               }}
               className="rpg-btn rpg-btn-slate h-7 w-7 p-0"

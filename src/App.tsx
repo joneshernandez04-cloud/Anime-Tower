@@ -1124,6 +1124,7 @@ export default function App() {
           onOpenOnlineVersus={() =>
             handleOpenOnlineRoom('versus', '', 'versus-setup')
           }
+          onOpenTutorial={() => modeTutorial.openManual('versus')}
           onBack={() => {
             soundEngine.play('select');
             setScreen('select-mode');
@@ -1204,6 +1205,7 @@ export default function App() {
             );
           }}
           onSelectTopic={handleSelectTopic}
+          onOpenTutorial={() => modeTutorial.openManual(gameMode)}
           onBack={() => {
             soundEngine.play('select');
             setScreen(gameMode === 'versus' ? 'versus-setup' : 'select-mode');
@@ -1293,6 +1295,7 @@ export default function App() {
           onOpenOnlineSurvival={() =>
             handleOpenOnlineRoom('survival', '', 'survival-setup')
           }
+          onOpenTutorial={() => modeTutorial.openManual('survival')}
           onBack={() => {
             soundEngine.play('select');
             setScreen('select-mode');
@@ -1441,6 +1444,11 @@ export default function App() {
                     accountUsername={
                       authSession.authenticated
                         ? authSession.player?.username ?? null
+                        : null
+                    }
+                    accountPlayerId={
+                      authSession.authenticated
+                        ? authSession.player?.id ?? null
                         : null
                     }
                     activeAvatarId={
