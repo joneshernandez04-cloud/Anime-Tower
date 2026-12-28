@@ -1,4 +1,4 @@
-import { buildAnimeLore, LoreEntry } from './types.ts';
+import { buildAnimeLore, type LoreEntry } from './types.ts';
 
 export const EXPANSION_CLASSICS_LORE: LoreEntry[] = [
   // 16. YU YU HAKUSHO (10 preguntas: 3 fácil, 4 medio, 3 difícil)

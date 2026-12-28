@@ -1,4 +1,4 @@
-import { LoreEntry, buildAnimeLore } from './types.ts';
+import { type LoreEntry, buildAnimeLore } from './types.ts';
 
 export const FLAGSHIP_C_LORE: LoreEntry[] = [
   // 13. BLUE LOCK

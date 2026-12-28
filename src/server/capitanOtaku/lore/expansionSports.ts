@@ -1,4 +1,4 @@
-import { buildAnimeLore, LoreEntry } from './types.ts';
+import { buildAnimeLore, type LoreEntry } from './types.ts';
 
 export const EXPANSION_SPORTS_LORE: LoreEntry[] = [
   // 12. SLAM DUNK (10 preguntas: 3 fácil, 4 medio, 3 difícil)

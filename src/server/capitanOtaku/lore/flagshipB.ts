@@ -1,4 +1,4 @@
-import { LoreEntry, buildAnimeLore } from './types.ts';
+import { type LoreEntry, buildAnimeLore } from './types.ts';
 
 export const FLAGSHIP_B_LORE: LoreEntry[] = [
   // 7. JUJUTSU KAISEN

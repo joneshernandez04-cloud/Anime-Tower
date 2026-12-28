@@ -7,7 +7,7 @@ import { FLAGSHIP_A_LORE } from './flagshipA.ts';
 import { FLAGSHIP_B_LORE } from './flagshipB.ts';
 import { FLAGSHIP_C_LORE } from './flagshipC.ts';
 import { POPULAR_EXTRA_LORE } from './popularExtra.ts';
-import { ConcreteDifficulty, LoreCategory, LoreEntry } from './types.ts';
+import type { ConcreteDifficulty, LoreCategory, LoreEntry } from './types.ts';
 
 export type { ConcreteDifficulty, LoreCategory, LoreEntry };
 

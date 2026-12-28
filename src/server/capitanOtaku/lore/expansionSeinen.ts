@@ -1,4 +1,4 @@
-import { buildAnimeLore, LoreEntry } from './types.ts';
+import { buildAnimeLore, type LoreEntry } from './types.ts';
 
 export const EXPANSION_SEINEN_LORE: LoreEntry[] = [
   // 7. BERSERK (10 preguntas: 3 fácil, 4 medio, 3 difícil)

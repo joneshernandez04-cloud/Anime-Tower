@@ -1,4 +1,4 @@
-import { LoreEntry, buildAnimeLore } from './types.ts';
+import { type LoreEntry, buildAnimeLore } from './types.ts';
 
 export const FLAGSHIP_A_LORE: LoreEntry[] = [
   // 1. NARUTO

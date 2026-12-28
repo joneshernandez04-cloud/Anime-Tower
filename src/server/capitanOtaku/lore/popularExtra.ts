@@ -1,4 +1,4 @@
-import { buildAnimeLore, LoreEntry } from './types.ts';
+import { buildAnimeLore, type LoreEntry } from './types.ts';
 
 export const POPULAR_EXTRA_LORE: LoreEntry[] = [
   ...buildAnimeLore(
