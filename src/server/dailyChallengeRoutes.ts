@@ -1,7 +1,9 @@
 import express from 'express';
 import {
   getCurrentUtcDateString,
+  isDailyChallengeMode,
   isValidUtcDateString,
+  type DailyChallengeMode,
 } from './dailyChallengeQuestionProvider.ts';
 import {
   DailyChallengeRepository,
@@ -82,13 +84,25 @@ function handleDailyError(
  * Strictly read-only lookup for today's pre-generated challenge.
  * NEVER creates or generates a challenge as a side effect of a player request.
  */
+function parseDailyMode(raw: unknown): { ok: true; mode: DailyChallengeMode } | { ok: false } {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+    return { ok: true, mode: 'expert' };
+  }
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : raw;
+  if (isDailyChallengeMode(normalized)) {
+    return { ok: true, mode: normalized };
+  }
+  return { ok: false };
+}
+
 async function readTodayChallenge(
   repo: DailyChallengeRepository,
   now: Date,
+  mode: DailyChallengeMode,
   onMissingChallenge?: (challengeDate: string) => void
 ): Promise<PersistedDailyChallengeRecord | null> {
   const challengeDate = getCurrentUtcDateString(now);
-  const challenge = await repo.getChallengeByDate(challengeDate);
+  const challenge = await repo.getChallengeByDate(challengeDate, mode);
   if (!challenge) {
     onMissingChallenge?.(challengeDate);
     return null;
@@ -102,13 +116,15 @@ function serializeAttemptResponse(
   nowMs: number
 ) {
   const attemptDto = toPublicAttemptDTO(attempt, nowMs);
+  const challengeMode: DailyChallengeMode = challenge.mode === 'classic' ? 'classic' : 'expert';
   const activeQuestion =
     attempt.status === 'in_progress'
       ? toPublicFloorQuestion(
           challenge.questions[attempt.currentFloor - 1],
           attempt.floorStartedAt,
           attempt.floorEndsAt,
-          nowMs
+          nowMs,
+          challengeMode
         )
       : null;
 
@@ -184,11 +200,20 @@ export function mountDailyChallengeRoutes(
       }
 
       try {
+        const parsedMode = parseDailyMode(req.query.mode);
+        if (!parsedMode.ok) {
+          res.status(400).json({
+            error: 'Modalidad de Reto Diario inválida. Usa "expert" o "classic".',
+            code: 'INVALID_MODE',
+          });
+          return;
+        }
         const now = getNow();
         const nowMs = now.getTime();
         const challenge = await readTodayChallenge(
           dailyChallengeRepo,
           now,
+          parsedMode.mode,
           onMissingChallenge
         );
         if (!challenge) {
@@ -216,7 +241,8 @@ export function mountDailyChallengeRoutes(
         const attempt = await dailyChallengeRepo.getPlayerAttemptForDate(
           player.id,
           challenge.challengeDate,
-          nowMs
+          nowMs,
+          parsedMode.mode
         );
 
         res.json({
@@ -242,6 +268,7 @@ export function mountDailyChallengeRoutes(
     createRateLimitMiddleware(startLimiter, {
       errorMessage: 'Demasiadas solicitudes para iniciar el Reto Diario.',
     }),
+    jsonParser,
     async (req, res) => {
       if (!db.isConfigured()) {
         res.status(503).json({
@@ -262,11 +289,25 @@ export function mountDailyChallengeRoutes(
           return;
         }
 
+        const bodyObj =
+          req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+            ? (req.body as Record<string, unknown>)
+            : undefined;
+        const parsedMode = parseDailyMode(bodyObj?.mode ?? req.query.mode);
+        if (!parsedMode.ok) {
+          res.status(400).json({
+            error: 'Modalidad de Reto Diario inválida. Usa "expert" o "classic".',
+            code: 'INVALID_MODE',
+          });
+          return;
+        }
+
         const now = getNow();
         const nowMs = now.getTime();
         const challenge = await readTodayChallenge(
           dailyChallengeRepo,
           now,
+          parsedMode.mode,
           onMissingChallenge
         );
         if (!challenge) {
@@ -303,7 +344,8 @@ export function mountDailyChallengeRoutes(
             started.question,
             started.attempt.floorStartedAt,
             started.attempt.floorEndsAt,
-            nowMs
+            nowMs,
+            parsedMode.mode
           ),
         });
       } catch (error) {
@@ -452,7 +494,8 @@ export function mountDailyChallengeRoutes(
                   outcome.nextQuestion,
                   outcome.attempt.floorStartedAt,
                   outcome.attempt.floorEndsAt,
-                  nowMs
+                  nowMs,
+                  outcome.attempt.mode
                 )
               : null,
         });
@@ -596,8 +639,17 @@ export function mountDailyChallengeRoutes(
           return;
         }
 
+        const parsedMode = parseDailyMode(req.query.mode);
+        if (!parsedMode.ok) {
+          res.status(400).json({
+            error: 'Modalidad de Reto Diario inválida. Usa "expert" o "classic".',
+            code: 'INVALID_MODE',
+          });
+          return;
+        }
+
         if (targetDate === todayUtc) {
-          const existsToday = await dailyChallengeRepo.hasChallengeForDate(todayUtc);
+          const existsToday = await dailyChallengeRepo.hasChallengeForDate(todayUtc, parsedMode.mode);
           if (!existsToday) {
             onMissingChallenge?.(todayUtc);
           }
@@ -606,6 +658,7 @@ export function mountDailyChallengeRoutes(
         const player = await resolveAuthenticatedPlayer(req);
         const ranking = await dailyChallengeRepo.getDailyRanking({
           challengeDate: targetDate,
+          mode: parsedMode.mode,
           playerId: player?.id ?? null,
           limit: 50,
         });

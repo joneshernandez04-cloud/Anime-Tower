@@ -52,6 +52,7 @@ import {
 
 export interface DailyChallengePlayAdapter {
   challengeDate: string;
+  modeLabel?: string;
   initialQuestion?: TowerQuestion | null;
   initialFloor: number; // 1..7
   initialRemainingMs: number;
@@ -1083,7 +1084,7 @@ export const GamePlayScreen: React.FC<GamePlayScreenProps> = ({
         mode={isInfinite ? 'infinite' : 'classic'}
         modeLabel={
           isDaily
-            ? 'Reto Diario · Experto'
+            ? (dailyAdapter?.modeLabel ?? 'Reto Diario · Experto')
             : isInfinite
               ? 'Modo Infinito'
               : 'Torre Clásica'

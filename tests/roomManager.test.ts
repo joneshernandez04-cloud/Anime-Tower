@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { CATEGORY_TOPICS, FRANCHISE_TOPICS, ALL_TOPICS } from '../src/game/catalog';
 import {
   isValidRoomCode,
   normalizeRoomCode,
@@ -267,5 +268,80 @@ describe('Área G — Salas multijugador (RoomManager)', () => {
     expect(finished.phase).toBe('finished');
     expect(finished.result?.winnerPlayerId).toBe(p2.playerId);
     expect(finished.result?.finishReason).toBe('forfeit');
+  });
+
+  it('aplica poolFilter (all/franchise/category) en ruleta de versus y tower-rush y bloquea a no anfitriones', () => {
+    const manager = createManager();
+    const sHost = new MockRoomSocket();
+    const sGuest = new MockRoomSocket();
+    const host = manager.createRoom(
+      { mode: 'versus', playerName: 'Host', topicMode: 'roulette', poolFilter: 'all' },
+      sHost
+    )!;
+    const guest = manager.joinRoom({ code: host.code, playerName: 'Guest' }, sGuest)!;
+
+    expect(sHost.lastState()!.poolFilter).toBe('all');
+
+    // Invitado no puede cambiar poolFilter
+    expect(
+      manager.updateSettings(
+        { code: host.code, playerId: guest.playerId, playerToken: guest.playerToken, poolFilter: 'franchise' },
+        sGuest
+      )
+    ).toBe(false);
+    expect(sHost.lastState()!.poolFilter).toBe('all');
+
+    // Host cambia a 'franchise' en Versus y sincroniza
+    expect(
+      manager.updateSettings(
+        { code: host.code, playerId: host.playerId, playerToken: host.playerToken, poolFilter: 'franchise' },
+        sHost
+      )
+    ).toBe(true);
+    expect(sGuest.lastState()!.poolFilter).toBe('franchise');
+
+    // Arranca Versus y comprueba que los candidatos de ruleta pertenecen solo a FRANCHISE_TOPICS
+    const franchiseIds = new Set(FRANCHISE_TOPICS.map((t) => t.id));
+    expect(
+      manager.startMatch({ code: host.code, playerId: host.playerId, playerToken: host.playerToken }, sHost)
+    ).toBe(true);
+    const vRoulette = sHost.lastState()!.roulette!;
+    expect(vRoulette.candidateTopicIds.length).toBeGreaterThan(0);
+    expect(vRoulette.candidateTopicIds.every((id) => franchiseIds.has(id))).toBe(true);
+    expect(franchiseIds.has(vRoulette.selectedTopicId)).toBe(true);
+
+    // Nueva sala Tower Rush con poolFilter: 'category'
+    const tHost = new MockRoomSocket();
+    const tGuest = new MockRoomSocket();
+    const tr = manager.createRoom(
+      { mode: 'tower-rush', playerName: 'TRHost', topicMode: 'roulette', poolFilter: 'category' },
+      tHost
+    )!;
+    const trGuest = manager.joinRoom({ code: tr.code, playerName: 'TRGuest' }, tGuest)!;
+    expect(trGuest.state.poolFilter).toBe('category');
+    expect(tHost.lastState()!.poolFilter).toBe('category');
+
+    const categoryIds = new Set(CATEGORY_TOPICS.map((t) => t.id));
+    expect(
+      manager.startMatch({ code: tr.code, playerId: tr.playerId, playerToken: tr.playerToken }, tHost)
+    ).toBe(true);
+    const trRoulette = tHost.lastState()!.roulette!;
+    expect(trRoulette.candidateTopicIds.length).toBeGreaterThan(0);
+    expect(trRoulette.candidateTopicIds.every((id) => categoryIds.has(id))).toBe(true);
+    expect(categoryIds.has(trRoulette.selectedTopicId)).toBe(true);
+
+    // Comprobar 'all' acepta todo el catálogo en sala independiente
+    const aHost = new MockRoomSocket();
+    const aGuest = new MockRoomSocket();
+    const allRoom = manager.createRoom(
+      { mode: 'versus', playerName: 'AHost', topicMode: 'roulette', poolFilter: 'all' },
+      aHost
+    )!;
+    manager.joinRoom({ code: allRoom.code, playerName: 'AGuest' }, aGuest);
+    const allIds = new Set(ALL_TOPICS.map((t) => t.id));
+    expect(
+      manager.startMatch({ code: allRoom.code, playerId: allRoom.playerId, playerToken: allRoom.playerToken }, aHost)
+    ).toBe(true);
+    expect(allIds.has(aHost.lastState()!.roulette!.selectedTopicId)).toBe(true);
   });
 });

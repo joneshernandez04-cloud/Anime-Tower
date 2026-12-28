@@ -9,10 +9,15 @@ import type {
   VersusTeam,
 } from './types.ts';
 
-export type OnlineRoomMode = 'versus' | 'survival' | 'tower-rush';
+export type OnlineRoomMode = 'versus' | 'survival' | 'tower-rush' | 'capitan-otaku';
+export type RoomVisibility = 'private' | 'public';
 export type OnlineRoomPhase = 'lobby' | 'roulette' | 'preparing' | 'intro' | 'playing' | 'finished';
 export type OnlineTopicSelectionMode = 'roulette' | 'manual';
 export type TowerRushTowerFloors = 7 | 10;
+export type CapitanOtakuWinMode = 'rounds' | 'points';
+export type CapitanOtakuRoundsOption = 5 | 6 | 7 | 8 | 9 | 10;
+export type CapitanOtakuTargetScoreOption = 15 | 20 | 25 | 30;
+export type CapitanOtakuTurnSecondsOption = 15 | 20 | 25 | 30;
 
 export type TowerRushMatchPhase = 'intro' | 'playing' | 'podium' | 'closed';
 
@@ -251,9 +256,128 @@ export interface OnlineRoomResult {
   towerHistory: SurvivalTowerRecord[];
 }
 
+export type CapitanOtakuMatchPhasePublic =
+  | 'waiting'
+  | 'round_preparing'
+  | 'betting'
+  | 'round_closing'
+  | 'round_suspense'
+  | 'round_reveal'
+  | 'scoring'
+  | 'next_round'
+  | 'podium'
+  | 'closed';
+
+export type CapitanOtakuRoundRolePublic =
+  | 'pending'
+  | 'captain'
+  | 'crew'
+  | 'desert'
+  | 'timeout'
+  | 'left';
+
+export type CapitanOtakuRoundOutcomePublic = 'survive' | 'sink' | 'void';
+
+export interface CapitanOtakuQuestionPublicView {
+  questionId: string;
+  prompt: string;
+  anime: string;
+  source: 'wiki' | 'anilist';
+  categoryLabel: string;
+}
+
+export interface CapitanOtakuPlayerPublicView {
+  id: string;
+  seatIndex: number;
+  name: string;
+  avatarId: string;
+  connected: boolean;
+  leftMatch: boolean;
+  score: number;
+  captainRounds: number;
+  roundRole: CapitanOtakuRoundRolePublic;
+  lastBidCanonical: string | null;
+  placement: number | null;
+}
+
+export interface CapitanOtakuRoundRevealPublicView {
+  roundNumber: number;
+  outcome: CapitanOtakuRoundOutcomePublic;
+  exactAnswerCanonical: string;
+  explanation: string;
+  sourceUrl: string;
+  captainId: string | null;
+  bidCanonical: string | null;
+  pointsDeltaByPlayerId: Record<string, number>;
+  rolesByPlayerId: Record<string, CapitanOtakuRoundRolePublic>;
+  captainRoundAwardedToPlayerId: string | null;
+}
+
+export interface CapitanOtakuPodiumPublicEntry {
+  placement: number;
+  id: string;
+  name: string;
+  avatarId: string;
+  score: number;
+  captainRounds: number;
+}
+
+export interface CapitanOtakuPublicState {
+  matchId: string;
+  phase: CapitanOtakuMatchPhasePublic;
+  roundNumber: number;
+  totalRounds: number;
+  winMode?: CapitanOtakuWinMode;
+  targetScore?: CapitanOtakuTargetScoreOption | null;
+  currentQuestion: CapitanOtakuQuestionPublicView | null;
+  currentBidCanonical: string | null;
+  currentCaptainId: string | null;
+  turnOrderPlayerIds: string[];
+  turnPlayerId: string | null;
+  turnSeq: number;
+  turnStartedAtMs: number | null;
+  turnDurationMs: number;
+  turnEndsAtMs: number | null;
+  players: CapitanOtakuPlayerPublicView[];
+  reveal: CapitanOtakuRoundRevealPublicView | null;
+  revealGeneration: number;
+  suspenseEndsAtMs?: number | null;
+  revealStartedAtMs: number | null;
+  revealEndsAtMs: number | null;
+  revealRequiredPlayerIds: readonly string[];
+  revealContinuePlayerIds: readonly string[];
+  podium: CapitanOtakuPodiumPublicEntry[];
+  isTie: boolean;
+  winnerIds: string[];
+}
+
+export type CapitanOtakuActionPayload =
+  | { kind: 'raiseBid'; bid: string | number }
+  | { kind: 'joinCrew' }
+  | { kind: 'desert' };
+
+export interface PublicRoomSummaryDTO {
+  readonly code: string;
+  readonly mode: OnlineRoomMode;
+  readonly phase: OnlineRoomPhase;
+  readonly playerCount: number;
+  readonly maxPlayers: number;
+  readonly topicMode: OnlineTopicSelectionMode;
+  readonly selectedTopicId: string;
+  readonly selectedTowerId: TowerId;
+  readonly poolFilter: RoulettePoolFilter;
+  readonly towerFloors?: TowerRushTowerFloors;
+  readonly initialLives?: number;
+  readonly captainWinMode?: CapitanOtakuWinMode;
+  readonly captainRounds?: CapitanOtakuRoundsOption;
+  readonly captainTargetScore?: CapitanOtakuTargetScoreOption;
+  readonly captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
+}
+
 export interface OnlineRoomState {
   code: string;
   mode: OnlineRoomMode;
+  visibility?: RoomVisibility;
   phase: OnlineRoomPhase;
   serverNow: number;
   hostPlayerId: string;
@@ -263,6 +387,11 @@ export interface OnlineRoomState {
   selectedTowerId: TowerId;
   /** Number of floors for Tower Rush (7 or 10, host-controlled in lobby) */
   towerFloors?: TowerRushTowerFloors;
+  /** Capitán Otaku match format (host-controlled in lobby) */
+  captainWinMode?: CapitanOtakuWinMode;
+  captainRounds?: CapitanOtakuRoundsOption;
+  captainTargetScore?: CapitanOtakuTargetScoreOption;
+  captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
   poolFilter: RoulettePoolFilter;
   initialLives: number;
   roundNumber: number;
@@ -286,6 +415,16 @@ export interface OnlineRoomState {
   result: OnlineRoomResult | null;
   versus?: VersusPublicState | null;
   towerRush?: TowerRushPublicState | null;
+  captainOtaku?: CapitanOtakuPublicState | null;
+}
+
+export interface OnlineRoomChatMessage {
+  id: string;
+  playerId: string;
+  playerName: string;
+  avatarId: string;
+  text: string;
+  createdAt: number;
 }
 
 export interface OnlineRoomPreview {
@@ -306,12 +445,17 @@ export type ClientRoomMessage =
   | {
       type: 'room:create';
       mode: OnlineRoomMode;
+      visibility?: RoomVisibility;
       playerName: string;
       avatarId?: string;
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
       towerFloors?: TowerRushTowerFloors;
+      captainWinMode?: CapitanOtakuWinMode;
+      captainRounds?: CapitanOtakuRoundsOption;
+      captainTargetScore?: CapitanOtakuTargetScoreOption;
+      captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     }
@@ -344,6 +488,10 @@ export type ClientRoomMessage =
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
       towerFloors?: TowerRushTowerFloors;
+      captainWinMode?: CapitanOtakuWinMode;
+      captainRounds?: CapitanOtakuRoundsOption;
+      captainTargetScore?: CapitanOtakuTargetScoreOption;
+      captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     }
@@ -428,6 +576,28 @@ export type ClientRoomMessage =
       accept: boolean;
     }
   | {
+      type: 'captain:action';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      actionId: string;
+      turnSeq: number;
+      action: CapitanOtakuActionPayload;
+    }
+  | {
+      type: 'captain:sync';
+      code: string;
+      playerId: string;
+      playerToken: string;
+    }
+  | {
+      type: 'captain:continue';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      roundNumber: number;
+    }
+  | {
       type: 'tournament:create';
       topicId: string;
       towerId?: string;
@@ -452,6 +622,30 @@ export type ClientRoomMessage =
   | {
       type: 'tournament:sync';
       tournamentId: string;
+    }
+  | {
+      type: 'directory:subscribe';
+      mode: OnlineRoomMode;
+    }
+  | {
+      type: 'directory:unsubscribe';
+      mode?: OnlineRoomMode;
+    }
+  | {
+      type: 'quickmatch:join';
+      mode: OnlineRoomMode;
+      playerName: string;
+      avatarId?: string;
+    }
+  | {
+      type: 'quickmatch:cancel';
+    }
+  | {
+      type: 'room:chat';
+      code: string;
+      playerId: string;
+      playerToken: string;
+      text: string;
     }
   | {
       type: 'ping';
@@ -494,6 +688,23 @@ export type ServerRoomMessage =
       canonicalAnswer?: string;
     }
   | {
+      type: 'captain:action-accepted';
+      actionId: string;
+      turnSeq: number;
+      deduplicated: boolean;
+      currentCaptainId: string | null;
+      currentBidCanonical: string | null;
+      roundClosed: boolean;
+    }
+  | {
+      type: 'captain:action-rejected';
+      actionId: string;
+      code: string;
+      message: string;
+      currentTurnSeq: number;
+      deduplicated: boolean;
+    }
+  | {
       type: 'tournament:state';
       state: unknown;
     }
@@ -513,6 +724,32 @@ export type ServerRoomMessage =
       type: 'tournament:error';
       code?: string;
       message: string;
+    }
+  | {
+      type: 'directory:snapshot';
+      mode: OnlineRoomMode;
+      rooms: readonly PublicRoomSummaryDTO[];
+      serverNow: number;
+    }
+  | {
+      type: 'directory:updated';
+      mode: OnlineRoomMode;
+      rooms: readonly PublicRoomSummaryDTO[];
+      serverNow: number;
+    }
+  | {
+      type: 'quickmatch:status';
+      status: 'searching' | 'cancelled' | 'matched';
+      mode: OnlineRoomMode;
+      code?: string;
+    }
+  | {
+      type: 'room:chat-message';
+      message: OnlineRoomChatMessage;
+    }
+  | {
+      type: 'room:chat-history';
+      messages: OnlineRoomChatMessage[];
     }
   | {
       type: 'pong';

@@ -40,6 +40,7 @@ export interface TowerRushArenaViewProps {
   onOpenSettings: () => void;
   onSubmitAnswer: (floor: number, answer: string) => void;
   onLeaveRoom: () => void;
+  headerChatSlot?: React.ReactNode;
 }
 
 function getRushStatusBadge(player: TowerRushPlayerPublicState): {
@@ -77,6 +78,7 @@ export const TowerRushArenaView: React.FC<TowerRushArenaViewProps> = ({
   onOpenSettings,
   onSubmitAnswer,
   onLeaveRoom,
+  headerChatSlot,
 }) => {
   const [answerInput, setAnswerInput] = useState('');
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
@@ -281,6 +283,7 @@ export const TowerRushArenaView: React.FC<TowerRushArenaViewProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {headerChatSlot}
             <button
               type="button"
               onClick={onToggleSound}

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import type { OnlineRoomMode } from '../game/roomTypes';
+import type { OnlineRoomMode, OnlineRoomState, RoomVisibility } from '../game/roomTypes';
 import type {
   GameMode,
   PlayerStats,
@@ -12,6 +12,10 @@ import { PixelIcon, type PixelIconName } from '../pixel/PixelIcons';
 import { PixelSceneBackdrop } from '../pixel/PixelSceneBackdrop';
 import { AnimeTowerEmblem } from './AnimeTowerEmblem';
 import { AvatarPortrait } from './AvatarSprite';
+import {
+  ONLINE_MODE_PRESENTATIONS,
+  PublicOnlineDirectoryView,
+} from './PublicOnlineDirectoryView';
 import { PixelUiIcon } from './ui/PixelUiIcon';
 import {
   ARCADE_EASE,
@@ -93,9 +97,16 @@ interface ModeSelectorProps {
   versusSession: VersusSessionState;
   survivalConfig?: SurvivalConfig;
   activeAvatarId?: string;
+  accountUsername?: string | null;
   onSelectMode: (mode: GameMode) => void;
   onOpenAvatars?: () => void;
-  onOpenOnlineRoom: (mode?: OnlineRoomMode) => void;
+  onOpenOnlineRoom: (mode?: OnlineRoomMode, roomCode?: string, visibility?: RoomVisibility) => void;
+  onQuickMatchJoined?: (seed: {
+    code: string;
+    playerId: string;
+    playerToken: string;
+    state: OnlineRoomState;
+  }) => void;
   onBack: () => void;
   onOpenSettings: () => void;
   soundEnabled: boolean;
@@ -107,14 +118,43 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
   versusSession: _versusSession,
   survivalConfig: _survivalConfig,
   activeAvatarId,
+  accountUsername = null,
   onSelectMode,
   onOpenAvatars,
   onOpenOnlineRoom,
+  onQuickMatchJoined,
   onBack,
   onOpenSettings,
   soundEnabled,
   onToggleSound,
 }) => {
+  const [selectedPublicMode, setSelectedPublicMode] = useState<OnlineRoomMode | null>(null);
+
+  if (selectedPublicMode) {
+    return (
+      <PublicOnlineDirectoryView
+        mode={selectedPublicMode}
+        accountUsername={accountUsername}
+        activeAvatarId={activeAvatarId}
+        soundEnabled={soundEnabled}
+        onToggleSound={onToggleSound}
+        onOpenSettings={onOpenSettings}
+        onBack={() => setSelectedPublicMode(null)}
+        onJoinRoomCode={(code, mode) => {
+          setSelectedPublicMode(null);
+          onOpenOnlineRoom(mode, code, 'private');
+        }}
+        onCreateRoom={(mode) => {
+          setSelectedPublicMode(null);
+          onOpenOnlineRoom(mode, '', 'public');
+        }}
+        onQuickMatchJoined={(seed) => {
+          setSelectedPublicMode(null);
+          onQuickMatchJoined?.(seed);
+        }}
+      />
+    );
+  }
   const activeAvatar = getAvatarById(activeAvatarId);
 
   return (
@@ -205,6 +245,7 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
               <motion.div
                 key={card.id}
                 variants={STAGGER_ITEM_VARIANTS}
+                className="h-full"
               >
                 <motion.button
                   type="button"
@@ -213,7 +254,7 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
                   whileHover={{ y: -2 }}
                   whileTap={{ scale: 0.985 }}
                   transition={MICRO_INTERACTION_TRANSITION}
-                  className={`${card.panelClass} group flex w-full items-center justify-between gap-4 p-5 sm:p-6 text-left cursor-pointer`}
+                  className={`${card.panelClass} group flex h-full w-full items-center justify-between gap-4 p-5 sm:p-6 text-left cursor-pointer`}
                 >
                   <div className="flex items-center gap-4 min-w-0">
                     <div
@@ -222,7 +263,7 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
                       <PixelIcon name={card.icon} size={30} />
                     </div>
                     <div className="min-w-0">
-                      <h2 className="font-pixel-title text-base sm:text-lg leading-snug text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
+                      <h2 className="font-pixel-title text-[13px] sm:text-sm lg:text-base xl:text-lg leading-snug whitespace-nowrap text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
                         {card.title}
                       </h2>
                       <p className="mt-1 truncate font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
@@ -252,70 +293,57 @@ export const ModeSelector: React.FC<ModeSelectorProps> = ({
           })}
         </motion.div>
 
-        {/* Online Multiplayer Rooms Banner (Versus & Survival via Shareable Link) */}
+        {/* Public Online Modes (4 distinct cards matching the 4 local mode cards) */}
         <motion.section
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22, delay: 0.14, ease: ARCADE_EASE }}
-          aria-label="Salas online a distancia"
-          className="rpg-panel-gold mt-6 p-5 sm:p-6"
+          aria-label="Salas online públicas"
+          data-testid="mode-online-public-section"
+          className="mt-8"
         >
-          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="max-w-2xl">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="flex items-center gap-2 font-pixel-title text-base sm:text-lg text-[#FFFDF7] px-text-shadow">
-                  <PixelUiIcon name="globe" size={20} className="text-[#F0C66A]" />
-                  SALAS ONLINE
-                </h2>
-                <span className="border border-[#F0C66A]/60 bg-[#2B2210] px-2 py-0.5 font-pixel-hud text-xs tracking-wider text-[#FCE6A6]">
-                  Online
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="flex items-center gap-2 font-pixel-title text-lg sm:text-xl text-[#F0C66A] px-text-shadow-lg">
+              <PixelUiIcon name="globe" size={20} className="text-[#F0C66A]" />
+              SALAS ONLINE
+            </h2>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-5 md:grid-cols-2">
+            {ONLINE_MODE_PRESENTATIONS.map((card) => (
+              <motion.button
+                key={card.mode}
+                type="button"
+                data-testid={`mode-online-${card.mode}-btn`}
+                onClick={() => setSelectedPublicMode(card.mode)}
+                whileHover={{ y: -2 }}
+                whileTap={{ scale: 0.985 }}
+                transition={MICRO_INTERACTION_TRANSITION}
+                className={`${card.panelClass} group flex h-full w-full items-center justify-between gap-4 p-5 sm:p-6 text-left cursor-pointer`}
+              >
+                <div className="flex items-center gap-4 min-w-0">
+                  <div
+                    className={`rpg-inset flex h-13 w-13 shrink-0 items-center justify-center ${card.iconBorderClass}`}
+                  >
+                    <PixelIcon name={card.icon} size={30} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-pixel-title text-[13px] sm:text-sm lg:text-base xl:text-lg leading-snug whitespace-nowrap text-[#F2E8D5] group-hover:text-[#F0C66A] px-text-shadow">
+                      {card.title}
+                    </h3>
+                    <p className="mt-1 truncate font-pixel-body text-xs sm:text-sm text-[#C4D0E5]">
+                      {card.tagline}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  aria-hidden="true"
+                  className={`inline-flex shrink-0 items-center ${card.accentTextClass} group-hover:text-[#F0C66A]`}
+                >
+                  <PixelUiIcon name="chevron-right" size={20} />
                 </span>
-              </div>
-              <p className="mt-1 font-pixel-body text-xs sm:text-sm text-[#D8CCB6]">
-                Juega con amigos por enlace
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap lg:justify-end shrink-0">
-              <motion.button
-                type="button"
-                data-testid="mode-online-versus-btn"
-                onClick={() => onOpenOnlineRoom('versus')}
-                whileHover={{ y: -1 }}
-                whileTap={{ scale: 0.97 }}
-                transition={MICRO_INTERACTION_TRANSITION}
-                className="rpg-btn rpg-btn-red min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
-              >
-                <PixelUiIcon name="sword" size={16} />
-                Sala Versus
               </motion.button>
-
-              <motion.button
-                type="button"
-                data-testid="mode-online-survival-btn"
-                onClick={() => onOpenOnlineRoom('survival')}
-                whileHover={{ y: -1 }}
-                whileTap={{ scale: 0.97 }}
-                transition={MICRO_INTERACTION_TRANSITION}
-                className="rpg-btn rpg-btn-emerald min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
-              >
-                <PixelUiIcon name="heart" size={16} />
-                Supervivencia
-              </motion.button>
-
-              <motion.button
-                type="button"
-                data-testid="mode-online-tower-rush-btn"
-                onClick={() => onOpenOnlineRoom('tower-rush')}
-                whileHover={{ y: -1 }}
-                whileTap={{ scale: 0.97 }}
-                transition={MICRO_INTERACTION_TRANSITION}
-                className="rpg-btn rpg-btn-gold min-h-[48px] px-4 py-2 font-pixel-title text-xs tracking-wider"
-              >
-                <PixelUiIcon name="crown" size={16} />
-                Tower Rush
-              </motion.button>
-            </div>
+            ))}
           </div>
         </motion.section>
       </main>

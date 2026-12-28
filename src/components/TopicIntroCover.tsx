@@ -20,8 +20,40 @@ import { getTowerTheme } from '../pixel/towerThemes';
 import { AvatarSprite } from './AvatarSprite';
 import type { TowerSceneParticipant } from './tower/TowerScene';
 
+export interface TopicIntroCustomIdentity {
+  /** Override visual seed used for deterministic weather particles */
+  seedId: string;
+  /** Override main title (e.g., "CAPITÁN OTAKU") */
+  title: string;
+  /** Override subtitle (e.g., "APUESTAS ANIME EN ALTA MAR") */
+  subtitle: string;
+  /** Optional short kicker above title (e.g., "7 RONDAS · ALTA MAR") */
+  kicker?: string;
+  /** Optional replacement metadata line (omits franchise source/category labels) */
+  metaLabel?: string;
+  /** Optional custom emblem replacing TopicPixelIcon medallion */
+  emblem?: React.ReactNode;
+  /** Optional custom hero artwork rendered above participants/title */
+  heroVisual?: React.ReactNode;
+  /** Optional nautical/mode palette overriding franchise theme */
+  palette?: {
+    borderActive: string;
+    borderCompleted: string;
+    accentHighlight: string;
+    accentText: string;
+    roofShadow: string;
+    roofMain: string;
+    roofHi: string;
+    chamberCompletedBg: string;
+    chamberActiveBg: string;
+  };
+  weatherColors?: readonly [string, string];
+}
+
 export interface TopicIntroCoverProps {
-  topic: TopicDefinition;
+  topic?: TopicDefinition;
+  /** Optional mode-owned visual identity (replaces franchise name/icon/theme when present) */
+  customIdentity?: TopicIntroCustomIdentity;
   /** Short mode label, e.g. "Torre Clásica", "Modo Infinito", "Duelo Versus", "Supervivencia · Ronda 2" */
   modeLabel: string;
   /** How the topic was chosen */
@@ -46,6 +78,8 @@ export interface TopicIntroCoverProps {
   splitState?: 'closed' | 'opening';
   /** Duration of the center-split opening animation in ms */
   splitDurationMs?: number;
+  /** Optional custom footer copy (defaults to "Piso 1 · 30s por pregunta") */
+  footerLabel?: string;
   /** Callback invoked once the standalone 3-second countdown completes */
   onComplete?: () => void;
 }
@@ -100,6 +134,7 @@ function buildThemeParticles(
 
 export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
   topic,
+  customIdentity,
   modeLabel,
   source,
   starterNote,
@@ -112,6 +147,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
   embeddedOverlay = false,
   splitState = 'closed',
   splitDurationMs = CINEMATIC_INTRO_TIMINGS.coverSplitOpenMs,
+  footerLabel = 'Piso 1 · 30s por pregunta',
   onComplete,
 }) => {
   const showLegacyChibiAvatar =
@@ -120,10 +156,17 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
     ? getAvatarById(activeAvatarId)
     : null;
 
-  const theme = useMemo(() => getTowerTheme(topic.id), [topic.id]);
+  const baseTheme = useMemo(
+    () => getTowerTheme(topic?.id ?? 'default'),
+    [topic?.id]
+  );
+  const effectivePalette = customIdentity?.palette ?? baseTheme.palette;
+  const effectiveWeatherColors =
+    customIdentity?.weatherColors ?? baseTheme.weatherColors;
+  const seedKey = customIdentity?.seedId ?? topic?.id ?? 'default';
   const particles = useMemo(
-    () => buildThemeParticles(topic.id, theme.weatherColors, theme.weather),
-    [topic.id, theme.weatherColors, theme.weather]
+    () => buildThemeParticles(seedKey, effectiveWeatherColors, baseTheme.weather),
+    [seedKey, effectiveWeatherColors, baseTheme.weather]
   );
 
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
@@ -186,7 +229,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
     tick();
     const intervalId = window.setInterval(tick, 50);
     return () => window.clearInterval(intervalId);
-  }, [topic.id, totalMs, endsAtMs, clockOffsetMs, initialElapsedMs, embeddedOverlay]);
+  }, [seedKey, totalMs, endsAtMs, clockOffsetMs, initialElapsedMs, embeddedOverlay]);
 
   useEffect(() => {
     if (reducedMotion) return;
@@ -236,9 +279,12 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
     }
   }, [displaySecond, remainingMs, splitState]);
 
+  const displayTitle = customIdentity?.title ?? topic?.name ?? modeLabel;
+  const displaySubtitle = customIdentity?.subtitle ?? topic?.subtitle ?? '';
+  const displayKicker = customIdentity?.kicker ?? topic?.jpKicker ?? '';
   const sourceLabel = source === 'roulette' ? 'Ruleta' : 'Tema elegido';
   const categoryKindLabel =
-    topic.mode === 'franchise' ? 'Franquicia' : 'Categoría';
+    topic?.mode === 'franchise' ? 'Franquicia' : 'Categoría';
 
   const titleDelaySec = Math.max(
     0,
@@ -253,12 +299,12 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
     <div
       className="app-screen-shell safe-top-bar safe-bottom-bar landscape-compact-intro relative h-full w-full overflow-x-clip overflow-y-auto flex items-center justify-center px-4 py-4 sm:py-6"
       style={{
-        background: `radial-gradient(circle at 50% 24%, ${theme.palette.roofMain}55 0%, ${theme.palette.chamberCompletedBg}F0 52%, #0B0E1A 100%)`,
+        background: `radial-gradient(circle at 50% 24%, ${effectivePalette.roofMain}55 0%, ${effectivePalette.chamberCompletedBg}F0 52%, #0B0E1A 100%)`,
       }}
     >
       {interactiveA11y && (
         <p role="status" aria-live="polite" className="sr-only">
-          Preparando {modeLabel}: {topic.name}. La partida comienza en 3 segundos.
+          Preparando {customIdentity ? displayTitle : `${modeLabel}: ${displayTitle}`}. La partida comienza en 3 segundos.
         </p>
       )}
       <PixelSceneBackdrop variant="arena" dimLevel="deep" />
@@ -268,7 +314,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-[1]"
         style={{
-          background: `linear-gradient(180deg, ${theme.palette.roofShadow}B8 0%, #0C1020CC 48%, ${theme.palette.chamberCompletedBg}E6 100%)`,
+          background: `linear-gradient(180deg, ${effectivePalette.roofShadow}B8 0%, #0C1020CC 48%, ${effectivePalette.chamberCompletedBg}E6 100%)`,
         }}
       />
 
@@ -307,7 +353,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
           className="landscape-compact-intro-card relative overflow-hidden px-5 py-5 sm:px-9 sm:py-7 text-center"
           style={{
             backgroundColor: '#12182AF2',
-            border: `4px solid ${theme.palette.borderActive}`,
+            border: `4px solid ${effectivePalette.borderActive}`,
             boxShadow: `0 0 0 3px #0A0D18, 0 12px 0 #0A0D18`,
           }}
         >
@@ -315,7 +361,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
             aria-hidden="true"
             className="absolute inset-x-0 top-0 h-2.5"
             style={{
-              background: `linear-gradient(90deg, ${theme.palette.roofShadow}, ${theme.palette.roofHi}, ${theme.palette.roofMain}, ${theme.palette.roofHi}, ${theme.palette.roofShadow})`,
+              background: `linear-gradient(90deg, ${effectivePalette.roofShadow}, ${effectivePalette.roofHi}, ${effectivePalette.roofMain}, ${effectivePalette.roofHi}, ${effectivePalette.roofShadow})`,
             }}
           />
 
@@ -323,27 +369,56 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
             <div>
               {/* Quiet unboxed metadata line */}
               <div className="landscape-compact-intro-meta mt-0.5 flex flex-wrap items-center justify-center gap-2 font-pixel-body text-xs sm:text-sm font-bold text-[#C4D0E5]">
-                <span>{modeLabel}</span>
-                <span aria-hidden="true">·</span>
-                <span style={{ color: theme.palette.accentHighlight }}>
-                  {sourceLabel}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{categoryKindLabel}</span>
+                {customIdentity?.metaLabel ? (
+                  <span style={{ color: effectivePalette.accentHighlight }}>
+                    {customIdentity.metaLabel}
+                  </span>
+                ) : (
+                  <>
+                    <span>{modeLabel}</span>
+                    <span aria-hidden="true">·</span>
+                    <span style={{ color: effectivePalette.accentHighlight }}>
+                      {sourceLabel}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{categoryKindLabel}</span>
+                  </>
+                )}
               </div>
+
+              {customIdentity?.heroVisual && (
+                <div className="mt-3 flex items-center justify-center">
+                  {customIdentity.heroVisual}
+                </div>
+              )}
 
               {/* Medallion + Selected Participant Avatars (1 to 4 players) */}
               <div className="landscape-compact-intro-medallion mt-4 flex flex-wrap items-center justify-center gap-3">
-                <div
-                  className="landscape-compact-intro-medallion-box flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center"
-                  style={{
-                    background: `radial-gradient(circle at 50% 35%, ${theme.palette.roofMain}99 0%, ${theme.palette.chamberActiveBg} 74%)`,
-                    border: `4px solid ${theme.palette.borderCompleted}`,
-                    boxShadow: `inset 0 0 0 3px ${theme.palette.roofShadow}, 0 5px 0 #0A0D18`,
-                  }}
-                >
-                  <TopicPixelIcon topicId={topic.id} size={48} />
-                </div>
+                {customIdentity?.emblem !== undefined ? (
+                  customIdentity.emblem ? (
+                    <div
+                      className="landscape-compact-intro-medallion-box flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center"
+                      style={{
+                        background: `radial-gradient(circle at 50% 35%, ${effectivePalette.roofMain}99 0%, ${effectivePalette.chamberActiveBg} 74%)`,
+                        border: `4px solid ${effectivePalette.borderCompleted}`,
+                        boxShadow: `inset 0 0 0 3px ${effectivePalette.roofShadow}, 0 5px 0 #0A0D18`,
+                      }}
+                    >
+                      {customIdentity.emblem}
+                    </div>
+                  ) : null
+                ) : (
+                  <div
+                    className="landscape-compact-intro-medallion-box flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center"
+                    style={{
+                      background: `radial-gradient(circle at 50% 35%, ${effectivePalette.roofMain}99 0%, ${effectivePalette.chamberActiveBg} 74%)`,
+                      border: `4px solid ${effectivePalette.borderCompleted}`,
+                      boxShadow: `inset 0 0 0 3px ${effectivePalette.roofShadow}, 0 5px 0 #0A0D18`,
+                    }}
+                  >
+                    <TopicPixelIcon topicId={topic?.id ?? 'default'} size={48} />
+                  </div>
+                )}
 
                 {participants && participants.length > 0 ? (
                   <div
@@ -374,8 +449,8 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
                           data-participant-avatar={avatarDef.id}
                           className={`landscape-compact-intro-avatar-box relative flex ${boxSizeClass} flex-col items-center justify-end overflow-hidden pb-1`}
                           style={{
-                            background: `radial-gradient(circle at 50% 65%, ${theme.palette.roofMain}66 0%, #0D1428 76%)`,
-                            border: `3px solid ${participant.accentHex ?? theme.palette.accentHighlight}`,
+                            background: `radial-gradient(circle at 50% 65%, ${effectivePalette.roofMain}66 0%, #0D1428 76%)`,
+                            border: `3px solid ${participant.accentHex ?? effectivePalette.accentHighlight}`,
                             boxShadow: `inset 0 0 0 2px #0A0D18, 0 5px 0 #0A0D18`,
                           }}
                         >
@@ -400,8 +475,8 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
                       data-testid="intro-cover-avatar"
                       className="landscape-compact-intro-avatar-box flex h-20 w-20 sm:h-24 sm:w-24 items-center justify-center overflow-hidden"
                       style={{
-                        background: `radial-gradient(circle at 50% 65%, ${theme.palette.roofMain}66 0%, #0D1428 76%)`,
-                        border: `4px solid ${theme.palette.accentHighlight}`,
+                        background: `radial-gradient(circle at 50% 65%, ${effectivePalette.roofMain}66 0%, #0D1428 76%)`,
+                        border: `4px solid ${effectivePalette.accentHighlight}`,
                         boxShadow: `inset 0 0 0 3px #0A0D18, 0 5px 0 #0A0D18`,
                       }}
                     >
@@ -417,31 +492,35 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
                 )}
               </div>
 
-              {/* Immediate Topic Title Block (NO entry animation, NEVER shows tower name) */}
+              {/* Immediate Title Block (NO entry animation, NEVER shows tower name) */}
               <div data-testid="intro-cover-title-block">
-                <p
-                  data-testid="intro-cover-location"
-                  className="landscape-compact-intro-kicker mt-4 font-pixel-body text-xs sm:text-sm font-bold tracking-[0.18em] uppercase"
-                  style={{ color: theme.palette.accentText }}
-                >
-                  {topic.jpKicker}
-                </p>
+                {displayKicker && (
+                  <p
+                    data-testid="intro-cover-location"
+                    className="landscape-compact-intro-kicker mt-4 font-pixel-body text-xs sm:text-sm font-bold tracking-[0.18em] uppercase"
+                    style={{ color: effectivePalette.accentText }}
+                  >
+                    {displayKicker}
+                  </p>
+                )}
 
                 <h1
                   data-testid="intro-cover-topic-name"
                   className="landscape-compact-intro-title mt-1.5 font-pixel-title text-xl sm:text-3xl leading-tight text-[#FFFDF7]"
                   style={{
                     textWrap: 'balance',
-                    textShadow: `0 4px 0 ${theme.palette.roofShadow}`,
+                    textShadow: `0 4px 0 ${effectivePalette.roofShadow}`,
                   }}
                 >
-                  {topic.name}
+                  {displayTitle}
                 </h1>
               </div>
 
-              <p className="landscape-compact-intro-subtitle mx-auto mt-2 max-w-lg font-pixel-body text-xs sm:text-sm leading-relaxed text-[#D8CCB6]">
-                {topic.subtitle}
-              </p>
+              {displaySubtitle && (
+                <p className="landscape-compact-intro-subtitle mx-auto mt-2 max-w-lg font-pixel-body text-xs sm:text-sm leading-relaxed text-[#D8CCB6]">
+                  {displaySubtitle}
+                </p>
+              )}
 
               {starterNote && (
                 <p className="mt-1.5 font-pixel-body text-xs sm:text-sm font-bold text-[#F0C66A]">
@@ -463,15 +542,15 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
                 key={displaySecond}
                 className="landscape-compact-intro-clock mt-1.5 flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center transition-transform duration-150 motion-reduce:transition-none"
                 style={{
-                  backgroundColor: theme.palette.chamberCompletedBg,
-                  border: `4px solid ${theme.palette.accentHighlight}`,
+                  backgroundColor: effectivePalette.chamberCompletedBg,
+                  border: `4px solid ${effectivePalette.accentHighlight}`,
                   boxShadow: `0 5px 0 #0A0D18`,
                 }}
               >
                 <span
                   className="landscape-compact-intro-digit font-pixel-hud text-5xl sm:text-6xl leading-none tabular-nums"
                   style={{
-                    color: theme.palette.accentHighlight,
+                    color: effectivePalette.accentHighlight,
                     textShadow: `0 3px 0 #0A0D18`,
                   }}
                 >
@@ -485,19 +564,19 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
                   className="h-2.5 w-full overflow-hidden"
                   style={{
                     backgroundColor: '#0A0D18',
-                    border: `2px solid ${theme.palette.borderCompleted}`,
+                    border: `2px solid ${effectivePalette.borderCompleted}`,
                   }}
                 >
                   <div
                     className="h-full origin-left transition-transform duration-75 motion-reduce:transition-none"
                     style={{
                       transform: `scaleX(${Math.max(0.02, progressPct / 100)})`,
-                      backgroundColor: theme.palette.accentHighlight,
+                      backgroundColor: effectivePalette.accentHighlight,
                     }}
                   />
                 </div>
                 <div className="mt-1.5 flex items-center justify-between font-pixel-body text-xs text-[#AEBAD0] tabular-nums">
-                  <span>Piso 1 · 30s por pregunta</span>
+                  <span>{footerLabel}</span>
                   <span>{Math.max(0, Math.ceil(remainingMs / 1000))}s</span>
                 </div>
               </div>
@@ -517,7 +596,9 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
   }
 
   const isOpening = splitState === 'opening';
-  const doorTransition = `transform ${splitDurationMs}ms cubic-bezier(0.65, 0, 0.35, 1)`;
+  const doorTransition = reducedMotion
+    ? 'none'
+    : `transform ${splitDurationMs}ms cubic-bezier(0.65, 0, 0.35, 1)`;
 
   return (
     <div
@@ -542,7 +623,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
           className="pointer-events-none absolute bottom-0 top-0 w-[3px]"
           style={{
             left: 'calc(50% - 3px)',
-            backgroundColor: theme.palette.borderActive,
+            backgroundColor: effectivePalette.borderActive,
             boxShadow: '-2px 0 8px rgba(8,11,22,0.85)',
             opacity: isOpening ? 1 : 0,
           }}
@@ -566,7 +647,7 @@ export const TopicIntroCover: React.FC<TopicIntroCoverProps> = ({
           className="pointer-events-none absolute bottom-0 top-0 w-[3px]"
           style={{
             left: '50%',
-            backgroundColor: theme.palette.borderActive,
+            backgroundColor: effectivePalette.borderActive,
             boxShadow: '2px 0 8px rgba(8,11,22,0.85)',
             opacity: isOpening ? 1 : 0,
           }}

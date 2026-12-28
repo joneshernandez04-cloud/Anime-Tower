@@ -49,6 +49,8 @@ import { DailyChallengeRepository } from './dailyChallengeRepository.ts';
 import { DailyChallengeScheduler } from './dailyChallengeScheduler.ts';
 import { TournamentRepository } from './tournamentRepository.ts';
 import { TournamentWsHub } from './tournamentWsHub.ts';
+import { CapitanOtakuQuestionProvider } from './capitanOtakuQuestionProvider.ts';
+import { CapitanOtakuRepository } from './capitanOtakuRepository.ts';
 import {
   createGoogleIdTokenVerifier,
   type GoogleIdTokenVerifier,
@@ -257,6 +259,10 @@ export function createAnimeTowerServer(
   const wsRoomRejoinLimiter = new MemoryRateLimiter(
     rl.wsRoomRejoinPerIp ?? { windowMs: 60_000, maxRequests: 20 }
   );
+  const wsRoomChatLimiter = new MemoryRateLimiter({
+    windowMs: 10_000,
+    maxRequests: 8,
+  });
 
   const allSharedLimiters = [
     healthLimiter,
@@ -270,6 +276,7 @@ export function createAnimeTowerServer(
     wsRoomCreateLimiter,
     wsRoomJoinLimiter,
     wsRoomRejoinLimiter,
+    wsRoomChatLimiter,
   ];
 
   const allowedOrigins = buildAllowedOriginsSet(
@@ -484,6 +491,11 @@ export function createAnimeTowerServer(
     }
   };
 
+  const captainQuestionProvider = new CapitanOtakuQuestionProvider();
+  const captainRepository = database.isConfigured()
+    ? new CapitanOtakuRepository(database)
+    : undefined;
+
   const roomManager =
     options.roomManager ??
     new RoomManager({
@@ -504,6 +516,8 @@ export function createAnimeTowerServer(
       },
       generateInfiniteNext: roomGenerateInfiniteNext,
       aiQuestionBankIndex,
+      captainQuestionProvider,
+      captainRepository,
       persistenceHooks,
       ...options.roomManagerOptions,
     });
@@ -1263,12 +1277,17 @@ export function createAnimeTowerServer(
           roomManager.createRoom(
             {
               mode: msg.mode,
+              visibility: msg.visibility,
               playerName: msg.playerName,
               avatarId: msg.avatarId,
               topicMode: msg.topicMode,
               selectedTopicId: msg.selectedTopicId,
               selectedTowerId: msg.selectedTowerId,
               towerFloors: msg.towerFloors,
+              captainWinMode: msg.captainWinMode,
+              captainRounds: msg.captainRounds,
+              captainTargetScore: msg.captainTargetScore,
+              captainTurnSeconds: msg.captainTurnSeconds,
               poolFilter: msg.poolFilter,
               initialLives: msg.initialLives,
               accountPlayerId: meta.accountPlayerId,
@@ -1438,6 +1457,19 @@ export function createAnimeTowerServer(
           roomManager.leaveRoom(msg, ws);
           scheduleIdleUnattachedCheck();
           break;
+        case 'room:chat': {
+          const chatDecision = wsRoomChatLimiter.consume(meta.ip);
+          if (!chatDecision.allowed) {
+            sendWsError(
+              ws,
+              'RATE_LIMITED',
+              'Envías mensajes demasiado rápido. Espera un segundo.'
+            );
+            break;
+          }
+          roomManager.sendChatMessage(msg, ws);
+          break;
+        }
         case 'versus:submit-answer':
           void roomManager.submitVersusAnswer(msg, ws);
           break;
@@ -1453,6 +1485,15 @@ export function createAnimeTowerServer(
           break;
         case 'rush:rematch-vote':
           roomManager.voteTowerRushRematch(msg, ws);
+          break;
+        case 'captain:action':
+          void roomManager.submitCaptainAction(msg, ws);
+          break;
+        case 'captain:sync':
+          roomManager.syncCaptainState(msg, ws);
+          break;
+        case 'captain:continue':
+          void roomManager.submitCaptainContinue(msg, ws);
           break;
         case 'tournament:create':
         case 'tournament:join':
@@ -1471,6 +1512,48 @@ export function createAnimeTowerServer(
           void tournamentWsHub.handleMessage(msg, ws, identity);
           break;
         }
+        case 'directory:subscribe':
+          roomManager.subscribeDirectory(msg.mode, ws);
+          break;
+        case 'directory:unsubscribe':
+          roomManager.unsubscribeDirectory(ws, msg.mode);
+          break;
+        case 'quickmatch:join': {
+          const joinDecision = wsRoomJoinLimiter.consume(meta.ip);
+          if (!joinDecision.allowed) {
+            sendWsError(
+              ws,
+              'RATE_LIMITED',
+              'Demasiados intentos de partida rápida. Espera unos segundos.'
+            );
+            return;
+          }
+          await refreshSocketIdentity(meta);
+          if (meta.accountPlayerId && meta.needsUsernameSetup) {
+            sendWsError(
+              ws,
+              'USERNAME_SETUP_REQUIRED',
+              'Debes configurar tu nombre de usuario permanente antes de buscar partida.'
+            );
+            return;
+          }
+          roomManager.requestQuickMatch(
+            {
+              mode: msg.mode,
+              playerName: msg.playerName,
+              avatarId: msg.avatarId,
+              accountPlayerId: meta.accountPlayerId,
+              accountUsername: meta.accountUsername,
+              needsUsernameSetup: meta.needsUsernameSetup,
+              unlockedAvatarIds: meta.unlockedAvatarIds,
+            },
+            ws
+          );
+          break;
+        }
+        case 'quickmatch:cancel':
+          roomManager.cancelQuickMatch(ws);
+          break;
       }
     });
 

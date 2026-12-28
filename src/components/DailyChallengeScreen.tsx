@@ -22,6 +22,7 @@ import {
   startDailyChallengeAttempt,
   submitDailyChallengeAnswer,
   type DailyChallengeAttemptDTO,
+  type DailyChallengeMode,
   type DailyChallengePublicMeta,
   type DailyChallengePublicQuestion,
   type DailyChallengeRankingEntryDTO,
@@ -51,9 +52,18 @@ function formatDurationMs(ms: number): string {
   return `${(clamped / 1000).toFixed(1)}s`;
 }
 
+function getDailyModeLabel(mode: DailyChallengeMode): string {
+  return mode === 'classic' ? 'Clásico' : 'Experto';
+}
+
+function getDailyModeTitle(mode: DailyChallengeMode): string {
+  return mode === 'classic' ? 'Reto Diario · Clásico' : 'Reto Diario · Experto';
+}
+
 function toAdapterTowerQuestion(
   q: DailyChallengePublicQuestion,
-  topic: TopicDefinition
+  topic: TopicDefinition,
+  mode: DailyChallengeMode
 ): TowerQuestion {
   return {
     id: q.opaqueQuestionId,
@@ -67,7 +77,7 @@ function toAdapterTowerQuestion(
     mostObviousCanonicalId: '',
     obviousAnswers: [],
     knownAnswers: [],
-    closedCanonicalPool: true,
+    closedCanonicalPool: mode === 'expert',
     referenceNotes: '',
   };
 }
@@ -145,6 +155,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
   onRequestAuth,
   onBack,
 }) => {
+  const [selectedMode, setSelectedMode] = useState<DailyChallengeMode>('expert');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<DailyChallengePublicMeta | null>(null);
@@ -153,6 +164,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
 
   const [inClassicPlay, setInClassicPlay] = useState(false);
+  const [activePlayMode, setActivePlayMode] = useState<DailyChallengeMode | null>(null);
   const [skipIntro, setSkipIntro] = useState(false);
   const [playRunKey, setPlayRunKey] = useState(1);
   const [finishedSummary, setFinishedSummary] = useState<GameSummary | null>(null);
@@ -164,6 +176,11 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
 
   const activeAttemptIdRef = useRef<string | null>(null);
   activeAttemptIdRef.current = attempt?.attemptId ?? null;
+  const todayReqIdRef = useRef(0);
+  const rankingReqIdRef = useRef(0);
+
+  const effectiveMode: DailyChallengeMode =
+    inClassicPlay && activePlayMode ? activePlayMode : selectedMode;
 
   const dailyTutorial = useModeTutorial('daily');
   const autoTutorialCheckedRef = useRef(false);
@@ -191,70 +208,104 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
     }
   }, []);
 
-  const loadRanking = useCallback(async (date?: string) => {
-    setRankingLoading(true);
-    setRankingError(null);
-    try {
-      const data = await fetchDailyChallengeRanking(date);
-      setRanking(data);
-    } catch (err) {
-      setRankingError(
-        err instanceof DailyChallengeApiError
-          ? err.message
-          : 'No se pudo cargar el ranking.'
-      );
-    } finally {
-      setRankingLoading(false);
-    }
-  }, []);
-
-  const loadToday = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const data = await fetchDailyChallengeToday();
-      setChallenge(data.challenge);
-      setAttempt(data.attempt);
-      setQuestion(data.question);
-      syncOffset(data.serverNow);
-      void loadRanking(data.challenge.challengeDate);
-
-      if (data.attempt && data.attempt.status !== 'in_progress') {
-        const topicDef: TopicDefinition = getTopicById(data.challenge.topicId) ?? {
-          id: data.challenge.topicId,
-          name: data.challenge.topicName,
-          mode: 'franchise',
-          subtitle: '',
-          jpKicker: '',
-          keywords: [],
-        };
-        const baseSummary = buildGameSummary({
-          gameMode: 'classic',
-          topicId: topicDef.id,
-          topicName: topicDef.name,
-          topicMode: topicDef.mode,
-          outcomes: buildOutcomesFromAttempt(data.attempt),
-        });
-        setFinishedSummary({
-          ...baseSummary,
-          totalTimeSeconds: Math.round(data.attempt.totalTimeMs / 1000),
-          completedTower: data.attempt.status === 'completed',
-        });
+  const loadRanking = useCallback(
+    async (date?: string, mode: DailyChallengeMode = 'expert') => {
+      const reqId = ++rankingReqIdRef.current;
+      setRankingLoading(true);
+      setRankingError(null);
+      try {
+        const data = await fetchDailyChallengeRanking(date, mode);
+        if (reqId !== rankingReqIdRef.current) return;
+        setRanking(data);
+      } catch (err) {
+        if (reqId !== rankingReqIdRef.current) return;
+        setRankingError(
+          err instanceof DailyChallengeApiError
+            ? err.message
+            : 'No se pudo cargar el ranking.'
+        );
+      } finally {
+        if (reqId === rankingReqIdRef.current) {
+          setRankingLoading(false);
+        }
       }
-    } catch (err) {
-      setLoadError(
-        err instanceof DailyChallengeApiError
-          ? err.message
-          : 'No se pudo conectar con el servidor del Reto Diario.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [syncOffset, loadRanking]);
+    },
+    []
+  );
+
+  const loadToday = useCallback(
+    async (mode: DailyChallengeMode) => {
+      const reqId = ++todayReqIdRef.current;
+      rankingReqIdRef.current += 1;
+      setLoading(true);
+      setLoadError(null);
+      setStartError(null);
+      setFinishedSummary(null);
+      setChallenge(null);
+      setAttempt(null);
+      setQuestion(null);
+      setRanking(null);
+      setRankingError(null);
+      try {
+        const data = await fetchDailyChallengeToday(mode);
+        if (reqId !== todayReqIdRef.current) return;
+        const resolvedMode: DailyChallengeMode =
+          data.challenge.mode === 'classic' || data.challenge.difficulty === 'classic'
+            ? 'classic'
+            : 'expert';
+        setChallenge({ ...data.challenge, mode: resolvedMode, difficulty: resolvedMode });
+        setAttempt(data.attempt);
+        setQuestion(data.question);
+        syncOffset(data.serverNow);
+        void loadRanking(data.challenge.challengeDate, resolvedMode);
+
+        if (data.attempt && data.attempt.status !== 'in_progress') {
+          const topicDef: TopicDefinition = getTopicById(data.challenge.topicId) ?? {
+            id: data.challenge.topicId,
+            name: data.challenge.topicName,
+            mode: 'franchise',
+            subtitle: '',
+            jpKicker: '',
+            keywords: [],
+          };
+          const baseSummary = buildGameSummary({
+            gameMode: 'classic',
+            topicId: topicDef.id,
+            topicName: topicDef.name,
+            topicMode: topicDef.mode,
+            outcomes: buildOutcomesFromAttempt(data.attempt),
+          });
+          setFinishedSummary({
+            ...baseSummary,
+            totalTimeSeconds: Math.round(data.attempt.totalTimeMs / 1000),
+            completedTower: data.attempt.status === 'completed',
+          });
+        }
+      } catch (err) {
+        if (reqId !== todayReqIdRef.current) return;
+        setLoadError(
+          err instanceof DailyChallengeApiError
+            ? err.message
+            : 'No se pudo conectar con el servidor del Reto Diario.'
+        );
+      } finally {
+        if (reqId === todayReqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [syncOffset, loadRanking]
+  );
 
   useEffect(() => {
-    void loadToday();
-  }, [loadToday, authenticated]);
+    if (inClassicPlay) return;
+    void loadToday(selectedMode);
+  }, [loadToday, selectedMode, authenticated, inClassicPlay]);
+
+  const handleSelectMode = (nextMode: DailyChallengeMode) => {
+    if (inClassicPlay || nextMode === selectedMode) return;
+    setSelectedMode(nextMode);
+  };
 
   const topicDef = useMemo<TopicDefinition | null>(() => {
     if (!challenge) return null;
@@ -279,6 +330,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
     const isResuming =
       Boolean(attempt) && attempt!.status === 'in_progress' && Boolean(question);
     setSkipIntro(isResuming);
+    setActivePlayMode(selectedMode);
     setPlayRunKey((k) => k + 1);
     setInClassicPlay(true);
   };
@@ -286,8 +338,12 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
   const dailyAdapter = useMemo<DailyChallengePlayAdapter | null>(() => {
     if (!challenge || !topicDef) return null;
 
+    const adapterMode: DailyChallengeMode = effectiveMode;
     const isResuming =
-      Boolean(attempt) && attempt!.status === 'in_progress' && Boolean(question);
+      Boolean(attempt) &&
+      attempt!.status === 'in_progress' &&
+      Boolean(question) &&
+      (!attempt!.mode || attempt!.mode === adapterMode);
 
     const initialRemainingMs = isResuming && question
       ? Math.max(0, Date.parse(question.floorEndsAt) - (Date.now() + clockOffsetMs))
@@ -309,8 +365,9 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
 
     return {
       challengeDate: challenge.challengeDate,
+      modeLabel: getDailyModeTitle(adapterMode),
       initialQuestion: isResuming && question
-        ? toAdapterTowerQuestion(question, topicDef)
+        ? toAdapterTowerQuestion(question, topicDef, adapterMode)
         : null,
       initialFloor: isResuming && attempt ? attempt.currentFloor : 1,
       initialRemainingMs,
@@ -321,7 +378,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
         ? undefined
         : async () => {
             try {
-              const started = await startDailyChallengeAttempt();
+              const started = await startDailyChallengeAttempt(adapterMode);
               setChallenge(started.challenge);
               setAttempt(started.attempt);
               setQuestion(started.question);
@@ -333,7 +390,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
                   Date.parse(started.attempt.serverNow)
               );
               return {
-                question: toAdapterTowerQuestion(started.question, topicDef),
+                question: toAdapterTowerQuestion(started.question, topicDef, adapterMode),
                 floor: started.attempt.currentFloor,
                 remainingMs: remMs,
               };
@@ -342,7 +399,8 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
                 setAttempt(err.attempt);
                 setQuestion(null);
                 setInClassicPlay(false);
-                void loadToday();
+                setActivePlayMode(null);
+                void loadToday(adapterMode);
                 return null;
               }
               setStartError(
@@ -351,6 +409,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
                   : 'Error de conexión al iniciar el Reto Diario.'
               );
               setInClassicPlay(false);
+              setActivePlayMode(null);
               return null;
             }
           },
@@ -387,7 +446,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
               message: res.message,
               acceptedAnswerName: res.acceptedAnswerName,
               nextQuestion: res.question
-                ? toAdapterTowerQuestion(res.question, topicDef)
+                ? toAdapterTowerQuestion(res.question, topicDef, adapterMode)
                 : null,
               nextRemainingMs: nextRemMs,
               floorTimeMs: floorRes?.timeMs,
@@ -422,7 +481,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
       },
       onTimeout: async () => {
         try {
-          const fresh = await fetchDailyChallengeToday();
+          const fresh = await fetchDailyChallengeToday(adapterMode);
           setAttempt(fresh.attempt);
           setQuestion(null);
           return {
@@ -459,6 +518,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
       },
       onComplete: ({ completedTower, totalTimeMs, usedAnswers, outcomes }) => {
         setInClassicPlay(false);
+        setActivePlayMode(null);
         const fullOutcomes: LevelOutcome[] = [];
         for (let floor = 1; floor <= 7; floor += 1) {
           const existing = outcomes.find((o) => o.level === floor);
@@ -492,10 +552,39 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
           completedTower,
           totalTimeSeconds: Math.round(totalTimeMs / 1000),
         });
-        void loadRanking(challenge.challengeDate);
+        void loadRanking(challenge.challengeDate, adapterMode);
       },
     };
-  }, [attempt, challenge, clockOffsetMs, loadRanking, loadToday, question, skipIntro, syncOffset, topicDef]);
+  }, [attempt, challenge, clockOffsetMs, effectiveMode, loadRanking, loadToday, question, skipIntro, syncOffset, topicDef]);
+
+  const modeSelector = (
+    <div
+      data-testid="daily-mode-selector"
+      role="group"
+      aria-label="Modalidad de Reto Diario"
+      className="grid grid-cols-2 gap-2"
+    >
+      {(['classic', 'expert'] as const).map((mode) => {
+        const isActive = selectedMode === mode;
+        const activeClass =
+          mode === 'classic' ? 'rpg-btn-cyan' : 'rpg-btn-gold';
+        return (
+          <button
+            key={mode}
+            type="button"
+            data-testid={`daily-mode-${mode}-btn`}
+            aria-pressed={isActive}
+            onClick={() => handleSelectMode(mode)}
+            className={`rpg-btn min-h-[42px] px-3 py-2 font-pixel-title text-xs tracking-wider transition-transform ${
+              isActive ? activeClass : 'rpg-btn-slate opacity-85 hover:opacity-100'
+            }`}
+          >
+            {getDailyModeLabel(mode)}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   const rankingSection = challenge ? (
     <section
@@ -505,7 +594,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="font-pixel-title text-sm sm:text-base text-[#FFFDF7] px-text-shadow">
-            RANKING DEL DÍA
+            RANKING DEL DÍA · {getDailyModeLabel(effectiveMode).toUpperCase()}
           </h2>
           <p className="font-pixel-hud text-xs text-[#9EB0CE]">
             {challenge.challengeDate} UTC · {challenge.topicName}
@@ -516,7 +605,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
           type="button"
           data-testid="daily-ranking-refresh-btn"
           disabled={rankingLoading}
-          onClick={() => void loadRanking(challenge.challengeDate)}
+          onClick={() => void loadRanking(challenge.challengeDate, effectiveMode)}
           className="rpg-btn rpg-btn-slate min-h-[38px] px-3 py-1.5 font-pixel-hud text-xs"
         >
           {rankingLoading ? 'Cargando...' : 'Actualizar'}
@@ -673,12 +762,16 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
           // Handled strictly via dailyAdapter.onComplete
         }}
         onExitToMenu={() => {
+          const modeToReload = activePlayMode ?? selectedMode;
           setInClassicPlay(false);
-          void loadToday();
+          setActivePlayMode(null);
+          void loadToday(modeToReload);
         }}
         onRestartRun={() => {
+          const modeToReload = activePlayMode ?? selectedMode;
           setInClassicPlay(false);
-          void loadToday();
+          setActivePlayMode(null);
+          void loadToday(modeToReload);
         }}
         onPauseStateChange={() => {
           // Server clock stays authoritative
@@ -688,7 +781,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
     );
   }
 
-  // 2) Finished Attempt -> EXACT Classic ResultsScreen with Daily Ranking section
+  // 2) Finished Attempt -> EXACT Classic ResultsScreen with mode switcher + Daily Ranking section
   if (finishedSummary && challenge) {
     return (
       <ResultsScreen
@@ -701,8 +794,13 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
         onBackToMenu={onBack}
         hidePlayAgain
         hideChangeTopic
-        modeBadgeLabel={`RETO DIARIO · EXPERTO · ${challenge.challengeDate} UTC`}
-        extraSection={rankingSection}
+        modeBadgeLabel={`${getDailyModeTitle(effectiveMode).toUpperCase()} · ${challenge.challengeDate} UTC`}
+        extraSection={
+          <div className="space-y-4">
+            <div className="mx-auto w-full max-w-md pt-4">{modeSelector}</div>
+            {rankingSection}
+          </div>
+        }
       />
     );
   }
@@ -729,7 +827,7 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
 
           <div className="flex flex-wrap items-center justify-center gap-2">
             <span className="font-pixel-title text-xs sm:text-sm tracking-wider text-[#F0C66A] px-text-shadow">
-              RETO DIARIO — EXPERTO
+              {getDailyModeTitle(selectedMode).toUpperCase()}
             </span>
             {challenge && (
               <span className="border border-[#F0C66A]/60 bg-[#2B2210] px-2 py-0.5 font-pixel-hud text-xs text-[#FCE6A6]">
@@ -744,7 +842,8 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
 
       <main className="relative z-10 flex-1 mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 flex flex-col justify-center">
         {loading && (
-          <div className="rpg-panel-gold mx-auto max-w-lg p-6 text-center">
+          <div className="rpg-panel-gold mx-auto w-full max-w-2xl p-6 text-center space-y-4">
+            {modeSelector}
             <p className="font-pixel-body text-base text-[#F2E8D5]">
               Cargando reto diario...
             </p>
@@ -752,14 +851,15 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
         )}
 
         {!loading && loadError && (
-          <div className="rpg-panel-red mx-auto max-w-lg p-6 text-center space-y-4">
+          <div className="rpg-panel-red mx-auto w-full max-w-2xl p-6 text-center space-y-4">
+            {modeSelector}
             <p className="font-pixel-title text-sm text-[#F2ACA6]">
               RETO NO DISPONIBLE
             </p>
             <p className="font-pixel-body text-sm text-[#E9DFC9]">{loadError}</p>
             <button
               type="button"
-              onClick={() => void loadToday()}
+              onClick={() => void loadToday(selectedMode)}
               className="rpg-btn rpg-btn-slate px-4 py-2 font-pixel-body text-sm font-bold"
             >
               Reintentar
@@ -769,14 +869,32 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
 
         {!loading && !loadError && challenge && (
           <>
-            <section className="rpg-panel-gold mx-auto w-full max-w-2xl p-6 sm:p-8 space-y-6">
+            <section
+              className={`${
+                selectedMode === 'classic' ? 'rpg-panel-cyan' : 'rpg-panel-gold'
+              } mx-auto w-full max-w-2xl p-6 sm:p-8 space-y-6`}
+            >
+              {modeSelector}
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-4">
-                  <div className="border-2 border-[#F0C66A] bg-[#101426] p-3">
+                  <div
+                    className={`border-2 bg-[#101426] p-3 ${
+                      selectedMode === 'classic'
+                        ? 'border-[#39B9D0]'
+                        : 'border-[#F0C66A]'
+                    }`}
+                  >
                     <TopicPixelIcon topicId={challenge.topicId} size={36} />
                   </div>
                   <div>
-                    <p className="font-pixel-hud text-xs tracking-wider text-[#F0C66A]">
+                    <p
+                      className={`font-pixel-hud text-xs tracking-wider ${
+                        selectedMode === 'classic'
+                          ? 'text-[#77D8D5]'
+                          : 'text-[#F0C66A]'
+                      }`}
+                    >
                       TEMÁTICA DEL DÍA
                     </p>
                     <h1 className="font-pixel-title text-xl sm:text-2xl text-[#FFFDF7] px-text-shadow">
@@ -788,8 +906,14 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
                   <span className="border border-[#F0C66A]/60 bg-[#2B2210] px-2.5 py-1 font-pixel-hud text-xs text-[#FCE6A6]">
                     7 pisos
                   </span>
-                  <span className="border border-[#D87872]/70 bg-[#361D2E] px-2.5 py-1 font-pixel-hud text-xs text-[#F2ACA6]">
-                    Experto
+                  <span
+                    className={`border px-2.5 py-1 font-pixel-hud text-xs ${
+                      selectedMode === 'classic'
+                        ? 'border-[#39B9D0]/70 bg-[#132539] text-[#77D8D5]'
+                        : 'border-[#D87872]/70 bg-[#361D2E] text-[#F2ACA6]'
+                    }`}
+                  >
+                    {getDailyModeLabel(selectedMode)}
                   </span>
                   <span className="border border-[#394D70] bg-[#101426] px-2.5 py-1 font-pixel-hud text-xs text-[#77D8D5]">
                     30s / piso
@@ -805,30 +929,32 @@ export const DailyChallengeScreen: React.FC<DailyChallengeScreenProps> = ({
                 </div>
               </div>
 
-              <div>
-                <p className="font-pixel-hud text-xs text-[#D8CCB6] mb-2">
-                  MÁX. RESPUESTAS POR PISO
-                </p>
-                <div className="grid grid-cols-7 gap-1.5 text-center">
-                  {challenge.maxCanonicalAnswersByFloor.map((maxCount, idx) => (
-                    <div
-                      key={idx + 1}
-                      className={`border py-2 px-1 ${
-                        idx === 6
-                          ? 'border-[#F0C66A] bg-[#2B2210] text-[#FCE6A6]'
-                          : 'border-[#394D70] bg-[#101426]/85 text-[#F2E8D5]'
-                      }`}
-                    >
-                      <div className="font-pixel-hud text-[10px] text-[#9EB0CE]">
-                        P{idx + 1}
+              {selectedMode === 'expert' && (
+                <div data-testid="daily-expert-caps">
+                  <p className="font-pixel-hud text-xs text-[#D8CCB6] mb-2">
+                    MÁX. RESPUESTAS POR PISO
+                  </p>
+                  <div className="grid grid-cols-7 gap-1.5 text-center">
+                    {challenge.maxCanonicalAnswersByFloor.map((maxCount, idx) => (
+                      <div
+                        key={idx + 1}
+                        className={`border py-2 px-1 ${
+                          idx === 6
+                            ? 'border-[#F0C66A] bg-[#2B2210] text-[#FCE6A6]'
+                            : 'border-[#394D70] bg-[#101426]/85 text-[#F2E8D5]'
+                        }`}
+                      >
+                        <div className="font-pixel-hud text-[10px] text-[#9EB0CE]">
+                          P{idx + 1}
+                        </div>
+                        <div className="font-pixel-body text-base font-bold">
+                          {maxCount}
+                        </div>
                       </div>
-                      <div className="font-pixel-body text-base font-bold">
-                        {maxCount}
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {!authenticated ? (
                 <div className="border-2 border-[#39B9D0]/60 bg-[#132539] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

@@ -29,6 +29,7 @@ import { Link } from 'pixelarticons/react/Link.js';
 import { Lock } from 'pixelarticons/react/Lock.js';
 import { Login } from 'pixelarticons/react/Login.js';
 import { Logout } from 'pixelarticons/react/Logout.js';
+import { MessageText } from 'pixelarticons/react/MessageText.js';
 import { Minus } from 'pixelarticons/react/Minus.js';
 import { Music } from 'pixelarticons/react/Music.js';
 import { Play } from 'pixelarticons/react/Play.js';
@@ -61,6 +62,7 @@ const PIXEL_UI_ICON_MAP = {
   'arrow-right': ArrowRight,
   'arrow-up': ArrowUp,
   chart: ChartBarBig,
+  chat: MessageText,
   check: Check,
   'chevron-down': ChevronDown,
   'chevron-left': ChevronLeft,

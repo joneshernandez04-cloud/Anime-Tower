@@ -1,9 +1,16 @@
 import type {
+  CapitanOtakuActionPayload,
+  CapitanOtakuRoundsOption,
+  CapitanOtakuTargetScoreOption,
+  CapitanOtakuTurnSecondsOption,
+  CapitanOtakuWinMode,
   ClientRoomMessage,
+  OnlineRoomChatMessage,
   OnlineRoomMode,
   OnlineRoomPreview,
   OnlineRoomState,
   OnlineTopicSelectionMode,
+  RoomVisibility,
   ServerRoomMessage,
   TowerRushTowerFloors,
 } from '../game/roomTypes';
@@ -27,11 +34,19 @@ export interface RoomClientListeners {
   onJoined: (creds: RoomSessionCredentials, state: OnlineRoomState, clockOffsetMs: number) => void;
   onError: (message: string, code?: string) => void;
   onKicked: (reason: string) => void;
+  onChatMessage?: (message: OnlineRoomChatMessage) => void;
+  onChatHistory?: (messages: OnlineRoomChatMessage[]) => void;
   onVersusAnswerFeedback?: (
     feedback: Extract<ServerRoomMessage, { type: 'versus:answer-feedback' }>
   ) => void;
   onTowerRushAnswerFeedback?: (
     feedback: Extract<ServerRoomMessage, { type: 'rush:answer-feedback' }>
+  ) => void;
+  onCaptainActionAccepted?: (
+    ack: Extract<ServerRoomMessage, { type: 'captain:action-accepted' }>
+  ) => void;
+  onCaptainActionRejected?: (
+    err: Extract<ServerRoomMessage, { type: 'captain:action-rejected' }>
   ) => void;
   onReconnectingChange?: (reconnecting: boolean) => void;
   onWakeupStateChange?: (state: ServerWakeupState) => void;
@@ -43,6 +58,15 @@ export interface RoomClientListeners {
     event: Extract<ServerRoomMessage, { type: 'tournament:round-advanced' }>
   ) => void;
   onTournamentError?: (message: string, code?: string) => void;
+  onDirectorySnapshot?: (
+    snapshot: Extract<ServerRoomMessage, { type: 'directory:snapshot' }>
+  ) => void;
+  onDirectoryUpdated?: (
+    update: Extract<ServerRoomMessage, { type: 'directory:updated' }>
+  ) => void;
+  onQuickMatchStatus?: (
+    status: Extract<ServerRoomMessage, { type: 'quickmatch:status' }>
+  ) => void;
 }
 
 const COLD_START_HINT_DELAY_MS = 3_000;
@@ -104,6 +128,18 @@ export class OnlineRoomClient {
 
   public getCredentials(): RoomSessionCredentials | null {
     return this.credentials;
+  }
+
+  public adoptSession(creds: RoomSessionCredentials): void {
+    this.credentials = creds;
+    this.pendingQueue = [];
+    this.connect();
+  }
+
+  public detachForHandoff(): void {
+    this.credentials = null;
+    this.pendingQueue = [];
+    this.disconnect();
   }
 
   public connect(): void {
@@ -184,11 +220,23 @@ export class OnlineRoomClient {
           this.credentials = null;
           this.listeners.onKicked(msg.reason);
           break;
+        case 'room:chat-message':
+          this.listeners.onChatMessage?.(msg.message);
+          break;
+        case 'room:chat-history':
+          this.listeners.onChatHistory?.(msg.messages);
+          break;
         case 'versus:answer-feedback':
           this.listeners.onVersusAnswerFeedback?.(msg);
           break;
         case 'rush:answer-feedback':
           this.listeners.onTowerRushAnswerFeedback?.(msg);
+          break;
+        case 'captain:action-accepted':
+          this.listeners.onCaptainActionAccepted?.(msg);
+          break;
+        case 'captain:action-rejected':
+          this.listeners.onCaptainActionRejected?.(msg);
           break;
         case 'tournament:state':
           this.listeners.onTournamentState?.(msg.state);
@@ -201,6 +249,17 @@ export class OnlineRoomClient {
           break;
         case 'tournament:error':
           this.listeners.onTournamentError?.(msg.message, msg.code);
+          break;
+        case 'directory:snapshot':
+          this.clockOffsetMs = msg.serverNow - Date.now();
+          this.listeners.onDirectorySnapshot?.(msg);
+          break;
+        case 'directory:updated':
+          this.clockOffsetMs = msg.serverNow - Date.now();
+          this.listeners.onDirectoryUpdated?.(msg);
+          break;
+        case 'quickmatch:status':
+          this.listeners.onQuickMatchStatus?.(msg);
           break;
       }
     });
@@ -235,12 +294,17 @@ export class OnlineRoomClient {
 
   public createRoom(params: {
     mode: OnlineRoomMode;
+    visibility?: RoomVisibility;
     playerName: string;
     avatarId?: string;
     topicMode?: OnlineTopicSelectionMode;
     selectedTopicId?: string;
     selectedTowerId?: TowerId;
     towerFloors?: TowerRushTowerFloors;
+    captainWinMode?: CapitanOtakuWinMode;
+    captainRounds?: CapitanOtakuRoundsOption;
+    captainTargetScore?: CapitanOtakuTargetScoreOption;
+    captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
     poolFilter?: RoulettePoolFilter;
     initialLives?: number;
   }): void {
@@ -285,6 +349,10 @@ export class OnlineRoomClient {
     selectedTopicId?: string;
     selectedTowerId?: TowerId;
     towerFloors?: TowerRushTowerFloors;
+    captainWinMode?: CapitanOtakuWinMode;
+    captainRounds?: CapitanOtakuRoundsOption;
+    captainTargetScore?: CapitanOtakuTargetScoreOption;
+    captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
     poolFilter?: RoulettePoolFilter;
     initialLives?: number;
   }): void {
@@ -293,6 +361,15 @@ export class OnlineRoomClient {
       type: 'room:update-settings',
       ...this.credentials,
       ...params,
+    });
+  }
+
+  public sendChatMessage(text: string): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'room:chat',
+      ...this.credentials,
+      text,
     });
   }
 
@@ -400,6 +477,38 @@ export class OnlineRoomClient {
     });
   }
 
+  public subscribeDirectory(mode: OnlineRoomMode): void {
+    this.send({
+      type: 'directory:subscribe',
+      mode,
+    });
+  }
+
+  public unsubscribeDirectory(mode?: OnlineRoomMode): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.sendRaw(
+      mode !== undefined
+        ? { type: 'directory:unsubscribe', mode }
+        : { type: 'directory:unsubscribe' }
+    );
+  }
+
+  public requestQuickMatch(params: {
+    mode: OnlineRoomMode;
+    playerName: string;
+    avatarId?: string;
+  }): void {
+    this.send({
+      type: 'quickmatch:join',
+      ...params,
+    });
+  }
+
+  public cancelQuickMatch(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.sendRaw({ type: 'quickmatch:cancel' });
+  }
+
   public submitTowerRushAnswer(floor: number, answer: string): void {
     if (!this.credentials) return;
     this.send({
@@ -416,6 +525,38 @@ export class OnlineRoomClient {
       type: 'rush:rematch-vote',
       ...this.credentials,
       accept,
+    });
+  }
+
+  public sendCaptainAction(
+    turnSeq: number,
+    action: CapitanOtakuActionPayload,
+    actionId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  ): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'captain:action',
+      ...this.credentials,
+      actionId,
+      turnSeq,
+      action,
+    });
+  }
+
+  public syncCaptainState(): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'captain:sync',
+      ...this.credentials,
+    });
+  }
+
+  public sendCaptainContinue(roundNumber: number): void {
+    if (!this.credentials) return;
+    this.send({
+      type: 'captain:continue',
+      ...this.credentials,
+      roundNumber,
     });
   }
 

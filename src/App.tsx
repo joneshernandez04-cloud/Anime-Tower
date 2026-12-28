@@ -118,7 +118,7 @@ import { resolveDistinctOwnedAvatars } from './components/OwnedAvatarQuickPicker
 import { musicManager } from './audio/music-manager';
 import { getTopicById } from './game/catalog';
 import type { TowerWarehouseVariant } from './game/devTowerWarehouse';
-import type { OnlineRoomMode } from './game/roomTypes';
+import type { OnlineRoomMode, OnlineRoomState, RoomVisibility } from './game/roomTypes';
 import { soundEngine } from './game/sound';
 import {
   clearPlayerStats,
@@ -237,6 +237,14 @@ export default function App() {
   );
   const [onlineRoomMode, setOnlineRoomMode] =
     useState<OnlineRoomMode>('versus');
+  const [onlineRoomVisibility, setOnlineRoomVisibility] =
+    useState<RoomVisibility>('private');
+  const [onlineSessionSeed, setOnlineSessionSeed] = useState<{
+    code: string;
+    playerId: string;
+    playerToken: string;
+    state: OnlineRoomState;
+  } | null>(null);
   const [onlineReturnScreen, setOnlineReturnScreen] =
     useState<AppScreen>('title');
   const [onlineBodyState, setOnlineBodyState] = useState<
@@ -594,11 +602,14 @@ export default function App() {
     (
       mode: OnlineRoomMode = 'versus',
       code = '',
-      returnTo: AppScreen = 'title'
+      returnTo: AppScreen = 'title',
+      visibility: RoomVisibility = 'private'
     ) => {
       soundEngine.play('select');
       setOnlineRoomMode(mode);
       setOnlineRoomCode(code);
+      setOnlineRoomVisibility(visibility);
+      setOnlineSessionSeed(null);
       setOnlineReturnScreen(returnTo);
       setOnlineBodyState('title');
       setIsPaused(false);
@@ -1084,11 +1095,30 @@ export default function App() {
           versusSession={versusSession}
           survivalConfig={survivalConfig}
           activeAvatarId={activeAvatarId}
+          accountUsername={
+            authSession.authenticated ? authSession.player?.username ?? null : null
+          }
           onSelectMode={handleSelectMode}
           onOpenAvatars={() => handleOpenAvatars('select-mode')}
-          onOpenOnlineRoom={(mode) =>
-            handleOpenOnlineRoom(mode ?? 'versus', '', 'select-mode')
+          onOpenOnlineRoom={(mode, roomCode, visibility) =>
+            handleOpenOnlineRoom(
+              mode ?? 'versus',
+              roomCode ?? '',
+              'select-mode',
+              visibility ?? 'private'
+            )
           }
+          onQuickMatchJoined={(seed) => {
+            soundEngine.play('select');
+            setOnlineRoomMode(seed.state.mode);
+            setOnlineRoomCode(seed.code);
+            setOnlineRoomVisibility('public');
+            setOnlineSessionSeed(seed);
+            setOnlineReturnScreen('select-mode');
+            setOnlineBodyState('title');
+            setIsPaused(false);
+            setScreen('online-room');
+          }}
           onBack={() => {
             soundEngine.play('select');
             setScreen('title');
@@ -1441,6 +1471,8 @@ export default function App() {
                   <OnlineRoomScreen
                     initialMode={onlineRoomMode}
                     initialRoomCode={onlineRoomCode}
+                    initialVisibility={onlineRoomVisibility}
+                    initialSessionSeed={onlineSessionSeed}
                     accountUsername={
                       authSession.authenticated
                         ? authSession.player?.username ?? null
@@ -1452,18 +1484,20 @@ export default function App() {
                         : null
                     }
                     activeAvatarId={
-                      economy.mode === 'account'
+                      import.meta.env.DEV || economy.mode === 'account'
                         ? activeAvatarId
                         : DEFAULT_AVATAR_ID
                     }
                     unlockedAvatarIds={
-                      economy.mode === 'account'
-                        ? economy.unlockedAvatarIds
+                      import.meta.env.DEV || economy.mode === 'account'
+                        ? effectiveUnlockedAvatarIds
                         : [DEFAULT_AVATAR_ID]
                     }
                     onSelectAvatar={(id) => {
                       soundEngine.play('select');
-                      void economy.selectActiveAvatar(id);
+                      void (import.meta.env.DEV
+                        ? handleSelectAvatar(id)
+                        : economy.selectActiveAvatar(id));
                     }}
                     onOpenAvatars={() => handleOpenAvatars('online-room')}
                     soundEnabled={headerAudioActive}

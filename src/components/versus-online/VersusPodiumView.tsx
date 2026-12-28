@@ -34,6 +34,7 @@ export interface VersusPodiumViewProps {
   onVoteRematch: (accept: boolean) => void;
   onReturnToLobby?: () => void;
   onLeaveRoom: () => void;
+  headerChatSlot?: React.ReactNode;
 }
 
 function getPlacementLabel(placement: number | null, isTied: boolean): string {
@@ -67,6 +68,7 @@ export const VersusPodiumView: React.FC<VersusPodiumViewProps> = ({
   onVoteRematch,
   onReturnToLobby,
   onLeaveRoom,
+  headerChatSlot,
 }) => {
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
 
@@ -158,6 +160,7 @@ export const VersusPodiumView: React.FC<VersusPodiumViewProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-2">
+            {headerChatSlot}
             <button
               type="button"
               onClick={onToggleSound}

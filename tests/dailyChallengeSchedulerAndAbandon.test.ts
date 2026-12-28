@@ -79,10 +79,12 @@ describe('Lote 11 — Pre-generation scheduler & authoritative abandon', () => {
     expect(r2.failedDates).toEqual([]);
     expect(r1.datesChecked).toHaveLength(7);
 
-    const countRes = await db.query<{ count: string | number }>(
-      `SELECT COUNT(*) AS count FROM daily_challenges`
+    const countRes = await db.query<{ mode: string; count: string | number }>(
+      `SELECT mode, COUNT(*) AS count FROM daily_challenges GROUP BY mode ORDER BY mode`
     );
-    expect(Number(countRes.rows[0].count)).toBe(7);
+    const countsByMode = Object.fromEntries(countRes.rows.map((row) => [row.mode, Number(row.count)]));
+    expect(countsByMode).toEqual({ classic: 7, expert: 7 });
+    expect(Object.values(countsByMode).reduce((sum, n) => sum + n, 0)).toBe(14);
 
     // Now GET /today serves the pre-generated challenge immediately
     const okRes = await fetch(`${baseUrl}/api/daily-challenge/today`);

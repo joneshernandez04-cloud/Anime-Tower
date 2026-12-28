@@ -1,3 +1,5 @@
+export type DailyChallengeMode = 'expert' | 'classic';
+
 export type DailyChallengeAttemptStatus =
   | 'in_progress'
   | 'completed'
@@ -7,11 +9,12 @@ export type DailyChallengeAttemptStatus =
 
 export interface DailyChallengePublicMeta {
   challengeDate: string;
+  mode?: DailyChallengeMode;
   topicId: string;
   topicName: string;
   totalFloors: number;
   floorDurationSeconds: number;
-  difficulty: 'expert';
+  difficulty: DailyChallengeMode;
   maxCanonicalAnswersByFloor: number[];
   availability: 'available';
   contractVersion: string;
@@ -42,6 +45,7 @@ export interface DailyChallengeFloorResultEntry {
 export interface DailyChallengeAttemptDTO {
   attemptId: string;
   challengeDate: string;
+  mode?: DailyChallengeMode;
   status: DailyChallengeAttemptStatus;
   currentFloor: number;
   floorsCompleted: number;
@@ -109,8 +113,11 @@ export class DailyChallengeApiError extends Error {
   }
 }
 
-export async function fetchDailyChallengeToday(): Promise<DailyChallengeTodayResponse> {
-  const res = await fetch('/api/daily-challenge/today', {
+export async function fetchDailyChallengeToday(
+  mode?: DailyChallengeMode
+): Promise<DailyChallengeTodayResponse> {
+  const query = mode ? `?mode=${encodeURIComponent(mode)}` : '';
+  const res = await fetch(`/api/daily-challenge/today${query}`, {
     method: 'GET',
     credentials: 'same-origin',
     headers: { Accept: 'application/json' },
@@ -126,7 +133,10 @@ export async function fetchDailyChallengeToday(): Promise<DailyChallengeTodayRes
   return data as DailyChallengeTodayResponse;
 }
 
-export async function startDailyChallengeAttempt(): Promise<DailyChallengeStartResponse> {
+export async function startDailyChallengeAttempt(
+  mode?: DailyChallengeMode
+): Promise<DailyChallengeStartResponse> {
+  const payload = mode ? { mode } : {};
   const res = await fetch('/api/daily-challenge/start', {
     method: 'POST',
     credentials: 'same-origin',
@@ -134,7 +144,7 @@ export async function startDailyChallengeAttempt(): Promise<DailyChallengeStartR
       Accept: 'application/json',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({}),
+    body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -167,6 +177,7 @@ export type DailyChallengeMyRankingStatus =
 
 export interface DailyChallengeRankingResponse {
   challengeDate: string;
+  mode?: DailyChallengeMode;
   exists: boolean;
   topicId: string | null;
   topicName: string | null;
@@ -179,9 +190,14 @@ export interface DailyChallengeRankingResponse {
 }
 
 export async function fetchDailyChallengeRanking(
-  date?: string
+  date?: string,
+  mode?: DailyChallengeMode
 ): Promise<DailyChallengeRankingResponse> {
-  const query = date ? `?date=${encodeURIComponent(date)}` : '';
+  const params = new URLSearchParams();
+  if (date) params.set('date', date);
+  if (mode) params.set('mode', mode);
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : '';
   const res = await fetch(`/api/daily-challenge/ranking${query}`, {
     method: 'GET',
     credentials: 'same-origin',

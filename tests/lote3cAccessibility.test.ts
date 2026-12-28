@@ -185,7 +185,6 @@ describe('Lote 3C · P2 Landmarks, heading hierarchy, 200% scalability & visual 
     const title = readProjectFile('src/components/TitleScreen.tsx');
     expect(title).toContain('<header');
     expect(title).toContain('<main');
-    expect(title).toContain('<footer');
 
     for (const screen of [
       'src/components/ModeSelector.tsx',

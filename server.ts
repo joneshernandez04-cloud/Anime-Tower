@@ -46,7 +46,11 @@ const PORT = resolvePort();
 const HOST = parseCliFlag('--host') ?? process.env.HOST ?? '0.0.0.0';
 
 async function startServer() {
-  const instance = createAnimeTowerServer();
+  const instance = createAnimeTowerServer({
+    roomManagerOptions: {
+      allowAllAvatarsInDev: !IS_PROD && process.env.VITEST !== 'true',
+    },
+  });
   const { app, httpServer } = instance;
 
   let viteServer: { close: () => Promise<void> } | null = null;

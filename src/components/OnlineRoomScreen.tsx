@@ -2,8 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_AVATAR_ID } from '../game/avatarCatalog';
 import { ALL_TOPICS, getTopicById } from '../game/catalog';
 import type {
+  CapitanOtakuRoundsOption,
+  CapitanOtakuTargetScoreOption,
+  CapitanOtakuTurnSecondsOption,
+  CapitanOtakuWinMode,
+  OnlineRoomChatMessage,
   OnlineRoomMode,
   OnlineRoomState,
+  RoomVisibility,
   TowerRushTowerFloors,
 } from '../game/roomTypes';
 import {
@@ -32,9 +38,11 @@ import {
   type RoomSessionCredentials,
 } from '../services/roomClient';
 import { OnlineCountdownDisplay } from './CountdownDisplay';
-import { AvatarPortrait } from './AvatarSprite';
+import { OnlineChatHeaderButton, OnlineRoomChat } from './OnlineRoomChat';
+import { AvatarPortrait, AvatarSprite } from './AvatarSprite';
 import { OwnedAvatarQuickPicker } from './OwnedAvatarQuickPicker';
 import { TopicIntroCover } from './TopicIntroCover';
+import { TowerCinematicIntro } from './tower/TowerCinematicIntro';
 import { TowerScene } from './tower/TowerScene';
 import { TowerVisual, type TowerTierInfo } from './TowerVisual';
 import {
@@ -55,10 +63,30 @@ import {
 } from './TournamentBracketPanel';
 import type { PublicTournamentStateDTO } from '../server/tournamentRepository';
 import { TowerRushPodiumView } from './tower-rush/TowerRushPodiumView';
+import {
+  CapitanOtakuArenaView,
+  type CapitanOtakuFeedback,
+} from './capitan-otaku/CapitanOtakuArenaView';
+import { CapitanOtakuPodiumView } from './capitan-otaku/CapitanOtakuPodiumView';
+import {
+  PixelCaptainHatSvg,
+  PixelHorizonLayer,
+  PixelOceanBackLayer,
+  PixelOceanWavesLayer,
+  PixelShipSprite,
+  PixelSkyLayer,
+} from './capitan-otaku/CapitanOtakuPixelScene';
 
 interface OnlineRoomScreenProps {
   initialMode?: OnlineRoomMode;
   initialRoomCode?: string;
+  initialVisibility?: RoomVisibility;
+  initialSessionSeed?: {
+    code: string;
+    playerId: string;
+    playerToken: string;
+    state: OnlineRoomState;
+  } | null;
   accountUsername?: string | null;
   accountPlayerId?: string | null;
   activeAvatarId?: string;
@@ -126,6 +154,8 @@ async function copyTextSafely(text: string): Promise<boolean> {
 export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
   initialMode = 'versus',
   initialRoomCode = '',
+  initialVisibility = 'private',
+  initialSessionSeed = null,
   accountUsername = null,
   accountPlayerId = null,
   activeAvatarId,
@@ -145,15 +175,41 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     .slice(0, 6);
 
   const [createMode, setCreateMode] = useState<OnlineRoomMode>(initialMode);
+  const [captainFeedback, setCaptainFeedback] = useState<CapitanOtakuFeedback | null>(null);
   const [createTowerFloors, setCreateTowerFloors] = useState<TowerRushTowerFloors>(7);
+  const [createCaptainWinMode, setCreateCaptainWinMode] = useState<CapitanOtakuWinMode>('rounds');
+  const [createCaptainRounds, setCreateCaptainRounds] = useState<CapitanOtakuRoundsOption>(7);
+  const [createCaptainTargetScore, setCreateCaptainTargetScore] = useState<CapitanOtakuTargetScoreOption>(20);
+  const [createCaptainTurnSeconds, setCreateCaptainTurnSeconds] = useState<CapitanOtakuTurnSecondsOption>(15);
   const [hostNameInput, setHostNameInput] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState(normalizedInitialCode);
   const [joinNameInput, setJoinNameInput] = useState('');
   const [roomPreview, setRoomPreview] = useState<RoomPreviewResult | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
-  const [credentials, setCredentials] = useState<RoomSessionCredentials | null>(null);
-  const [roomState, setRoomState] = useState<OnlineRoomState | null>(null);
+  const [credentials, setCredentials] = useState<RoomSessionCredentials | null>(() =>
+    initialSessionSeed
+      ? {
+          code: initialSessionSeed.code,
+          playerId: initialSessionSeed.playerId,
+          playerToken: initialSessionSeed.playerToken,
+        }
+      : null
+  );
+  const [roomState, setRoomState] = useState<OnlineRoomState | null>(
+    () => initialSessionSeed?.state ?? null
+  );
+  const [chatMessages, setChatMessages] = useState<OnlineRoomChatMessage[]>([]);
+  const [inGameChatOpen, setInGameChatOpen] = useState(false);
+  const [inGameChatUnread, setInGameChatUnread] = useState(0);
+  const inGameChatOpenRef = useRef(false);
+  inGameChatOpenRef.current = inGameChatOpen;
+  const localPlayerIdRef = useRef<string | null>(initialSessionSeed?.playerId ?? null);
+  localPlayerIdRef.current = credentials?.playerId ?? null;
+  const currentPhaseRef = useRef<OnlineRoomState['phase'] | null>(
+    initialSessionSeed?.state.phase ?? null
+  );
+  currentPhaseRef.current = roomState?.phase ?? null;
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -297,6 +353,22 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           soundEngine.play('incorrect');
         }
       },
+      onCaptainActionAccepted: (ack) => {
+        soundEngine.play('correct');
+        setCaptainFeedback({
+          id: Date.now(),
+          kind: 'accepted',
+          message: ack.roundClosed ? 'Acción registrada. Cerrando ronda...' : 'Acción registrada.',
+        });
+      },
+      onCaptainActionRejected: (err) => {
+        soundEngine.play('incorrect');
+        setCaptainFeedback({
+          id: Date.now(),
+          kind: 'rejected',
+          message: err.message,
+        });
+      },
       onError: (message, code) => {
         if (
           code === 'NOT_FOUND' ||
@@ -307,6 +379,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           currentVersusRoundIdRef.current = 0;
           setCredentials(null);
           setRoomState(null);
+          setChatMessages([]);
+          setInGameChatOpen(false);
+          setInGameChatUnread(0);
           setVersusPrivateFeedback(null);
           setTowerRushPrivateFeedback(null);
           setIsReconnecting(false);
@@ -321,11 +396,35 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
         currentVersusRoundIdRef.current = 0;
         setCredentials(null);
         setRoomState(null);
+        setChatMessages([]);
+        setInGameChatOpen(false);
+        setInGameChatUnread(0);
         setVersusPrivateFeedback(null);
         setTowerRushPrivateFeedback(null);
         setErrorBanner(reason);
         syncRoomUrlParam(null);
         soundEngine.play('timeout');
+      },
+      onChatHistory: (history) => {
+        setChatMessages(history.slice(-50));
+      },
+      onChatMessage: (message) => {
+        let isNew = false;
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === message.id)) return prev;
+          isNew = true;
+          const next = [...prev, message];
+          return next.length > 50 ? next.slice(next.length - 50) : next;
+        });
+        if (
+          isNew &&
+          currentPhaseRef.current &&
+          currentPhaseRef.current !== 'lobby' &&
+          !inGameChatOpenRef.current &&
+          message.playerId !== localPlayerIdRef.current
+        ) {
+          setInGameChatUnread((count) => Math.min(99, count + 1));
+        }
       },
       onReconnectingChange: (reconnecting) => {
         setIsReconnecting(reconnecting);
@@ -353,6 +452,15 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       },
     });
     clientRef.current = client;
+    if (initialSessionSeed) {
+      const creds = {
+        code: initialSessionSeed.code,
+        playerId: initialSessionSeed.playerId,
+        playerToken: initialSessionSeed.playerToken,
+      };
+      syncRoomUrlParam(initialSessionSeed.code);
+      client.adoptSession(creds);
+    }
 
     return () => {
       client.disconnect();
@@ -606,13 +714,25 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
 
   const handleCreateRoom = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isConnecting) return;
     setErrorBanner(null);
-    onlineTutorial.triggerIfUnseen(createMode, () => {
+    onlineTutorial.triggerIfUnseen(
+      createMode === 'capitan-otaku' ? 'versus' : createMode,
+      () => {
       setIsConnecting(true);
       clientRef.current?.createRoom({
         mode: createMode,
+        ...(initialVisibility === 'public' ? { visibility: 'public' } : {}),
         playerName: accountUsername || hostNameInput.trim() || 'Jugador 1',
         ...(createMode === 'tower-rush' ? { towerFloors: createTowerFloors } : {}),
+        ...(createMode === 'capitan-otaku'
+          ? {
+              captainWinMode: createCaptainWinMode,
+              captainRounds: createCaptainRounds,
+              captainTargetScore: createCaptainTargetScore,
+              captainTurnSeconds: createCaptainTurnSeconds,
+            }
+          : {}),
         ...(activeAvatarId ? { avatarId: activeAvatarId } : {}),
       });
     });
@@ -627,7 +747,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     }
     setErrorBanner(null);
     const targetMode = roomPreview?.exists && roomPreview.mode ? roomPreview.mode : createMode;
-    onlineTutorial.triggerIfUnseen(targetMode, () => {
+    onlineTutorial.triggerIfUnseen(
+      targetMode === 'capitan-otaku' ? 'versus' : targetMode,
+      () => {
       setIsConnecting(true);
       clientRef.current?.joinRoom(
         cleaned,
@@ -688,6 +810,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     clientRef.current?.leaveRoom();
     setCredentials(null);
     setRoomState(null);
+    setChatMessages([]);
+    setInGameChatOpen(false);
+    setInGameChatUnread(0);
     setVersusPrivateFeedback(null);
     syncRoomUrlParam(null);
     onExit();
@@ -698,9 +823,20 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     clientRef.current?.spectateLeaveVersus();
     setCredentials(null);
     setRoomState(null);
+    setChatMessages([]);
+    setInGameChatOpen(false);
+    setInGameChatUnread(0);
     setVersusPrivateFeedback(null);
     syncRoomUrlParam(null);
     onExit();
+  };
+
+  const handleToggleInGameChat = () => {
+    setInGameChatOpen((prev) => {
+      const next = !prev;
+      if (next) setInGameChatUnread(0);
+      return next;
+    });
   };
 
   const handleSubmitVersusAnswer = (roundId: number, answer: string) => {
@@ -842,11 +978,8 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               MULTIJUGADOR A DISTANCIA · SALAS EN VIVO
             </p>
             <h1 className="mt-1.5 font-pixel-title text-xl sm:text-2xl lg:text-3xl leading-[1.4] text-[#F0C66A] px-text-shadow-lg">
-              {hasInviteCode ? 'INVITACIÓN A SALA' : 'SALAS ONLINE CON AMIGOS'}
+              {hasInviteCode ? 'INVITACIÓN A SALA' : 'SALAS ONLINE'}
             </h1>
-            <p className="mt-2 font-pixel-body text-sm sm:text-base text-[#D8CCB6] px-text-shadow">
-              Crea una sala de Modo Versus o Supervivencia, comparte el link con tus amigos y asciendan la misma torre sincronizada en tiempo real (30s por turno).
-            </p>
           </div>
 
           {isConnecting && isServerWaking && (
@@ -922,7 +1055,9 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                               ? 'VERSUS'
                               : roomPreview.mode === 'tower-rush'
                                 ? 'TOWER RUSH'
-                                : 'SUPERVIVENCIA'}
+                                : roomPreview.mode === 'capitan-otaku'
+                                  ? 'CAPITÁN OTAKU'
+                                  : 'SUPERVIVENCIA'}
                           </span>
                           <span className="font-pixel-hud text-lg leading-none text-[#77D8D5]">
                             {roomPreview.playerCount}/{roomPreview.maxPlayers} JUG.
@@ -1033,14 +1168,28 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-pixel-hud text-xl tracking-[0.14em] text-[#F0C66A] uppercase">
-                    ANFITRIÓN · LINK COMPARTIBLE
+                    {initialVisibility === 'public'
+                      ? 'SALA PÚBLICA · DIRECTORIO'
+                      : 'ANFITRIÓN · LINK COMPARTIBLE'}
                   </span>
                   <PixelIcon name="crown" size={20} />
                 </div>
 
-                <h2 className="mt-2 font-pixel-title text-base sm:text-lg text-[#FFFDF7] px-text-shadow">
-                  CREAR SALA NUEVA
-                </h2>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <h2 className="font-pixel-title text-base sm:text-lg text-[#FFFDF7] px-text-shadow">
+                    {initialVisibility === 'public'
+                      ? 'CREAR SALA PÚBLICA'
+                      : 'CREAR SALA NUEVA'}
+                  </h2>
+                  {initialVisibility === 'public' && (
+                    <span
+                      data-testid="online-create-public-badge"
+                      className="border border-[#33B57E]/70 bg-[#122D23] px-2 py-0.5 font-pixel-hud text-xs text-[#7FE0B4]"
+                    >
+                      PÚBLICA
+                    </span>
+                  )}
+                </div>
 
                 <form onSubmit={handleCreateRoom} className="mt-5 space-y-4">
                   <div>
@@ -1048,16 +1197,18 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                   <span className="font-pixel-hud text-lg tracking-wider text-[#D8CCB6] uppercase">
                     MODALIDAD DE LA SALA
                   </span>
-                  <button
-                    type="button"
-                    data-testid="online-mode-how-to-play-btn"
-                    onClick={() => onlineTutorial.openManual(createMode)}
-                    className="rounded border border-[#5A6C8F] bg-[#1A2236] px-2 py-0.5 font-pixel-title text-[9px] uppercase text-[#E9DFC9] hover:brightness-110"
-                  >
-                    Cómo jugar
-                  </button>
+                  {createMode !== 'capitan-otaku' && (
+                    <button
+                      type="button"
+                      data-testid="online-mode-how-to-play-btn"
+                      onClick={() => onlineTutorial.openManual(createMode)}
+                      className="rounded border border-[#5A6C8F] bg-[#1A2236] px-2 py-0.5 font-pixel-title text-[9px] uppercase text-[#E9DFC9] hover:brightness-110"
+                    >
+                      Cómo jugar
+                    </button>
+                  )}
                 </div>
-                    <div className="mt-1.5 grid grid-cols-3 gap-2">
+                    <div className="mt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <button
                         type="button"
                         data-testid="online-mode-versus-btn"
@@ -1115,6 +1266,28 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         />
                         TOWER RUSH
                       </button>
+
+                      <button
+                        type="button"
+                        data-testid="online-mode-capitan-otaku-btn"
+                        aria-pressed={createMode === 'capitan-otaku'}
+                        onClick={() => {
+                          soundEngine.play('select');
+                          setCreateMode('capitan-otaku');
+                        }}
+                        className={`rpg-btn min-h-[48px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold ${
+                          createMode === 'capitan-otaku'
+                            ? 'rpg-btn-gold'
+                            : 'rpg-btn-slate opacity-80'
+                        }`}
+                      >
+                        <PixelIcon
+                          name="flag"
+                          size={16}
+                          tone={createMode === 'capitan-otaku' ? 'dark' : 'default'}
+                        />
+                        CAPITÁN
+                      </button>
                     </div>
                   </div>
 
@@ -1143,6 +1316,121 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                             {floors} pisos
                           </button>
                         ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {createMode === 'capitan-otaku' && (
+                    <div data-testid="online-create-captain-format-selector" className="space-y-2.5">
+                      <div>
+                        <span className="block font-pixel-hud text-lg tracking-wider text-[#D8CCB6] uppercase">
+                          FORMATO
+                        </span>
+                        <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                          {([
+                            { id: 'rounds', label: 'Por rondas' },
+                            { id: 'points', label: 'Por puntos' },
+                          ] as const).map((option) => (
+                            <button
+                              key={option.id}
+                              type="button"
+                              data-testid={`online-create-captain-mode-${option.id}-btn`}
+                              aria-pressed={createCaptainWinMode === option.id}
+                              onClick={() => {
+                                soundEngine.play('select');
+                                setCreateCaptainWinMode(option.id);
+                              }}
+                              className={`rpg-btn min-h-[44px] px-3 py-2 font-pixel-body text-sm font-bold ${
+                                createCaptainWinMode === option.id
+                                  ? 'rpg-btn-gold'
+                                  : 'rpg-btn-slate opacity-80'
+                              }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {createCaptainWinMode === 'rounds' ? (
+                        <div>
+                          <span className="block font-pixel-hud text-base tracking-wider text-[#D8CCB6] uppercase">
+                            RONDAS ({createCaptainRounds})
+                          </span>
+                          <div className="mt-1.5 grid grid-cols-6 gap-1.5">
+                            {([5, 6, 7, 8, 9, 10] as const).map((rounds) => (
+                              <button
+                                key={rounds}
+                                type="button"
+                                data-testid={`online-create-captain-rounds-${rounds}-btn`}
+                                aria-pressed={createCaptainRounds === rounds}
+                                onClick={() => {
+                                  soundEngine.play('select');
+                                  setCreateCaptainRounds(rounds);
+                                }}
+                                className={`rpg-btn min-h-[40px] px-1 py-1.5 font-pixel-body text-sm font-bold ${
+                                  createCaptainRounds === rounds
+                                    ? 'rpg-btn-gold'
+                                    : 'rpg-btn-slate opacity-80'
+                                }`}
+                              >
+                                {rounds}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="block font-pixel-hud text-base tracking-wider text-[#D8CCB6] uppercase">
+                            META ({createCaptainTargetScore} pts)
+                          </span>
+                          <div className="mt-1.5 grid grid-cols-4 gap-2">
+                            {([15, 20, 25, 30] as const).map((target) => (
+                              <button
+                                key={target}
+                                type="button"
+                                data-testid={`online-create-captain-target-${target}-btn`}
+                                aria-pressed={createCaptainTargetScore === target}
+                                onClick={() => {
+                                  soundEngine.play('select');
+                                  setCreateCaptainTargetScore(target);
+                                }}
+                                className={`rpg-btn min-h-[40px] px-1 py-1.5 font-pixel-body text-sm font-bold ${
+                                  createCaptainTargetScore === target
+                                    ? 'rpg-btn-gold'
+                                    : 'rpg-btn-slate opacity-80'
+                                }`}
+                              >
+                                {target}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <span className="block font-pixel-hud text-base tracking-wider text-[#D8CCB6] uppercase">
+                          TIEMPO POR TURNO ({createCaptainTurnSeconds}s)
+                        </span>
+                        <div className="mt-1.5 grid grid-cols-4 gap-2">
+                          {([15, 20, 25, 30] as const).map((seconds) => (
+                            <button
+                              key={seconds}
+                              type="button"
+                              data-testid={`online-create-captain-turn-${seconds}-btn`}
+                              aria-pressed={createCaptainTurnSeconds === seconds}
+                              onClick={() => {
+                                soundEngine.play('select');
+                                setCreateCaptainTurnSeconds(seconds);
+                              }}
+                              className={`rpg-btn min-h-[40px] px-1 py-1.5 font-pixel-body text-sm font-bold ${
+                                createCaptainTurnSeconds === seconds
+                                  ? 'rpg-btn-gold'
+                                  : 'rpg-btn-slate opacity-80'
+                              }`}
+                            >
+                              {seconds}s
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1185,7 +1473,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       ? 'Duelo simultáneo de 2 a 4 jugadores: todos responden la misma pregunta, ascienden juntos por la torre y sellan respuestas válidas.'
                       : createMode === 'tower-rush'
                         ? `Carrera de velocidad de ${createTowerFloors} pisos: todos reciben las mismas preguntas y gana quien complete la torre primero.`
-                        : 'Batalla de 2 a 4 amigos con vidas y ruleta de temáticas sincronizada. Quien pierde una vida bloquea la torre y gira la ruleta.'}
+                        : createMode === 'capitan-otaku'
+                          ? `2–4 jugadores apuestan a bordo sin pasarse. ${
+                              createCaptainWinMode === 'points'
+                                ? `Meta ${createCaptainTargetScore} pts`
+                                : `${createCaptainRounds} rondas`
+                            }, ${createCaptainTurnSeconds}s por turno.`
+                          : 'Batalla de 2 a 4 amigos con vidas y ruleta de temáticas sincronizada. Quien pierde una vida bloquea la torre y gira la ruleta.'}
                   </p>
 
                   <button
@@ -1350,6 +1644,44 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     const maxPlayers = 4;
     const canStart = isHost && roomState.players.length >= 2;
     const inviteUrl = buildInviteLink(roomState.code);
+
+    const roulettePoolSelector = (
+      <div data-testid="online-lobby-pool-filter-selector">
+        <span className="block font-pixel-hud text-lg text-[#D8CCB6] uppercase">
+          RULETA DE TEMAS
+        </span>
+        <div className="mt-1.5 grid grid-cols-3 gap-2">
+          {(
+            [
+              ['all', 'TODAS'],
+              ['franchise', 'ANIMES'],
+              ['category', 'GÉNEROS'],
+            ] as Array<[RoulettePoolFilter, string]>
+          ).map(([filter, label]) => (
+            <button
+              key={filter}
+              type="button"
+              data-testid={`online-lobby-pool-filter-${filter}-btn`}
+              disabled={!isHost}
+              aria-pressed={roomState.poolFilter === filter}
+              onClick={() => {
+                soundEngine.play('select');
+                clientRef.current?.updateSettings({
+                  poolFilter: filter,
+                });
+              }}
+              className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
+                roomState.poolFilter === filter
+                  ? 'rpg-btn-gold'
+                  : 'rpg-btn-slate'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
 
     return (
       <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
@@ -1656,6 +1988,28 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       />
                       TOWER RUSH
                     </button>
+                    <button
+                      type="button"
+                      data-testid="online-lobby-mode-capitan-otaku-btn"
+                      disabled={!isHost}
+                      aria-pressed={roomState.mode === 'capitan-otaku'}
+                      onClick={() => {
+                        soundEngine.play('select');
+                        clientRef.current?.updateSettings({ mode: 'capitan-otaku' });
+                      }}
+                      className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
+                        roomState.mode === 'capitan-otaku'
+                          ? 'rpg-btn-gold'
+                          : 'rpg-btn-slate opacity-75'
+                      }`}
+                    >
+                      <PixelIcon
+                        name="flag"
+                        size={16}
+                        tone={roomState.mode === 'capitan-otaku' ? 'dark' : 'default'}
+                      />
+                      CAPITÁN
+                    </button>
                   </div>
                 </div>
 
@@ -1752,6 +2106,8 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {roomState.topicMode === 'roulette' && roulettePoolSelector}
 
                     {roomState.topicMode === 'manual' && (
                       <div data-testid="online-fixed-topic-grid">
@@ -1956,6 +2312,151 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       </div>
                     </div>
                   </div>
+                ) : roomState.mode === 'capitan-otaku' ? (
+                  <div
+                    data-testid="online-lobby-capitan-otaku-info"
+                    className="mt-4 space-y-3 rounded border border-[#5A6C8F]/60 bg-[#1A2236]/80 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-pixel-hud text-lg text-[#F0C66A] uppercase">
+                        Capitán Otaku
+                      </span>
+                      <span className="font-pixel-hud text-xs tracking-wider text-[#9EB2D4] uppercase">
+                        {isHost ? 'ANFITRIÓN' : 'BLOQUEADO'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {([
+                        { id: 'rounds', label: 'Por rondas' },
+                        { id: 'points', label: 'Por puntos' },
+                      ] as const).map((option) => {
+                        const activeMode = roomState.captainWinMode ?? 'rounds';
+                        const selected = activeMode === option.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            data-testid={`online-lobby-captain-mode-${option.id}-btn`}
+                            disabled={!isHost}
+                            aria-pressed={selected}
+                            onClick={() => {
+                              soundEngine.play('select');
+                              clientRef.current?.updateSettings({
+                                captainWinMode: option.id,
+                              });
+                            }}
+                            className={`rpg-btn min-h-[40px] px-3 py-1.5 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                              selected ? 'rpg-btn-gold' : 'rpg-btn-slate opacity-75'
+                            }`}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {(roomState.captainWinMode ?? 'rounds') === 'rounds' ? (
+                      <div>
+                        <span className="block font-pixel-hud text-base text-[#D8CCB6] uppercase">
+                          RONDAS ({roomState.captainRounds ?? 7})
+                        </span>
+                        <div className="mt-1.5 grid grid-cols-6 gap-1.5">
+                          {([5, 6, 7, 8, 9, 10] as const).map((rounds) => {
+                            const selected = (roomState.captainRounds ?? 7) === rounds;
+                            return (
+                              <button
+                                key={rounds}
+                                type="button"
+                                data-testid={`online-lobby-captain-rounds-${rounds}-btn`}
+                                disabled={!isHost}
+                                aria-pressed={selected}
+                                onClick={() => {
+                                  soundEngine.play('select');
+                                  clientRef.current?.updateSettings({
+                                    captainWinMode: 'rounds',
+                                    captainRounds: rounds,
+                                  });
+                                }}
+                                className={`rpg-btn min-h-[40px] px-1 py-1.5 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                                  selected ? 'rpg-btn-gold' : 'rpg-btn-slate opacity-75'
+                                }`}
+                              >
+                                {rounds}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <span className="block font-pixel-hud text-base text-[#D8CCB6] uppercase">
+                          META ({roomState.captainTargetScore ?? 20} pts)
+                        </span>
+                        <div className="mt-1.5 grid grid-cols-4 gap-2">
+                          {([15, 20, 25, 30] as const).map((target) => {
+                            const selected = (roomState.captainTargetScore ?? 20) === target;
+                            return (
+                              <button
+                                key={target}
+                                type="button"
+                                data-testid={`online-lobby-captain-target-${target}-btn`}
+                                disabled={!isHost}
+                                aria-pressed={selected}
+                                onClick={() => {
+                                  soundEngine.play('select');
+                                  clientRef.current?.updateSettings({
+                                    captainWinMode: 'points',
+                                    captainTargetScore: target,
+                                  });
+                                }}
+                                className={`rpg-btn min-h-[40px] px-1 py-1.5 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                                  selected ? 'rpg-btn-gold' : 'rpg-btn-slate opacity-75'
+                                }`}
+                              >
+                                {target}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <span className="block font-pixel-hud text-base text-[#D8CCB6] uppercase">
+                        TIEMPO POR TURNO ({roomState.captainTurnSeconds ?? 15}s)
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-4 gap-2">
+                        {([15, 20, 25, 30] as const).map((seconds) => {
+                          const selected = (roomState.captainTurnSeconds ?? 15) === seconds;
+                          return (
+                            <button
+                              key={seconds}
+                              type="button"
+                              data-testid={`online-lobby-captain-turn-${seconds}-btn`}
+                              disabled={!isHost}
+                              aria-pressed={selected}
+                              onClick={() => {
+                                soundEngine.play('select');
+                                clientRef.current?.updateSettings({
+                                  captainTurnSeconds: seconds,
+                                });
+                              }}
+                              className={`rpg-btn min-h-[40px] px-1 py-1.5 font-pixel-body text-sm font-bold disabled:opacity-75 ${
+                                selected ? 'rpg-btn-gold' : 'rpg-btn-slate opacity-75'
+                              }`}
+                            >
+                              {seconds}s
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <p className="text-center font-pixel-body text-xs text-[#D8CCB6]">
+                      2–4 jugadores ·{' '}
+                      {(roomState.captainWinMode ?? 'rounds') === 'points'
+                        ? `Meta ${roomState.captainTargetScore ?? 20} pts`
+                        : `${roomState.captainRounds ?? 7} rondas`}{' '}
+                      · {roomState.captainTurnSeconds ?? 15}s por turno
+                    </p>
+                  </div>
                 ) : (
                   <div className="mt-4 space-y-4">
                     <div>
@@ -1986,39 +2487,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
                       </div>
                     </div>
 
-                    <div>
-                      <span className="block font-pixel-hud text-lg text-[#D8CCB6] uppercase">
-                        RULETA DE TEMAS
-                      </span>
-                      <div className="mt-1.5 grid grid-cols-3 gap-2">
-                        {(
-                          [
-                            ['all', 'TODAS'],
-                            ['franchise', 'ANIMES'],
-                            ['category', 'GÉNEROS'],
-                          ] as Array<[RoulettePoolFilter, string]>
-                        ).map(([filter, label]) => (
-                          <button
-                            key={filter}
-                            type="button"
-                            disabled={!isHost}
-                            aria-pressed={roomState.poolFilter === filter}
-                            onClick={() =>
-                              clientRef.current?.updateSettings({
-                                poolFilter: filter,
-                              })
-                            }
-                            className={`rpg-btn min-h-[44px] px-2 py-2 font-pixel-body text-xs sm:text-sm font-bold disabled:opacity-75 ${
-                              roomState.poolFilter === filter
-                                ? 'rpg-btn-gold'
-                                : 'rpg-btn-slate'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    {roulettePoolSelector}
                   </div>
                 )}
               </div>
@@ -2049,10 +2518,39 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               </div>
             </section>
           </div>
+          <OnlineRoomChat
+            variant="lobby"
+            messages={chatMessages}
+            localPlayerId={credentials.playerId}
+            onSendMessage={(text) => clientRef.current?.sendChatMessage(text)}
+          />
         </main>
       </div>
     );
   }
+
+  const headerChatSlot = (
+    <OnlineChatHeaderButton
+      isOpen={inGameChatOpen}
+      unreadCount={inGameChatUnread}
+      onClick={handleToggleInGameChat}
+    />
+  );
+
+  const renderWithInGameChat = (node: React.ReactNode, hasHeaderChat = true) => (
+    <>
+      {node}
+      <OnlineRoomChat
+        variant="ingame"
+        messages={chatMessages}
+        localPlayerId={credentials.playerId}
+        onSendMessage={(text) => clientRef.current?.sendChatMessage(text)}
+        externalOpen={inGameChatOpen}
+        onExternalClose={() => setInGameChatOpen(false)}
+        hideFloatingToggle={hasHeaderChat}
+      />
+    </>
+  );
 
   /* ==========================================================================
      VIEW 3: SYNCHRONIZED ONLINE ROULETTE REVEAL
@@ -2065,7 +2563,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     const shownTopic = getTopicById(shownTopicId);
     const isLockedFinal = rouletteDisplayIdx === candidates.length - 1;
 
-    return (
+    return renderWithInGameChat(
       <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
         <PixelSceneBackdrop variant="arena" dimLevel="deep" />
 
@@ -2123,7 +2621,8 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
             )}
           </div>
         </main>
-      </div>
+      </div>,
+      false
     );
   }
 
@@ -2150,6 +2649,161 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     );
   }
 
+  if (roomState.mode === 'capitan-otaku' && roomState.captainOtaku) {
+    const coState = roomState.captainOtaku;
+    if (roomState.phase === 'intro' && coState.phase === 'waiting') {
+      const introDeckPositions =
+        roomState.players.length <= 1
+          ? [50]
+          : roomState.players.length === 2
+            ? [34, 66]
+            : roomState.players.length === 3
+              ? [30, 50, 70]
+              : [28, 42, 58, 72];
+      return (
+        <TowerCinematicIntro
+          topicId="capitan-otaku"
+          mode="classic"
+          modeLabel="Capitán Otaku"
+          source="manual"
+          customDisplayTitle="CAPITÁN OTAKU"
+          customFooterLabel={
+            (roomState.captainWinMode ?? 'rounds') === 'points'
+              ? `Meta ${roomState.captainTargetScore ?? 20} pts · 20s primer turno`
+              : `Ronda 1/${roomState.captainRounds ?? 7} · 20s primer turno`
+          }
+          customExitVariant="sea-breeze"
+          customAccentHex="#77D8D5"
+          customIdentity={{
+            seedId: 'capitan-otaku-mode',
+            metaLabel:
+              (roomState.captainWinMode ?? 'rounds') === 'points'
+                ? `Modo Online · Meta ${roomState.captainTargetScore ?? 20} pts`
+                : `Modo Online · ${roomState.captainRounds ?? 7} rondas`,
+            kicker: 'TRAVESÍA EN ALTA MAR',
+            title: 'CAPITÁN OTAKU',
+            subtitle: 'APUESTAS ANIME EN ALTA MAR',
+            emblem: null,
+            heroVisual: (
+              <div
+                data-testid="captain-intro-ship-emblem"
+                className="relative flex h-24 w-48 flex-col items-center justify-end overflow-hidden border-2 border-[#080B16] bg-[#1C3A68] shadow-[0_4px_0_#080B16] sm:h-28 sm:w-56"
+              >
+                <div className="absolute inset-x-0 top-0 h-1/2 bg-[#112242]" />
+                <div className="absolute inset-x-0 bottom-0 h-[18%] bg-[#102340]" />
+                <div className="relative z-[1] h-full w-full scale-[1.18] translate-y-1">
+                  <PixelShipSprite />
+                </div>
+                <div className="absolute right-2 top-1.5 z-[2]">
+                  <PixelCaptainHatSvg className="h-[18px] w-[36px] sm:h-[20px] sm:w-[40px]" />
+                </div>
+              </div>
+            ),
+            palette: {
+              borderActive: '#F0C66A',
+              borderCompleted: '#77D8D5',
+              accentHighlight: '#F0C66A',
+              accentText: '#77D8D5',
+              roofShadow: '#080B16',
+              roofMain: '#1C3A68',
+              roofHi: '#5685A6',
+              chamberCompletedBg: '#102340',
+              chamberActiveBg: '#112242',
+            },
+            weatherColors: ['#77D8D5', '#FCE6A6'],
+          }}
+          customStage={
+            <div className="pointer-events-none absolute inset-0 overflow-hidden bg-[#102340]">
+              <div className="absolute inset-x-0 top-0 h-1/2 bg-[#112242]" />
+              <div className="absolute inset-x-0 bottom-0 h-1/3 bg-[#102340]" />
+              <div className="absolute bottom-6 left-1/2 aspect-[16/9] w-[112vw] -translate-x-1/2 overflow-hidden md:bottom-0 md:h-[max(100dvh,calc(100vw*9/16))] md:w-[max(100vw,calc(100dvh*16/9))] md:aspect-auto">
+                <div className="absolute inset-0 z-0"><PixelSkyLayer /></div>
+                <div className="absolute inset-0 z-[1]"><PixelHorizonLayer /></div>
+                <div className="absolute inset-0 z-[2]"><PixelOceanBackLayer /></div>
+                <div className="captain-pixel-bob absolute inset-0 z-[3] origin-[50%_82%]">
+                  <PixelShipSprite />
+                  {roomState.players.map((p, idx) => (
+                    <div
+                      key={p.id}
+                      style={{ left: `${introDeckPositions[idx] ?? 50}%`, bottom: '32.2%' }}
+                      className="absolute flex -translate-x-1/2 flex-col items-center"
+                    >
+                      <div className="hidden items-end justify-center leading-none sm:flex">
+                        <AvatarSprite avatarId={p.avatarId} animation="idle" size={84} />
+                      </div>
+                      <div className="flex items-end justify-center leading-none sm:hidden">
+                        <AvatarSprite avatarId={p.avatarId} animation="idle" size={44} />
+                      </div>
+                      <div className="-mt-1.5 h-1.5 w-8 bg-[#080B16]/55 sm:-mt-2 sm:w-14" />
+                    </div>
+                  ))}
+                </div>
+                <div className="absolute inset-0 z-[4]">
+                  <PixelOceanWavesLayer />
+                </div>
+              </div>
+            </div>
+          }
+          participants={roomState.players.map((p) => ({
+            id: p.id,
+            name: p.name,
+            avatarId: p.avatarId,
+            floor: 1,
+          }))}
+          syncEndsAtMs={roomState.introEndsAt}
+          clockOffsetMs={clockOffsetMs}
+          onComplete={() => {}}
+        />
+      );
+    }
+    if (coState.phase === 'podium' || coState.phase === 'closed') {
+      return renderWithInGameChat(
+        <CapitanOtakuPodiumView
+          roomCode={roomState.code}
+          state={coState}
+          localPlayerId={credentials.playerId}
+          isHost={roomState.hostPlayerId === credentials.playerId}
+          isReconnecting={isReconnecting}
+          errorBanner={errorBanner}
+          soundEnabled={soundEnabled}
+          onToggleSound={onToggleSound}
+          onOpenSettings={onOpenSettings}
+          onReturnToLobby={() => clientRef.current?.returnToLobby()}
+          onLeaveRoom={handleLeaveAndExit}
+          headerChatSlot={headerChatSlot}
+        />
+      );
+    }
+    return renderWithInGameChat(
+      <CapitanOtakuArenaView
+        roomCode={roomState.code}
+        state={coState}
+        localPlayerId={credentials.playerId}
+        clockOffsetMs={clockOffsetMs}
+        isReconnecting={isReconnecting}
+        feedback={captainFeedback}
+        soundEnabled={soundEnabled}
+        onToggleSound={onToggleSound}
+        onSendAction={(turnSeq, action) =>
+          clientRef.current?.sendCaptainAction(turnSeq, action)
+        }
+        onContinue={(roundNumber) =>
+          clientRef.current?.sendCaptainContinue(roundNumber)
+        }
+        onSync={() => clientRef.current?.syncCaptainState()}
+        onLeaveRoom={handleLeaveAndExit}
+        headerChatSlot={
+          <OnlineChatHeaderButton
+            isOpen={inGameChatOpen}
+            unreadCount={inGameChatUnread}
+            onClick={handleToggleInGameChat}
+            sizeClass="h-8 w-8"
+          />
+        }
+      />
+    );
+  }
+
   if (roomState.mode === 'tower-rush' && roomState.towerRush) {
     const rushState = roomState.towerRush;
     const rushTopic =
@@ -2172,7 +2826,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     }
 
     if (rushState.matchPhase === 'playing') {
-      return (
+      return renderWithInGameChat(
         <TowerRushArenaView
           topicId={rushTopic.id}
           towerId={roomState.selectedTowerId}
@@ -2189,12 +2843,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           onOpenSettings={onOpenSettings}
           onSubmitAnswer={handleSubmitTowerRushAnswer}
           onLeaveRoom={handleLeaveAndExit}
+          headerChatSlot={headerChatSlot}
         />
       );
     }
 
     if (rushState.matchPhase === 'podium') {
-      return (
+      return renderWithInGameChat(
         <TowerRushPodiumView
           topicId={rushTopic.id}
           towerId={roomState.selectedTowerId}
@@ -2209,6 +2864,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           onOpenSettings={onOpenSettings}
           onReturnToLobby={() => clientRef.current?.returnToLobby()}
           onLeaveRoom={handleLeaveAndExit}
+          headerChatSlot={headerChatSlot}
         />
       );
     }
@@ -2266,7 +2922,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
       versusState.matchPhase === 'round_reveal' ||
       versusState.matchPhase === 'sudden_death'
     ) {
-      return (
+      return renderWithInGameChat(
         <VersusArenaView
           topicId={versusTopic.id}
           towerId={roomState.selectedTowerId}
@@ -2285,12 +2941,13 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           onForfeit={() => clientRef.current?.forfeitTurn()}
           onSpectateLeave={handleSpectateLeave}
           onLeaveRoom={handleLeaveAndExit}
+          headerChatSlot={headerChatSlot}
         />
       );
     }
 
     if (versusState.matchPhase === 'podium') {
-      return (
+      return renderWithInGameChat(
         <VersusPodiumView
           topicId={versusTopic.id}
           towerId={roomState.selectedTowerId}
@@ -2313,6 +2970,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
           onVoteRematch={handleVoteVersusRematch}
           onReturnToLobby={() => clientRef.current?.returnToLobby()}
           onLeaveRoom={handleLeaveAndExit}
+          headerChatSlot={headerChatSlot}
         />
       );
     }
@@ -2384,7 +3042,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
     const iAmWinner = res.winnerPlayerId === credentials.playerId;
     const reachedSummit = completedInTower >= 7;
 
-    return (
+    return renderWithInGameChat(
       <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
         <PixelSceneBackdrop variant="arena" dimLevel="medium" />
 
@@ -2394,6 +3052,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               SALA {roomState.code} · RESULTADO FINAL
             </span>
             <div className="flex items-center gap-2.5">
+              {headerChatSlot}
               <button
                 type="button"
                 onClick={onToggleSound}
@@ -2585,7 +3244,7 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
         : 'bg-[#39B9D0]'
       : activeSeatMeta.barBgClass;
 
-  return (
+  return renderWithInGameChat(
     <div className="app-screen-shell relative w-full bg-[#101426] text-[#F2E8D5] flex flex-col">
       <PixelSceneBackdrop variant="arena" dimLevel="deep" />
 
@@ -2625,6 +3284,8 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               />
               {copiedTarget === 'link' ? 'COPIADO' : 'LINK'}
             </button>
+
+            {headerChatSlot}
 
             <button
               type="button"
@@ -2756,7 +3417,11 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <TowerVisual
                 tiers={towerTiers}
                 variant="horizontal"
-                gameMode={roomState.mode === 'tower-rush' ? 'versus' : roomState.mode}
+                gameMode={
+                  roomState.mode === 'tower-rush' || roomState.mode === 'capitan-otaku'
+                    ? 'versus'
+                    : roomState.mode
+                }
                 topicId={roomState.currentTopicId ?? undefined}
                 activeTeam={activePlayer?.team}
                 activePlayerColor={activeSeatMeta.borderHex}
@@ -2976,7 +3641,11 @@ export const OnlineRoomScreen: React.FC<OnlineRoomScreenProps> = ({
               <TowerVisual
                 tiers={towerTiers}
                 variant="vertical"
-                gameMode={roomState.mode === 'tower-rush' ? 'versus' : roomState.mode}
+                gameMode={
+                  roomState.mode === 'tower-rush' || roomState.mode === 'capitan-otaku'
+                    ? 'versus'
+                    : roomState.mode
+                }
                 topicId={roomState.currentTopicId ?? undefined}
                 activeTeam={activePlayer?.team}
                 activePlayerColor={activeSeatMeta.borderHex}

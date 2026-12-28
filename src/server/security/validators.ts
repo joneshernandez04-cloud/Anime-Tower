@@ -2,9 +2,14 @@ import { isValidAvatarId } from '../../game/avatarCatalog.ts';
 import { getTopicById } from '../../game/catalog.ts';
 import { isValidTowerId, type TowerId } from '../../game/towerIds.ts';
 import type {
+  CapitanOtakuRoundsOption,
+  CapitanOtakuTargetScoreOption,
+  CapitanOtakuTurnSecondsOption,
+  CapitanOtakuWinMode,
   ClientRoomMessage,
   OnlineRoomMode,
   OnlineTopicSelectionMode,
+  RoomVisibility,
   TowerRushTowerFloors,
 } from '../../game/roomTypes.ts';
 import type {
@@ -103,7 +108,12 @@ const VALID_TRAP_TIERS = new Set<InfiniteTrapTier>([
   'extreme',
 ]);
 
-const VALID_ROOM_MODES = new Set<OnlineRoomMode>(['versus', 'survival', 'tower-rush']);
+const VALID_ROOM_MODES = new Set<OnlineRoomMode>([
+  'versus',
+  'survival',
+  'tower-rush',
+  'capitan-otaku',
+]);
 const VALID_TOPIC_MODES = new Set<OnlineTopicSelectionMode>([
   'roulette',
   'manual',
@@ -944,12 +954,17 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
   'room:create': new Set([
     'type',
     'mode',
+    'visibility',
     'playerName',
     'avatarId',
     'topicMode',
     'selectedTopicId',
     'selectedTowerId',
     'towerFloors',
+    'captainWinMode',
+    'captainRounds',
+    'captainTargetScore',
+    'captainTurnSeconds',
     'poolFilter',
     'initialLives',
   ]),
@@ -972,6 +987,10 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
     'selectedTopicId',
     'selectedTowerId',
     'towerFloors',
+    'captainWinMode',
+    'captainRounds',
+    'captainTargetScore',
+    'captainTurnSeconds',
     'poolFilter',
     'initialLives',
   ]),
@@ -994,6 +1013,7 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
   'room:rematch': new Set(['type', 'code', 'playerId', 'playerToken']),
   'room:return-lobby': new Set(['type', 'code', 'playerId', 'playerToken']),
   'room:leave': new Set(['type', 'code', 'playerId', 'playerToken']),
+  'room:chat': new Set(['type', 'code', 'playerId', 'playerToken', 'text']),
   'versus:submit-answer': new Set([
     'type',
     'code',
@@ -1025,12 +1045,27 @@ const WS_ALLOWED_KEYS_BY_TYPE: Record<ClientRoomMessage['type'], Set<string>> = 
     'playerToken',
     'accept',
   ]),
+  'captain:action': new Set([
+    'type',
+    'code',
+    'playerId',
+    'playerToken',
+    'actionId',
+    'turnSeq',
+    'action',
+  ]),
+  'captain:sync': new Set(['type', 'code', 'playerId', 'playerToken']),
+  'captain:continue': new Set(['type', 'code', 'playerId', 'playerToken', 'roundNumber']),
   'tournament:create': new Set(['type', 'topicId', 'towerId', 'maxPlayers']),
   'tournament:join': new Set(['type', 'code']),
   'tournament:leave': new Set(['type', 'tournamentId']),
   'tournament:start': new Set(['type', 'tournamentId']),
   'tournament:spectate': new Set(['type', 'code']),
   'tournament:sync': new Set(['type', 'tournamentId']),
+  'directory:subscribe': new Set(['type', 'mode']),
+  'directory:unsubscribe': new Set(['type', 'mode']),
+  'quickmatch:join': new Set(['type', 'mode', 'playerName', 'avatarId']),
+  'quickmatch:cancel': new Set(['type']),
 };
 
 function isBoundedString(
@@ -1208,6 +1243,72 @@ export function parseAndValidateWsMessage(
         };
       }
       if (
+        parsed.captainWinMode !== undefined &&
+        parsed.captainWinMode !== 'rounds' &&
+        parsed.captainWinMode !== 'points'
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'El formato de Capitán Otaku debe ser por rondas o por puntos.',
+        };
+      }
+      if (
+        parsed.captainRounds !== undefined &&
+        (typeof parsed.captainRounds !== 'number' ||
+          !Number.isInteger(parsed.captainRounds) ||
+          parsed.captainRounds < 5 ||
+          parsed.captainRounds > 10)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Las rondas de Capitán Otaku deben estar entre 5 y 10.',
+        };
+      }
+      if (
+        parsed.captainTargetScore !== undefined &&
+        parsed.captainTargetScore !== 15 &&
+        parsed.captainTargetScore !== 20 &&
+        parsed.captainTargetScore !== 25 &&
+        parsed.captainTargetScore !== 30
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'La meta de puntos debe ser 15, 20, 25 o 30.',
+        };
+      }
+      if (
+        parsed.captainTurnSeconds !== undefined &&
+        parsed.captainTurnSeconds !== 15 &&
+        parsed.captainTurnSeconds !== 20 &&
+        parsed.captainTurnSeconds !== 25 &&
+        parsed.captainTurnSeconds !== 30
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'El tiempo por turno debe ser 15, 20, 25 o 30 segundos.',
+        };
+      }
+      if (
+        parsed.visibility !== undefined &&
+        parsed.visibility !== 'private' &&
+        parsed.visibility !== 'public'
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Visibilidad de sala inválida.',
+        };
+      }
+      if (
         parsed.avatarId !== undefined &&
         (!isBoundedString(parsed.avatarId, 1, 64) || !isValidAvatarId(parsed.avatarId))
       ) {
@@ -1223,12 +1324,17 @@ export function parseAndValidateWsMessage(
         value: {
           type: 'room:create',
           mode: parsed.mode as OnlineRoomMode,
+          visibility: parsed.visibility as RoomVisibility | undefined,
           playerName: parsed.playerName,
           avatarId: parsed.avatarId as string | undefined,
           topicMode: parsed.topicMode as OnlineTopicSelectionMode | undefined,
           selectedTopicId: parsed.selectedTopicId as string | undefined,
           selectedTowerId: parsed.selectedTowerId as TowerId | undefined,
           towerFloors: parsed.towerFloors as TowerRushTowerFloors | undefined,
+          captainWinMode: parsed.captainWinMode as CapitanOtakuWinMode | undefined,
+          captainRounds: parsed.captainRounds as CapitanOtakuRoundsOption | undefined,
+          captainTargetScore: parsed.captainTargetScore as CapitanOtakuTargetScoreOption | undefined,
+          captainTurnSeconds: parsed.captainTurnSeconds as CapitanOtakuTurnSecondsOption | undefined,
           poolFilter: parsed.poolFilter as RoulettePoolFilter | undefined,
           initialLives: parsed.initialLives as number | undefined,
         },
@@ -1245,6 +1351,18 @@ export function parseAndValidateWsMessage(
           status: 400,
           code: 'INVALID_MESSAGE',
           error: 'Datos para unirse a la sala inválidos.',
+        };
+      }
+      if (
+        parsed.visibility !== undefined &&
+        parsed.visibility !== 'private' &&
+        parsed.visibility !== 'public'
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Visibilidad de sala inválida.',
         };
       }
       if (
@@ -1296,7 +1414,8 @@ export function parseAndValidateWsMessage(
     case 'room:rematch':
     case 'room:return-lobby':
     case 'room:leave':
-    case 'versus:spectate-leave': {
+    case 'versus:spectate-leave':
+    case 'captain:sync': {
       const auth = validateRoomAuthFields(parsed);
       if (!auth.ok) return auth;
       return {
@@ -1305,6 +1424,131 @@ export function parseAndValidateWsMessage(
           type: msgType,
           ...auth.value,
         },
+      };
+    }
+
+    case 'room:chat': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (typeof parsed.text !== 'string') {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'El mensaje debe tener entre 1 y 200 caracteres.',
+        };
+      }
+      const text = parsed.text.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+      if (text.length < 1 || text.length > 200) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'El mensaje debe tener entre 1 y 200 caracteres.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'room:chat',
+          ...auth.value,
+          text,
+        },
+      };
+    }
+
+    case 'captain:continue': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (
+        typeof parsed.roundNumber !== 'number' ||
+        !Number.isInteger(parsed.roundNumber) ||
+        parsed.roundNumber < 1 ||
+        parsed.roundNumber > 100
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'roundNumber inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'captain:continue',
+          ...auth.value,
+          roundNumber: parsed.roundNumber,
+        },
+      };
+    }
+
+    case 'captain:action': {
+      const auth = validateRoomAuthFields(parsed);
+      if (!auth.ok) return auth;
+      if (!isBoundedString(parsed.actionId, 1, 80)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'actionId inválido.',
+        };
+      }
+      if (
+        typeof parsed.turnSeq !== 'number' ||
+        !Number.isInteger(parsed.turnSeq) ||
+        parsed.turnSeq < 1 ||
+        parsed.turnSeq > 100_000
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'turnSeq inválido.',
+        };
+      }
+      const rawAction = parsed.action;
+      if (!rawAction || typeof rawAction !== 'object' || Array.isArray(rawAction)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Acción de Capitán Otaku inválida.',
+        };
+      }
+      const act = rawAction as Record<string, unknown>;
+      if (act.kind === 'joinCrew' || act.kind === 'desert') {
+        return {
+          ok: true,
+          value: {
+            type: 'captain:action',
+            ...auth.value,
+            actionId: parsed.actionId,
+            turnSeq: parsed.turnSeq,
+            action: { kind: act.kind },
+          },
+        };
+      }
+      if (
+        act.kind === 'raiseBid' &&
+        (typeof act.bid === 'number' || (typeof act.bid === 'string' && act.bid.length <= 40))
+      ) {
+        return {
+          ok: true,
+          value: {
+            type: 'captain:action',
+            ...auth.value,
+            actionId: parsed.actionId,
+            turnSeq: parsed.turnSeq,
+            action: { kind: 'raiseBid', bid: act.bid },
+          },
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_MESSAGE',
+        error: 'Tipo de acción o apuesta de Capitán Otaku inválida.',
       };
     }
 
@@ -1557,6 +1801,94 @@ export function parseAndValidateWsMessage(
       };
     }
 
+    case 'directory:subscribe': {
+      if (
+        typeof parsed.mode !== 'string' ||
+        !VALID_ROOM_MODES.has(parsed.mode as OnlineRoomMode)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Modo de directorio inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'directory:subscribe',
+          mode: parsed.mode as OnlineRoomMode,
+        },
+      };
+    }
+
+    case 'directory:unsubscribe': {
+      if (
+        parsed.mode !== undefined &&
+        (typeof parsed.mode !== 'string' ||
+          !VALID_ROOM_MODES.has(parsed.mode as OnlineRoomMode))
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Modo de directorio inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'directory:unsubscribe',
+          mode: parsed.mode as OnlineRoomMode | undefined,
+        },
+      };
+    }
+
+    case 'quickmatch:join': {
+      if (
+        typeof parsed.mode !== 'string' ||
+        !VALID_ROOM_MODES.has(parsed.mode as OnlineRoomMode)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Modo de partida rápida inválido.',
+        };
+      }
+      if (!isBoundedString(parsed.playerName, 0, 40)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Nombre de jugador inválido.',
+        };
+      }
+      if (
+        parsed.avatarId !== undefined &&
+        (!isBoundedString(parsed.avatarId, 1, 64) || !isValidAvatarId(parsed.avatarId))
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Avatar seleccionado inválido.',
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          type: 'quickmatch:join',
+          mode: parsed.mode as OnlineRoomMode,
+          playerName: parsed.playerName,
+          avatarId: parsed.avatarId as string | undefined,
+        },
+      };
+    }
+
+    case 'quickmatch:cancel':
+      return { ok: true, value: { type: 'quickmatch:cancel' } };
+
     case 'room:update-settings': {
       const auth = validateRoomAuthFields(parsed);
       if (!auth.ok) return auth;
@@ -1619,6 +1951,60 @@ export function parseAndValidateWsMessage(
         };
       }
       if (
+        parsed.captainWinMode !== undefined &&
+        parsed.captainWinMode !== 'rounds' &&
+        parsed.captainWinMode !== 'points'
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'El formato de Capitán Otaku debe ser por rondas o por puntos.',
+        };
+      }
+      if (
+        parsed.captainRounds !== undefined &&
+        (typeof parsed.captainRounds !== 'number' ||
+          !Number.isInteger(parsed.captainRounds) ||
+          parsed.captainRounds < 5 ||
+          parsed.captainRounds > 10)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'Las rondas de Capitán Otaku deben estar entre 5 y 10.',
+        };
+      }
+      if (
+        parsed.captainTargetScore !== undefined &&
+        parsed.captainTargetScore !== 15 &&
+        parsed.captainTargetScore !== 20 &&
+        parsed.captainTargetScore !== 25 &&
+        parsed.captainTargetScore !== 30
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'La meta de puntos debe ser 15, 20, 25 o 30.',
+        };
+      }
+      if (
+        parsed.captainTurnSeconds !== undefined &&
+        parsed.captainTurnSeconds !== 15 &&
+        parsed.captainTurnSeconds !== 20 &&
+        parsed.captainTurnSeconds !== 25 &&
+        parsed.captainTurnSeconds !== 30
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_MESSAGE',
+          error: 'El tiempo por turno debe ser 15, 20, 25 o 30 segundos.',
+        };
+      }
+      if (
         parsed.poolFilter !== undefined &&
         (typeof parsed.poolFilter !== 'string' ||
           !VALID_POOL_FILTERS.has(parsed.poolFilter as RoulettePoolFilter))
@@ -1654,6 +2040,10 @@ export function parseAndValidateWsMessage(
           selectedTopicId: parsed.selectedTopicId as string | undefined,
           selectedTowerId: parsed.selectedTowerId as TowerId | undefined,
           towerFloors: parsed.towerFloors as TowerRushTowerFloors | undefined,
+          captainWinMode: parsed.captainWinMode as CapitanOtakuWinMode | undefined,
+          captainRounds: parsed.captainRounds as CapitanOtakuRoundsOption | undefined,
+          captainTargetScore: parsed.captainTargetScore as CapitanOtakuTargetScoreOption | undefined,
+          captainTurnSeconds: parsed.captainTurnSeconds as CapitanOtakuTurnSecondsOption | undefined,
           poolFilter: parsed.poolFilter as RoulettePoolFilter | undefined,
           initialLives: parsed.initialLives as number | undefined,
         },

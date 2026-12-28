@@ -143,14 +143,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 type="button"
                 data-testid="title-daily-challenge-btn"
                 onClick={onOpenDailyChallenge}
-                className="rpg-btn rpg-btn-red min-h-[48px] w-full justify-between px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-[0.08em]"
+                className="rpg-btn rpg-btn-red min-h-[48px] w-full px-5 py-2 font-pixel-title text-xs sm:text-sm tracking-[0.08em]"
               >
                 <span className="inline-flex items-center gap-2.5">
                   <PixelIcon name="crown" size={20} />
                   RETO DIARIO
-                </span>
-                <span className="border border-[#F0C66A]/80 bg-[#2B2210] px-2 py-0.5 font-pixel-hud text-[11px] tracking-wider text-[#FCE6A6]">
-                  Experto
                 </span>
               </motion.button>
             )}
@@ -268,19 +265,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           />
         </div>
       </main>
-
-      {/* Crisp Retro Control Hint Bar */}
-      <footer className="safe-bottom-bar relative z-10 border-t-2 border-[#394D70] bg-[#101426]/92 px-5 py-2.5 sm:px-10">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center sm:justify-start gap-x-5 gap-y-1 font-pixel-hud text-lg sm:text-xl tracking-wider text-[#D8CCB6] px-text-shadow">
-          <span className="hidden sm:inline text-[#F0C66A]">[ENTER] JUGAR</span>
-          <span aria-hidden="true" className="hidden sm:inline text-[#8993A8]">·</span>
-          <span>7 PISOS</span>
-          <span aria-hidden="true" className="hidden sm:inline text-[#8993A8]">·</span>
-          <span>30S</span>
-          <span aria-hidden="true" className="hidden sm:inline text-[#8993A8]">·</span>
-          <span>MODO INFINITO</span>
-        </div>
-      </footer>
     </div>
   );
 };

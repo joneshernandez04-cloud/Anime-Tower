@@ -1,12 +1,12 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Pixelify Sans", "Press Start 2P", monospace;
-  --font-pixel-title: "Pixelify Sans", "Press Start 2P", monospace;
+  --font-display: "Silkscreen", "Pixelify Sans", "Press Start 2P", monospace;
+  --font-pixel-title: "Silkscreen", "Pixelify Sans", "Press Start 2P", monospace;
   --font-pixel-arcade: "Press Start 2P", "Pixelify Sans", monospace;
   --font-pixel-hud: "Jersey 15", "Pixelify Sans", monospace;
-  --font-sans: "Pixelify Sans", monospace;
-  --font-pixel-body: "Pixelify Sans", monospace;
+  --font-sans: "Silkscreen", "Pixelify Sans", monospace;
+  --font-pixel-body: "Silkscreen", "Pixelify Sans", monospace;
   --font-mono: "Jersey 15", monospace;
 }
 
@@ -300,6 +300,15 @@ textarea:focus-visible,
 .font-pixel-body {
   font-family: var(--font-pixel-body);
   letter-spacing: 0.025em;
+}
+
+/* Cifras pixel-art nítidas y tabulares para Capitán Otaku (Press Start 2P peso 400: evita confusión 5 vs S y borroneo faux-bold) */
+.captain-num,
+.rpg-input.captain-num {
+  font-family: var(--font-pixel-arcade);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  letter-spacing: 0.02em;
 }
 
 .px-text-shadow {
@@ -1142,4 +1151,314 @@ textarea:focus-visible,
   .animate-px-cascade {
     animation: none !important;
   }
+}
+
+/* Capitán Otaku — Movimiento náutico ambiental (cielo estático, barco y tripulación unidos) */
+@keyframes captain-ship-rock {
+  0%, 100% {
+    transform: translateY(0px) rotate(-0.65deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(0.65deg);
+  }
+}
+
+@keyframes captain-wave-drift {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes captain-star-twinkle {
+  0%, 100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes captain-cloud-drift {
+  0% {
+    transform: translateX(-30vw);
+  }
+  100% {
+    transform: translateX(120vw);
+  }
+}
+
+.captain-ship-rock {
+  animation: captain-ship-rock 5.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.captain-wave-drift-a {
+  animation: captain-wave-drift 18s linear infinite;
+}
+
+.captain-wave-drift-b {
+  animation: captain-wave-drift 28s linear infinite reverse;
+}
+
+.captain-star-twinkle {
+  animation: captain-star-twinkle 3.8s ease-in-out infinite;
+}
+
+.captain-cloud-drift {
+  animation: captain-cloud-drift 48s linear infinite;
+}
+
+/* ============================================================
+   Capitán Otaku — Lote 4: Animaciones pixel-art 16-bit
+   (Flotación discreta, olas en loop, deserción, burbujas y hundimiento)
+   ============================================================ */
+
+@keyframes captain-pixel-bob {
+  0%, 100% {
+    transform: translate3d(0, 0px, 0);
+  }
+  25% {
+    transform: translate3d(0, -3px, 0);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0);
+  }
+  75% {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+.captain-pixel-bob {
+  animation: captain-pixel-bob 3.2s steps(4, end) infinite;
+}
+
+@keyframes captain-ocean-loop {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.captain-ocean-shimmer {
+  animation: captain-ocean-loop 14s linear infinite;
+}
+
+.captain-ocean-plane-a {
+  animation: captain-ocean-loop 14s linear infinite;
+  will-change: transform;
+}
+
+.captain-ocean-plane-b {
+  animation: captain-ocean-loop 6.4s linear infinite;
+  will-change: transform;
+}
+
+.captain-ocean-plane-c {
+  animation: captain-ocean-loop 3.8s linear infinite;
+  will-change: transform;
+}
+
+@keyframes captain-ocean-swell {
+  0%, 100% {
+    transform: translate3d(0, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+.captain-ocean-swell {
+  animation: captain-ocean-swell 2.8s steps(3, end) infinite;
+}
+
+@keyframes captain-hull-wake-pulse {
+  0%, 100% {
+    transform: translate3d(0, 0px, 0);
+    opacity: 0.96;
+  }
+  50% {
+    transform: translate3d(-4px, 1px, 0);
+    opacity: 0.72;
+  }
+}
+
+.captain-hull-wake {
+  animation: captain-hull-wake-pulse 1.4s steps(2, end) infinite;
+}
+
+.captain-pixel-waves-a {
+  animation: captain-ocean-loop 7.5s linear infinite;
+}
+
+.captain-pixel-waves-b {
+  animation: captain-ocean-loop 12s linear infinite reverse;
+}
+
+@keyframes captain-desert-jump-left {
+  0% {
+    transform: translate3d(-50%, 0px, 0) rotate(0deg);
+    opacity: 1;
+  }
+  28% {
+    transform: translate3d(calc(-50% - 24px), -54px, 0) rotate(-10deg);
+    opacity: 1;
+  }
+  58% {
+    transform: translate3d(calc(-50% - 46px), -24px, 0) rotate(-18deg);
+    opacity: 1;
+  }
+  88% {
+    transform: translate3d(calc(-50% - 62px), 92px, 0) rotate(-8deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(-50% - 66px), 108px, 0) rotate(0deg);
+    opacity: 0.92;
+  }
+}
+
+@keyframes captain-desert-jump-right {
+  0% {
+    transform: translate3d(-50%, 0px, 0) rotate(0deg);
+    opacity: 1;
+  }
+  28% {
+    transform: translate3d(calc(-50% + 18px), -56px, 0) rotate(10deg);
+    opacity: 1;
+  }
+  58% {
+    transform: translate3d(calc(-50% + 34px), -22px, 0) rotate(18deg);
+    opacity: 1;
+  }
+  88% {
+    transform: translate3d(calc(-50% + 42px), 92px, 0) rotate(8deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(-50% + 44px), 108px, 0) rotate(0deg);
+    opacity: 0.92;
+  }
+}
+
+.captain-desert-jump-left {
+  animation: captain-desert-jump-left 900ms steps(10, end) forwards;
+}
+
+.captain-desert-jump-right {
+  animation: captain-desert-jump-right 900ms steps(10, end) forwards;
+}
+
+@keyframes captain-buoy-drift-left {
+  0% {
+    transform: translate3d(var(--buoy-start-dx, 80px), -8px, 0);
+  }
+  20% {
+    transform: translate3d(var(--buoy-start-dx, 80px), 2px, 0);
+  }
+  100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+}
+
+.captain-buoy-drift {
+  animation: captain-buoy-drift-left 1.15s cubic-bezier(0.22, 0.72, 0.25, 1) forwards;
+}
+
+@keyframes captain-buoy-bob {
+  0%, 100% {
+    transform: translate3d(0, 0px, 0);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+.captain-buoy-bob {
+  animation: captain-buoy-bob 2.2s steps(2, end) infinite;
+}
+
+@keyframes captain-splash-burst {
+  0% {
+    transform: translate3d(-50%, 6px, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    transform: translate3d(-50%, -6px, 0) scale(1.1);
+    opacity: 1;
+  }
+  65% {
+    transform: translate3d(-50%, -14px, 0) scale(1.25);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(-50%, 8px, 0) scale(0.8);
+    opacity: 0;
+  }
+}
+
+.captain-splash-burst {
+  animation: captain-splash-burst 750ms steps(5, end) forwards;
+}
+
+@keyframes captain-ship-sink {
+  0% {
+    transform: translate3d(0, 0%, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(0, 3%, 0) rotate(2.5deg);
+  }
+  60% {
+    transform: translate3d(0, 9%, 0) rotate(4.5deg);
+  }
+  100% {
+    transform: translate3d(0, 14%, 0) rotate(5deg);
+  }
+}
+
+.captain-ship-sink {
+  animation: captain-ship-sink 2.2s cubic-bezier(0.35, 0, 0.75, 1) forwards;
+}
+
+@keyframes captain-bubble-rise {
+  0% {
+    transform: translate3d(0, 0px, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(0, -34px, 0);
+    opacity: 0;
+  }
+}
+
+.captain-bubble-rise {
+  animation: captain-bubble-rise 1.4s steps(6, end) infinite;
+}
+
+/* ============================================================
+   Capitán Otaku — Lote 5: Paneo rápido de cámara hacia la derecha
+   (Escena saliente a la izquierda, barco intacto entrante a la derecha)
+   ============================================================ */
+
+@keyframes captain-camera-pan-right {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.captain-camera-pan {
+  animation: captain-camera-pan-right 620ms cubic-bezier(0.22, 0.85, 0.25, 1) forwards;
 }

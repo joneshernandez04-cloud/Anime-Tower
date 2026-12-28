@@ -8,7 +8,10 @@ import {
   type TowerId,
 } from '../../game/towerSceneRegistry';
 import type { TopicDefinition } from '../../game/types';
-import { TopicIntroCover } from '../TopicIntroCover';
+import {
+  TopicIntroCover,
+  type TopicIntroCustomIdentity,
+} from '../TopicIntroCover';
 import { TowerScene, type TowerSceneParticipant } from './TowerScene';
 
 export type IntroPhase = 'cover' | 'opening' | 'full' | 'zoom' | 'start';
@@ -34,6 +37,18 @@ export interface TowerCinematicIntroProps {
   classicTowerUrlOverride?: string | null;
   /** DEV-only: lock backdrop + tower into a single shared 2D world camera rig */
   unifiedWorldCamera?: boolean;
+  /** Optional mode-owned visual identity forwarded to TopicIntroCover (replaces franchise labels/theme) */
+  customIdentity?: TopicIntroCustomIdentity;
+  /** Optional custom floating title replacing presentation.locationTitle (e.g. "CAPITÁN OTAKU") */
+  customDisplayTitle?: string;
+  /** Optional custom footer label forwarded to TopicIntroCover */
+  customFooterLabel?: string;
+  /** Optional exit animation variant for custom display title */
+  customExitVariant?: 'sea-breeze' | 'wind-mist';
+  /** Optional diamond ornament accent hex for custom display title */
+  customAccentHex?: string;
+  /** Optional custom stage element unveiled behind split doors instead of TowerScene */
+  customStage?: React.ReactNode;
   onComplete: () => void;
 }
 
@@ -59,6 +74,12 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
   clockOffsetMs = 0,
   classicTowerUrlOverride = null,
   unifiedWorldCamera = false,
+  customIdentity,
+  customDisplayTitle,
+  customFooterLabel,
+  customExitVariant,
+  customAccentHex,
+  customStage,
   onComplete,
 }) => {
   const config = useMemo(
@@ -203,6 +224,10 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
   const isZoomed = phase === 'zoom' || phase === 'start';
   const showCoverDoors = phase === 'cover' || phase === 'opening';
   const presentation = config.presentation;
+  const displayTitle = customDisplayTitle ?? presentation.locationTitle;
+  const exitVariant = customExitVariant ?? presentation.exitVariant;
+  const ornamentAccentHex = customAccentHex ?? presentation.ornamentAccentHex;
+  const titleKey = customDisplayTitle ? `custom-${customDisplayTitle}` : config.towerId;
 
   // Server-synced cover deadline when in online multiplayer
   const coverEndsAtMs = useMemo(() => {
@@ -224,31 +249,44 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
       className="app-screen-shell relative h-[100dvh] w-full overflow-hidden bg-[#101426] text-[#F2E8D5] select-none"
     >
       <p role="status" aria-live="polite" className="sr-only">
-        {modeLabel}: {presentation.locationTitle}.{' '}
-        {phase === 'start' ? '¡Comiencen!' : 'Preparando la torre...'}
+        {modeLabel}: {displayTitle}.{' '}
+        {phase === 'start' ? '¡Comiencen!' : 'Preparando la partida...'}
       </p>
 
-      {/* LAYER 0: Shared TowerScene ALWAYS mounted underneath so center-split doors reveal it with ZERO black frame */}
-      <TowerScene
-        topicId={topicId}
-        towerId={towerId}
-        mode={mode}
-        participants={participants}
-        focusFloor={1}
-        cameraMode={isZoomed ? 'zoom' : 'full'}
-        layout="stage"
-        showBackdrop
-        dimmed={phase === 'start'}
-        reducedMotion={reducedMotion}
-        classicTowerUrlOverride={classicTowerUrlOverride}
-        unifiedWorldCamera={unifiedWorldCamera}
-        testId="tower-intro-scene"
-      />
+      {/* LAYER 0: Shared TowerScene (or custom mode stage) ALWAYS mounted underneath so center-split doors reveal it with ZERO black frame */}
+      {customStage ? (
+        <div
+          data-testid="tower-intro-scene"
+          className={`absolute inset-0 transition-opacity duration-300 ${
+            phase === 'start' ? 'opacity-60' : 'opacity-100'
+          }`}
+        >
+          {customStage}
+        </div>
+      ) : (
+        <TowerScene
+          topicId={topicId}
+          towerId={towerId}
+          mode={mode}
+          participants={participants}
+          focusFloor={1}
+          cameraMode={isZoomed ? 'zoom' : 'full'}
+          layout="stage"
+          showBackdrop
+          dimmed={phase === 'start'}
+          reducedMotion={reducedMotion}
+          classicTowerUrlOverride={classicTowerUrlOverride}
+          unifiedWorldCamera={unifiedWorldCamera}
+          testId="tower-intro-scene"
+        />
+      )}
 
-      {/* LAYER 1: Restored 3-Second Thematic Cover with Center-Split Doors (shows TOPIC name only) */}
+      {/* LAYER 1: Restored 3-Second Thematic Cover with Center-Split Doors */}
       {showCoverDoors && (
         <TopicIntroCover
-          topic={resolvedTopic}
+          topic={customIdentity ? undefined : resolvedTopic}
+          customIdentity={customIdentity}
+          footerLabel={customFooterLabel}
           modeLabel={modeLabel}
           source={source}
           starterNote={starterNote}
@@ -263,14 +301,14 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
         />
       )}
 
-      {/* LAYER 1.5: Approved T1.3/T2 Tower Name Floating Above Summit After Cover Panels Open */}
+      {/* LAYER 1.5: Approved T1.3/T2 Title Floating Above Stage After Cover Panels Open */}
       <AnimatePresence>
         {(phase === 'opening' || phase === 'full') && (
           <motion.div
-            key={`tower-summit-title-${config.towerId}`}
+            key={`tower-summit-title-${titleKey}`}
             data-testid="tower-intro-tower-title"
             data-tower-id={config.towerId}
-            data-tower-title={presentation.locationTitle}
+            data-tower-title={displayTitle}
             initial={{
               opacity: 0,
               filter: reducedMotion ? 'blur(0px)' : 'blur(10px)',
@@ -292,12 +330,12 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
               filter: reducedMotion ? 'blur(0px)' : 'blur(8px)',
               y: reducedMotion
                 ? 0
-                : presentation.exitVariant === 'wind-mist'
+                : exitVariant === 'wind-mist'
                   ? -14
                   : -10,
               x: reducedMotion
                 ? 0
-                : presentation.exitVariant === 'wind-mist'
+                : exitVariant === 'wind-mist'
                   ? 18
                   : -16,
               letterSpacing: reducedMotion ? undefined : '0.28em',
@@ -310,12 +348,12 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
             style={{ top: '6.8%' }}
           >
             <div className="flex items-center gap-3 sm:gap-4">
-              {/* Discrete 16-bit pixel diamond accent matching tower (no box/card!) */}
+              {/* Discrete 16-bit pixel diamond accent (no box/card!) */}
               <span
                 aria-hidden="true"
                 className="inline-block h-2 w-2 rotate-45 border border-[#080B16]"
                 style={{
-                  backgroundColor: presentation.ornamentAccentHex,
+                  backgroundColor: ornamentAccentHex,
                   boxShadow: '0 2px 0 rgba(8,11,22,0.85)',
                 }}
               />
@@ -328,13 +366,13 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
                     '-3px 0 0 #080B16, 3px 0 0 #080B16, 0 -3px 0 #080B16, 0 3px 0 #080B16, -2px -2px 0 #080B16, 2px -2px 0 #080B16, -2px 2px 0 #080B16, 2px 2px 0 #080B16, 0 6px 0 rgba(8,11,22,0.92), 0 10px 22px rgba(8,11,22,0.65)',
                 }}
               >
-                {presentation.locationTitle}
+                {displayTitle}
               </h2>
               <span
                 aria-hidden="true"
                 className="inline-block h-2 w-2 rotate-45 border border-[#080B16]"
                 style={{
-                  backgroundColor: presentation.ornamentAccentHex,
+                  backgroundColor: ornamentAccentHex,
                   boxShadow: '0 2px 0 rgba(8,11,22,0.85)',
                 }}
               />
@@ -345,7 +383,7 @@ export const TowerCinematicIntro: React.FC<TowerCinematicIntroProps> = ({
               className="mt-2 h-[2px] w-36 sm:w-52"
               style={{
                 background:
-                  presentation.exitVariant === 'sea-breeze'
+                  exitVariant === 'sea-breeze'
                     ? 'linear-gradient(90deg, transparent 0%, #77D8D5 30%, #FCE6A6 50%, #77D8D5 70%, transparent 100%)'
                     : 'linear-gradient(90deg, transparent 0%, #F0C66A 28%, #FFF7DF 50%, #F0C66A 72%, transparent 100%)',
                 boxShadow: '0 2px 0 rgba(8,11,22,0.85)',

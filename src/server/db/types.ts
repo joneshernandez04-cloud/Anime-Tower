@@ -3,7 +3,7 @@ export type VerificationSource =
   | 'unverified_client'
   | 'local_import';
 
-export type MatchMode = 'classic' | 'infinite' | 'versus' | 'survival';
+export type MatchMode = 'classic' | 'infinite' | 'versus' | 'survival' | 'capitan-otaku';
 export type MatchStatus = 'completed' | 'interrupted' | 'abandoned';
 export type RoomSnapshotStatus =
   | 'lobby'

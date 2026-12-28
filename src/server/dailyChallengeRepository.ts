@@ -11,6 +11,7 @@ import {
   isValidUtcDateString,
   verifyExpertSequenceSolvability,
   type DailyChallengeDefinition,
+  type DailyChallengeMode,
   type DailyChallengePreparedQuestion,
 } from './dailyChallengeQuestionProvider.ts';
 import type { DbQueryExecutor, DbTransactionClient } from './db/types.ts';
@@ -38,6 +39,7 @@ export interface PersistedDailyChallengeAttempt {
   readonly dailyChallengeId: string;
   readonly playerId: string;
   readonly challengeDate: string;
+  readonly mode: DailyChallengeMode;
   readonly status: DailyChallengeAttemptStatus;
   readonly currentFloor: number;
   readonly floorsCompleted: number;
@@ -53,11 +55,12 @@ export interface PersistedDailyChallengeAttempt {
 
 export interface DailyChallengePublicMetaDTO {
   readonly challengeDate: string;
+  readonly mode: DailyChallengeMode;
   readonly topicId: string;
   readonly topicName: string;
   readonly totalFloors: number;
   readonly floorDurationSeconds: number;
-  readonly difficulty: 'expert';
+  readonly difficulty: DailyChallengeMode;
   readonly maxCanonicalAnswersByFloor: readonly number[];
   readonly availability: 'available';
   readonly contractVersion: string;
@@ -106,6 +109,7 @@ export interface DailyChallengeRankingResult {
 export interface DailyChallengeAttemptPublicDTO {
   readonly attemptId: string;
   readonly challengeDate: string;
+  readonly mode: DailyChallengeMode;
   readonly status: DailyChallengeAttemptStatus;
   readonly currentFloor: number;
   readonly floorsCompleted: number;
@@ -171,6 +175,7 @@ export interface PersistedDailyChallengeRecord extends DailyChallengeDefinition 
 interface DailyChallengeRow {
   id: string;
   challenge_date: Date | string;
+  mode?: DailyChallengeMode;
   generator_version: string;
   topic_id: string;
   topic_name: string;
@@ -214,6 +219,7 @@ function mapChallengeRow(row: DailyChallengeRow): PersistedDailyChallengeRecord 
   return {
     id: row.id,
     challengeDate: normalizeDateColumn(row.challenge_date),
+    mode: row.mode === 'classic' ? 'classic' : 'expert',
     topicId: row.topic_id,
     topicName: row.topic_name,
     generatorVersion: row.generator_version,
@@ -235,6 +241,22 @@ function assertValidDefinition(definition: DailyChallengeDefinition): void {
     throw new Error(
       `DailyChallengeDefinition debe contener exactamente 7 preguntas (recibidas: ${definition.questions.length}).`
     );
+  }
+  const mode: DailyChallengeMode = definition.mode === 'classic' ? 'classic' : 'expert';
+  if (mode === 'classic') {
+    if (definition.witnessRouteCanonicalIds.length !== 7) {
+      throw new Error(
+        `DailyChallengeDefinition clásico debe incluir witnessRouteCanonicalIds de 7 elementos.`
+      );
+    }
+    for (const q of definition.questions) {
+      if (!q.allowedCanonicalIds || q.allowedCanonicalIds.length === 0) {
+        throw new Error(
+          `Pregunta clásica del piso ${q.floor} sin respuestas válidas.`
+        );
+      }
+    }
+    return;
   }
   const sets = definition.questions.map((q) => new Set(q.allowedCanonicalIds));
   const check = verifyExpertSequenceSolvability(sets);
@@ -259,19 +281,23 @@ export class DailyChallengeRepository {
     this.db = db;
   }
 
-  public async hasChallengeForDate(challengeDate: string): Promise<boolean> {
+  public async hasChallengeForDate(
+    challengeDate: string,
+    mode: DailyChallengeMode = 'expert'
+  ): Promise<boolean> {
     if (!isValidUtcDateString(challengeDate)) {
       throw new Error(`Fecha UTC inválida: "${challengeDate}"`);
     }
     const res = await this.db.query<{ exists: boolean }>(
-      `SELECT EXISTS(SELECT 1 FROM daily_challenges WHERE challenge_date = $1::date) AS exists`,
-      [challengeDate]
+      `SELECT EXISTS(SELECT 1 FROM daily_challenges WHERE challenge_date = $1::date AND mode = $2) AS exists`,
+      [challengeDate, mode]
     );
     return Boolean(res.rows[0]?.exists);
   }
 
   public async getChallengeByDate(
-    challengeDate: string
+    challengeDate: string,
+    mode: DailyChallengeMode = 'expert'
   ): Promise<PersistedDailyChallengeRecord | null> {
     if (!isValidUtcDateString(challengeDate)) {
       throw new Error(`Fecha UTC inválida: "${challengeDate}"`);
@@ -281,6 +307,7 @@ export class DailyChallengeRepository {
       SELECT
         id,
         challenge_date,
+        mode,
         generator_version,
         topic_id,
         topic_name,
@@ -291,9 +318,10 @@ export class DailyChallengeRepository {
         created_at
       FROM daily_challenges
       WHERE challenge_date = $1::date
+        AND mode = $2
       LIMIT 1
       `,
-      [challengeDate]
+      [challengeDate, mode]
     );
     if (res.rows.length === 0) return null;
     return mapChallengeRow(res.rows[0]);
@@ -313,12 +341,14 @@ export class DailyChallengeRepository {
   }> {
     assertValidDefinition(definition);
     const id = crypto.randomUUID();
+    const mode: DailyChallengeMode = definition.mode === 'classic' ? 'classic' : 'expert';
 
     const insertRes = await this.db.query<DailyChallengeRow>(
       `
       INSERT INTO daily_challenges (
         id,
         challenge_date,
+        mode,
         generator_version,
         topic_id,
         topic_name,
@@ -328,11 +358,12 @@ export class DailyChallengeRepository {
         audit_metadata,
         created_at
       )
-      VALUES ($1, $2::date, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::timestamptz)
-      ON CONFLICT (challenge_date) DO NOTHING
+      VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::timestamptz)
+      ON CONFLICT (challenge_date, mode) DO NOTHING
       RETURNING
         id,
         challenge_date,
+        mode,
         generator_version,
         topic_id,
         topic_name,
@@ -345,6 +376,7 @@ export class DailyChallengeRepository {
       [
         id,
         definition.challengeDate,
+        mode,
         definition.generatorVersion,
         definition.topicId,
         definition.topicName,
@@ -353,6 +385,7 @@ export class DailyChallengeRepository {
         JSON.stringify(definition.witnessRouteCanonicalIds),
         JSON.stringify({
           ...auditMetadata,
+          mode,
           generatorVersion: definition.generatorVersion,
           floorCanonicalCounts: definition.questions.map(
             (q) => q.allowedCanonicalIds.length
@@ -369,7 +402,7 @@ export class DailyChallengeRepository {
       };
     }
 
-    const existing = await this.getChallengeByDate(definition.challengeDate);
+    const existing = await this.getChallengeByDate(definition.challengeDate, mode);
     if (!existing) {
       throw new Error(
         `No se pudo recuperar el reto diario tras conflicto de unicidad para ${definition.challengeDate}.`
@@ -410,7 +443,8 @@ export class DailyChallengeRepository {
   public async getPlayerAttemptForDate(
     playerId: string,
     challengeDate: string,
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    mode: DailyChallengeMode = 'expert'
   ): Promise<PersistedDailyChallengeAttempt | null> {
     if (!isValidUtcDateString(challengeDate)) {
       throw new Error(`Fecha UTC inválida: "${challengeDate}"`);
@@ -423,6 +457,7 @@ export class DailyChallengeRepository {
           daily_challenge_id,
           player_id,
           challenge_date,
+          mode,
           status,
           current_floor,
           floors_completed,
@@ -435,10 +470,10 @@ export class DailyChallengeRepository {
           started_at,
           finished_at
         FROM daily_challenge_attempts
-        WHERE player_id = $1 AND challenge_date = $2::date
+        WHERE player_id = $1 AND challenge_date = $2::date AND mode = $3
         FOR UPDATE
         `,
-        [playerId, challengeDate]
+        [playerId, challengeDate, mode]
       );
       if (res.rows.length === 0) return null;
       const attempt = mapAttemptRow(res.rows[0]);
@@ -463,6 +498,7 @@ export class DailyChallengeRepository {
     nowMs?: number;
   }): Promise<StartAttemptResult> {
     const { playerId, challenge } = params;
+    const mode: DailyChallengeMode = challenge.mode === 'classic' ? 'classic' : 'expert';
     const nowMs = params.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const floorEndsAtIso = new Date(
@@ -477,6 +513,7 @@ export class DailyChallengeRepository {
           daily_challenge_id,
           player_id,
           challenge_date,
+          mode,
           status,
           current_floor,
           floors_completed,
@@ -489,10 +526,10 @@ export class DailyChallengeRepository {
           started_at,
           finished_at
         FROM daily_challenge_attempts
-        WHERE player_id = $1 AND challenge_date = $2::date
+        WHERE player_id = $1 AND challenge_date = $2::date AND mode = $3
         FOR UPDATE
         `,
-        [playerId, challenge.challengeDate]
+        [playerId, challenge.challengeDate, mode]
       );
 
       if (existingRes.rows.length > 0) {
@@ -517,6 +554,7 @@ export class DailyChallengeRepository {
           daily_challenge_id,
           player_id,
           challenge_date,
+          mode,
           status,
           current_floor,
           floors_completed,
@@ -530,16 +568,17 @@ export class DailyChallengeRepository {
           finished_at
         )
         VALUES (
-          $1, $2, $3, $4::date, 'in_progress', 1, 0, 0,
+          $1, $2, $3, $4::date, $5, 'in_progress', 1, 0, 0,
           '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
-          $5::timestamptz, $6::timestamptz, $5::timestamptz, NULL
+          $6::timestamptz, $7::timestamptz, $6::timestamptz, NULL
         )
-        ON CONFLICT (player_id, challenge_date) DO NOTHING
+        ON CONFLICT (player_id, challenge_date, mode) DO NOTHING
         RETURNING
           id,
           daily_challenge_id,
           player_id,
           challenge_date,
+          mode,
           status,
           current_floor,
           floors_completed,
@@ -557,6 +596,7 @@ export class DailyChallengeRepository {
           challenge.id,
           playerId,
           challenge.challengeDate,
+          mode,
           nowIso,
           floorEndsAtIso,
         ]
@@ -579,6 +619,7 @@ export class DailyChallengeRepository {
           daily_challenge_id,
           player_id,
           challenge_date,
+          mode,
           status,
           current_floor,
           floors_completed,
@@ -591,10 +632,10 @@ export class DailyChallengeRepository {
           started_at,
           finished_at
         FROM daily_challenge_attempts
-        WHERE player_id = $1 AND challenge_date = $2::date
+        WHERE player_id = $1 AND challenge_date = $2::date AND mode = $3
         FOR UPDATE
         `,
-        [playerId, challenge.challengeDate]
+        [playerId, challenge.challengeDate, mode]
       );
       if (winnerRes.rows.length === 0) {
         throw new Error('No se pudo recuperar el intento diario tras conflicto de unicidad.');
@@ -638,6 +679,7 @@ export class DailyChallengeRepository {
           daily_challenge_id,
           player_id,
           challenge_date,
+          mode,
           status,
           current_floor,
           floors_completed,
@@ -708,6 +750,7 @@ export class DailyChallengeRepository {
         SELECT
           id,
           challenge_date,
+          mode,
           generator_version,
           topic_id,
           topic_name,
@@ -717,10 +760,10 @@ export class DailyChallengeRepository {
           audit_metadata,
           created_at
         FROM daily_challenges
-        WHERE id = $1
+        WHERE id = $1 AND mode = $2
         LIMIT 1
         `,
-        [attempt.dailyChallengeId]
+        [attempt.dailyChallengeId, attempt.mode]
       );
       if (challengeRes.rows.length === 0) {
         return {
@@ -850,7 +893,7 @@ export class DailyChallengeRepository {
               finished_at = $7::timestamptz
             WHERE id = $1
             RETURNING
-              id, daily_challenge_id, player_id, challenge_date, status,
+              id, daily_challenge_id, player_id, challenge_date, mode, status,
               current_floor, floors_completed, total_time_ms,
               used_canonical_ids, used_answers_display, floor_results,
               floor_started_at, floor_ends_at, started_at, finished_at
@@ -879,7 +922,7 @@ export class DailyChallengeRepository {
               floor_ends_at = $9::timestamptz
             WHERE id = $1
             RETURNING
-              id, daily_challenge_id, player_id, challenge_date, status,
+              id, daily_challenge_id, player_id, challenge_date, mode, status,
               current_floor, floors_completed, total_time_ms,
               used_canonical_ids, used_answers_display, floor_results,
               floor_started_at, floor_ends_at, started_at, finished_at
@@ -934,7 +977,7 @@ export class DailyChallengeRepository {
       const attemptRes = await tx.query<DailyChallengeAttemptRow>(
         `
         SELECT
-          id, daily_challenge_id, player_id, challenge_date, status,
+          id, daily_challenge_id, player_id, challenge_date, mode, status,
           current_floor, floors_completed, total_time_ms,
           used_canonical_ids, used_answers_display, floor_results,
           floor_started_at, floor_ends_at, started_at, finished_at
@@ -998,7 +1041,7 @@ export class DailyChallengeRepository {
           finished_at = $2::timestamptz
         WHERE id = $1
         RETURNING
-          id, daily_challenge_id, player_id, challenge_date, status,
+          id, daily_challenge_id, player_id, challenge_date, mode, status,
           current_floor, floors_completed, total_time_ms,
           used_canonical_ids, used_answers_display, floor_results,
           floor_started_at, floor_ends_at, started_at, finished_at
@@ -1017,10 +1060,11 @@ export class DailyChallengeRepository {
 
   public async getDailyRanking(params: {
     challengeDate: string;
+    mode?: DailyChallengeMode;
     playerId?: string | null;
     limit?: number;
-  }): Promise<DailyChallengeRankingResult> {
-    const { challengeDate, playerId = null } = params;
+  }): Promise<DailyChallengeRankingResult & { mode: DailyChallengeMode }> {
+    const { challengeDate, playerId = null, mode = 'expert' } = params;
     const limit = Math.max(1, Math.min(50, Math.floor(params.limit ?? 50)));
 
     if (!isValidUtcDateString(challengeDate)) {
@@ -1034,15 +1078,16 @@ export class DailyChallengeRepository {
       `
       SELECT topic_id, topic_name
       FROM daily_challenges
-      WHERE challenge_date = $1::date
+      WHERE challenge_date = $1::date AND mode = $2
       LIMIT 1
       `,
-      [challengeDate]
+      [challengeDate, mode]
     );
 
     if (challengeMetaRes.rows.length === 0) {
       return {
         challengeDate,
+        mode,
         exists: false,
         topicId: null,
         topicName: null,
@@ -1086,6 +1131,7 @@ export class DailyChallengeRepository {
         INNER JOIN players p ON p.id = a.player_id
         LEFT JOIN player_wallets w ON w.player_id = a.player_id
         WHERE a.challenge_date = $1::date
+          AND a.mode = $4
           AND a.status IN ('completed', 'failed', 'timeout')
       )
       SELECT
@@ -1102,7 +1148,7 @@ export class DailyChallengeRepository {
          OR ($2::uuid IS NOT NULL AND r.player_id = $2::uuid)
       ORDER BY r.rank ASC
       `,
-      [challengeDate, playerId, limit]
+      [challengeDate, playerId, limit, mode]
     );
 
     const entries: DailyChallengeRankingEntryDTO[] = [];
@@ -1140,10 +1186,10 @@ export class DailyChallengeRepository {
           `
           SELECT status
           FROM daily_challenge_attempts
-          WHERE player_id = $1 AND challenge_date = $2::date
+          WHERE player_id = $1 AND challenge_date = $2::date AND mode = $3
           LIMIT 1
           `,
-          [playerId, challengeDate]
+          [playerId, challengeDate, mode]
         );
         const ownStatus = ownAttemptRes.rows[0]?.status;
         if (ownStatus === 'in_progress') {
@@ -1158,6 +1204,7 @@ export class DailyChallengeRepository {
 
     return {
       challengeDate,
+      mode,
       exists: true,
       topicId,
       topicName,
@@ -1195,7 +1242,7 @@ export class DailyChallengeRepository {
         finished_at = $3::timestamptz
       WHERE id = $1
       RETURNING
-        id, daily_challenge_id, player_id, challenge_date, status,
+        id, daily_challenge_id, player_id, challenge_date, mode, status,
         current_floor, floors_completed, total_time_ms,
         used_canonical_ids, used_answers_display, floor_results,
         floor_started_at, floor_ends_at, started_at, finished_at
@@ -1211,6 +1258,7 @@ interface DailyChallengeAttemptRow {
   daily_challenge_id: string;
   player_id: string;
   challenge_date: Date | string;
+  mode?: DailyChallengeMode;
   status: DailyChallengeAttemptStatus;
   current_floor: number | string;
   floors_completed: number | string;
@@ -1232,6 +1280,7 @@ function mapAttemptRow(
     dailyChallengeId: row.daily_challenge_id,
     playerId: row.player_id,
     challengeDate: normalizeDateColumn(row.challenge_date),
+    mode: row.mode === 'classic' ? 'classic' : 'expert',
     status: row.status,
     currentFloor: Number(row.current_floor),
     floorsCompleted: Number(row.floors_completed),
@@ -1257,16 +1306,21 @@ function mapAttemptRow(
 export function toPublicChallengeMeta(
   challenge: PersistedDailyChallengeRecord
 ): DailyChallengePublicMetaDTO {
+  const mode: DailyChallengeMode = challenge.mode === 'classic' ? 'classic' : 'expert';
   return {
     challengeDate: challenge.challengeDate,
+    mode,
     topicId: challenge.topicId,
     topicName: challenge.topicName,
     totalFloors: DAILY_CHALLENGE_TOTAL_FLOORS,
     floorDurationSeconds: DAILY_CHALLENGE_FLOOR_DURATION_MS / 1000,
-    difficulty: 'expert',
-    maxCanonicalAnswersByFloor: [1, 2, 3, 4, 5, 6, 7].map(
-      (floor) => EXPERT_MAX_CANONICAL_ANSWERS_BY_FLOOR[floor]
-    ),
+    difficulty: mode,
+    maxCanonicalAnswersByFloor:
+      mode === 'classic'
+        ? challenge.questions.map((q) => q.allowedCanonicalIds.length)
+        : [1, 2, 3, 4, 5, 6, 7].map(
+            (floor) => EXPERT_MAX_CANONICAL_ANSWERS_BY_FLOOR[floor]
+          ),
     availability: 'available',
     contractVersion: challenge.generatorVersion,
   };
@@ -1276,14 +1330,18 @@ export function toPublicFloorQuestion(
   question: DailyChallengePreparedQuestion,
   floorStartedAt: string,
   floorEndsAt: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  mode: DailyChallengeMode = 'expert'
 ): DailyChallengePublicQuestionDTO {
   return {
     floor: question.floor,
     opaqueQuestionId: question.opaqueQuestionId,
     prompt: question.prompt,
     difficultyLabel: question.difficultyLabel,
-    maxAnswersAllowed: EXPERT_MAX_CANONICAL_ANSWERS_BY_FLOOR[question.floor] ?? 1,
+    maxAnswersAllowed:
+      mode === 'classic'
+        ? question.allowedCanonicalIds.length
+        : (EXPERT_MAX_CANONICAL_ANSWERS_BY_FLOOR[question.floor] ?? 1),
     floorStartedAt,
     floorEndsAt,
     serverNow: new Date(nowMs).toISOString(),
@@ -1301,6 +1359,7 @@ export function toPublicAttemptDTO(
   return {
     attemptId: attempt.id,
     challengeDate: attempt.challengeDate,
+    mode: attempt.mode === 'classic' ? 'classic' : 'expert',
     status: attempt.status,
     currentFloor: attempt.currentFloor,
     floorsCompleted: attempt.floorsCompleted,

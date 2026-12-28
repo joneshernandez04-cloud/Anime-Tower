@@ -1710,12 +1710,6 @@ export const AvatarStoreScreen: React.FC<AvatarStoreScreenProps> = ({
                 </>
               )}
             </div>
-
-            {inspectedAvatar.licenseNotice && (
-              <p className="mt-4 border-t-2 border-[#27395A] pt-3 font-pixel-body text-xs leading-relaxed text-[#A8B6CE]">
-                {inspectedAvatar.licenseNotice}
-              </p>
-            )}
           </aside>
         </div>
       </main>

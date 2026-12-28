@@ -1,7 +1,7 @@
 {
   "name": "anime-tower",
   "private": true,
-  "version": "1.4.1",
+  "version": "1.4.2",
   "type": "module",
   "engines": {
     "node": ">=22.18.0 <23.0.0"
@@ -45,6 +45,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitest/coverage-v8": "^5.1.2",
     "autoprefixer": "^10.4.21",
+    "playwright": "^1.66.1",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

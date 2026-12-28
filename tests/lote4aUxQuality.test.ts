@@ -256,7 +256,7 @@ describe('Lote 4A · UX-04 Contextual return screen from OnlineRoomScreen', () =
     const appSrc = readProjectFile('src/App.tsx');
     expect(appSrc).toContain("useState<AppScreen>('title')");
     expect(appSrc).toContain("handleOpenOnlineRoom('versus', '', 'title')");
-    expect(appSrc).toContain("handleOpenOnlineRoom(mode ?? 'versus', '', 'select-mode')");
+    expect(appSrc).toMatch(/handleOpenOnlineRoom\(\s*mode \?\? 'versus',\s*roomCode \?\? '',\s*'select-mode'/);
     expect(appSrc).toContain("handleOpenOnlineRoom('versus', '', 'versus-setup')");
     expect(appSrc).toContain("handleOpenOnlineRoom('survival', '', 'survival-setup')");
     expect(appSrc).toContain('const target = onlineReturnScreen;');

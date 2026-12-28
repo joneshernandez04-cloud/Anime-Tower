@@ -23,6 +23,7 @@ export interface TowerRushPodiumViewProps {
   onOpenSettings: () => void;
   onReturnToLobby: () => void;
   onLeaveRoom: () => void;
+  headerChatSlot?: React.ReactNode;
 }
 
 function formatSeconds(ms: number): string {
@@ -58,6 +59,7 @@ export const TowerRushPodiumView: React.FC<TowerRushPodiumViewProps> = ({
   onOpenSettings,
   onReturnToLobby,
   onLeaveRoom,
+  headerChatSlot,
 }) => {
   const [confirmExitOpen, setConfirmExitOpen] = useState(false);
 
@@ -119,6 +121,7 @@ export const TowerRushPodiumView: React.FC<TowerRushPodiumViewProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-2">
+            {headerChatSlot}
             <button
               type="button"
               onClick={onToggleSound}

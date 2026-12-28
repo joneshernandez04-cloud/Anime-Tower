@@ -21,7 +21,8 @@ describe('Lote 10 — Reutilización estricta del modo Clásico en Reto Diario',
     expect(dailySrc).toContain('<ResultsScreen');
     expect(dailySrc).toContain('hidePlayAgain');
     expect(dailySrc).toContain('hideChangeTopic');
-    expect(dailySrc).toContain('extraSection={rankingSection}');
+    expect(dailySrc).toContain('extraSection={');
+    expect(dailySrc).toContain('{rankingSection}');
 
     // Ensure no duplicate tower, timer, answer form, or client matcher inside DailyChallengeScreen
     expect(dailySrc).not.toContain('<TowerScene');
@@ -56,7 +57,41 @@ describe('Lote 10 — Reutilización estricta del modo Clásico en Reto Diario',
     // Ensure duplicate intro completion callbacks cannot call /start twice
     expect(gamePlaySrc).toContain('dailyStartCalledRef');
     expect(gamePlaySrc).toContain('if (dailyStartCalledRef.current) return;');
-    expect(gamePlaySrc).toContain("isDaily\n            ? 'Reto Diario · Experto'");
+    expect(gamePlaySrc).toContain(
+      "isDaily\n            ? (dailyAdapter?.modeLabel ?? 'Reto Diario · Experto')"
+    );
+  });
+
+  it('DailyChallengeScreen wires Clásico / Experto selector to the dual API without duplicating gameplay or results screens', () => {
+    const apiSrc = readRepoFile('src/services/dailyChallengeApi.ts');
+
+    // Mode selector buttons and dynamic titles in Spanish
+    expect(dailySrc).toContain('data-testid="daily-mode-selector"');
+    expect(dailySrc).toContain('data-testid={`daily-mode-${mode}-btn`}');
+    expect(dailySrc).toContain("'Reto Diario · Clásico'");
+    expect(dailySrc).toContain("'Reto Diario · Experto'");
+    expect(dailySrc).toContain('modeLabel: getDailyModeTitle(adapterMode)');
+
+    // Expert caps shown only for Expert, hidden for Classic
+    expect(dailySrc).toContain("selectedMode === 'expert' && (");
+    expect(dailySrc).toContain('data-testid="daily-expert-caps"');
+
+    // API client keeps backward compatibility (omits mode when undefined) and forwards explicit mode
+    expect(apiSrc).toContain('export type DailyChallengeMode = \'expert\' | \'classic\';');
+    expect(apiSrc).toContain("const query = mode ? `?mode=${encodeURIComponent(mode)}` : '';");
+    expect(apiSrc).toContain('const payload = mode ? { mode } : {};');
+    expect(apiSrc).toContain("if (mode) params.set('mode', mode);");
+
+    // Request sequence guards prevent stale cross-mode responses
+    expect(dailySrc).toContain('todayReqIdRef');
+    expect(dailySrc).toContain('rankingReqIdRef');
+    expect(dailySrc).toContain('if (reqId !== todayReqIdRef.current) return;');
+    expect(dailySrc).toContain('if (reqId !== rankingReqIdRef.current) return;');
+
+    // Mode switcher remains available on ResultsScreen via extraSection without modifying ResultsScreen
+    expect(dailySrc).toContain('{modeSelector}');
+    expect(dailySrc).toContain('modeBadgeLabel={`${getDailyModeTitle(effectiveMode).toUpperCase()} · ${challenge.challengeDate} UTC`}');
+    expect(dailySrc).toContain('void loadRanking(challenge.challengeDate, adapterMode)');
   });
 
   it('ResultsScreen keeps Classic/Infinite defaults unchanged when optional props are omitted', () => {

@@ -48,6 +48,7 @@ export interface VersusArenaViewProps {
   onForfeit?: () => void;
   onSpectateLeave: () => void;
   onLeaveRoom: () => void;
+  headerChatSlot?: React.ReactNode;
 }
 
 function getPlayerStatusBadge(player: VersusPlayerPublicState): {
@@ -102,6 +103,7 @@ export const VersusArenaView: React.FC<VersusArenaViewProps> = ({
   onForfeit,
   onSpectateLeave,
   onLeaveRoom,
+  headerChatSlot,
 }) => {
   const [answerInput, setAnswerInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -493,6 +495,7 @@ export const VersusArenaView: React.FC<VersusArenaViewProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {headerChatSlot}
             <button
               type="button"
               onClick={onToggleSound}

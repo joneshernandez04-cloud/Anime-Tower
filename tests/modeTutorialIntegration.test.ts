@@ -34,8 +34,8 @@ describe('Lote 4 — Shared ModeTutorialOverlay integration across all 7 modes',
   it('wires versus, survival, tower-rush, and tournament tutorials in OnlineRoomScreen entry view before creating/joining rooms', () => {
     const onlineSrc = readSrc('src/components/OnlineRoomScreen.tsx');
     expect(onlineSrc).toContain("useModeTutorial('versus')");
-    expect(onlineSrc).toContain('onlineTutorial.triggerIfUnseen(createMode');
-    expect(onlineSrc).toContain('onlineTutorial.triggerIfUnseen(targetMode');
+    expect(onlineSrc).toContain("createMode === 'capitan-otaku' ? 'versus' : createMode");
+    expect(onlineSrc).toContain("targetMode === 'capitan-otaku' ? 'versus' : targetMode");
     expect(onlineSrc).toContain("onlineTutorial.triggerIfUnseen('tournament'");
     expect(onlineSrc).toContain('data-testid="online-mode-how-to-play-btn"');
     expect(onlineSrc).toContain('data-testid="tournament-how-to-play-btn"');

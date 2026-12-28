@@ -31,6 +31,7 @@ import {
   TOTAL_TOWER_LEVELS,
 } from '../game/scoring.ts';
 import type {
+  OnlineRoomChatMessage,
   OnlineRoomFeedback,
   OnlineRoomFloor,
   OnlineRoomMode,
@@ -42,10 +43,32 @@ import type {
   OnlineRoomState,
   OnlineRoomUsedAnswer,
   OnlineTopicSelectionMode,
+  PublicRoomSummaryDTO,
+  RoomVisibility,
   ServerRoomMessage,
   TowerRushTowerFloors,
+  CapitanOtakuWinMode,
+  CapitanOtakuRoundsOption,
+  CapitanOtakuTargetScoreOption,
+  CapitanOtakuTurnSecondsOption,
 } from '../game/roomTypes.ts';
 import type { AiQuestionBankIndex } from './aiQuestionBankService.ts';
+import {
+  CapitanOtakuMatchEngine,
+  CAPITAN_OTAKU_DEFAULT_TARGET_SCORE,
+  CAPITAN_OTAKU_MAX_ROUNDS,
+  CAPITAN_OTAKU_MIN_ROUNDS,
+  CAPITAN_OTAKU_POINTS_MODE_QUESTION_BUFFER,
+  CAPITAN_OTAKU_REVEAL_DURATION_MS,
+  CAPITAN_OTAKU_REVEAL_SUSPENSE_MS,
+  CAPITAN_OTAKU_TOTAL_ROUNDS,
+  type CapitanOtakuPlayerAction,
+} from './capitanOtakuMatchEngine.ts';
+import {
+  CapitanOtakuQuestionProvider,
+  type CapitanOtakuQuestionSource,
+} from './capitanOtakuQuestionProvider.ts';
+import type { CapitanOtakuRepository } from './capitanOtakuRepository.ts';
 import {
   TowerRushMatchEngine,
   type TowerRushMatchInitPlayer,
@@ -136,6 +159,7 @@ interface InternalRoom {
   roomId: string;
   code: string;
   mode: OnlineRoomMode;
+  visibility: RoomVisibility;
   phase: OnlineRoomPhase;
   hostPlayerId: string;
   topicMode: OnlineTopicSelectionMode;
@@ -143,6 +167,10 @@ interface InternalRoom {
   selectedTowerId: TowerId;
   towerOverriddenByHost: boolean;
   towerFloors: TowerRushTowerFloors;
+  captainWinMode: CapitanOtakuWinMode;
+  captainRounds: CapitanOtakuRoundsOption;
+  captainTargetScore: CapitanOtakuTargetScoreOption;
+  captainTurnSeconds: CapitanOtakuTurnSecondsOption;
   poolFilter: RoulettePoolFilter;
   initialLives: number;
   roundNumber: number;
@@ -175,8 +203,17 @@ interface InternalRoom {
   feedbackCounter: number;
   roulette: OnlineRoomRouletteState | null;
   result: OnlineRoomResult | null;
+  chatMessages: OnlineRoomChatMessage[];
   versusEngine: VersusMatchEngine | null;
   towerRushEngine: TowerRushMatchEngine | null;
+  captainOtakuEngine: CapitanOtakuMatchEngine | null;
+  captainQuestionSources: Map<string, CapitanOtakuQuestionSource>;
+  captainTurnTimer: ReturnType<typeof setTimeout> | null;
+  captainRevealTimer: ReturnType<typeof setTimeout> | null;
+  captainRevealTimerGeneration: number | null;
+  captainPersistedRevealGenerations: Set<number>;
+  captainOpChain: Promise<void>;
+  captainMatchPersisted: boolean;
   tournamentContext?: TournamentRoomContext | null;
   tournamentStarted?: boolean;
   tournamentReleaseTimer?: ReturnType<typeof setTimeout> | null;
@@ -225,8 +262,14 @@ function getMaxPlayersForMode(_mode: OnlineRoomMode): number {
 function resolveAuthorizedAvatar(
   requestedAvatarId: string | undefined,
   accountPlayerId: string | null,
-  unlockedAvatarIds: readonly string[] | undefined
+  unlockedAvatarIds: readonly string[] | undefined,
+  allowAllAvatarsInDev = false
 ): string {
+  if (allowAllAvatarsInDev) {
+    return requestedAvatarId && isValidAvatarId(requestedAvatarId)
+      ? requestedAvatarId
+      : DEFAULT_AVATAR_ID;
+  }
   // Guests are strictly restricted to the default starter avatar (never trust pilotPreviewAvailable)
   if (!accountPlayerId) {
     return DEFAULT_AVATAR_ID;
@@ -263,6 +306,95 @@ function getDecisiveValidAnswers(
   return question.obviousAnswers.slice(0, 3);
 }
 
+export interface QuickMatchQueueEntry {
+  readonly id: string;
+  readonly key: string;
+  readonly mode: OnlineRoomMode;
+  readonly socket: RoomSocketLike;
+  readonly playerName: string;
+  readonly avatarId?: string;
+  readonly accountPlayerId: string | null;
+  readonly accountUsername: string | null;
+  readonly needsUsernameSetup: boolean;
+  readonly unlockedAvatarIds?: string[];
+  readonly enqueuedAt: number;
+}
+
+export function buildQuickMatchCompatibilityKey(params: {
+  mode: OnlineRoomMode;
+  maxPlayers: number;
+  topicMode: OnlineTopicSelectionMode;
+  selectedTopicId?: string;
+  poolFilter: RoulettePoolFilter;
+  towerFloors?: TowerRushTowerFloors;
+  initialLives?: number;
+  captainWinMode?: CapitanOtakuWinMode;
+  captainRounds?: CapitanOtakuRoundsOption;
+  captainTargetScore?: CapitanOtakuTargetScoreOption;
+  captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
+}): string {
+  const parts: string[] = [`mode:${params.mode}`, `cap:${params.maxPlayers}`];
+  if (params.mode === 'versus') {
+    parts.push(`topicMode:${params.topicMode}`);
+    if (params.topicMode === 'manual') {
+      parts.push(`topic:${params.selectedTopicId ?? ''}`);
+    } else {
+      parts.push(`pool:${params.poolFilter}`);
+    }
+  } else if (params.mode === 'survival') {
+    parts.push(`lives:${params.initialLives ?? 3}`);
+    parts.push(`pool:${params.poolFilter}`);
+  } else if (params.mode === 'tower-rush') {
+    parts.push(`floors:${params.towerFloors ?? 7}`);
+    parts.push(`topicMode:${params.topicMode}`);
+    if (params.topicMode === 'manual') {
+      parts.push(`topic:${params.selectedTopicId ?? ''}`);
+    } else {
+      parts.push(`pool:${params.poolFilter}`);
+    }
+  } else if (params.mode === 'capitan-otaku') {
+    const winMode = params.captainWinMode ?? 'rounds';
+    parts.push(`win:${winMode}`);
+    if (winMode === 'points') {
+      parts.push(`target:${params.captainTargetScore ?? CAPITAN_OTAKU_DEFAULT_TARGET_SCORE}`);
+    } else {
+      parts.push(`rounds:${params.captainRounds ?? CAPITAN_OTAKU_TOTAL_ROUNDS}`);
+    }
+    parts.push(`turn:${params.captainTurnSeconds ?? 15}`);
+  }
+  return parts.join('|');
+}
+
+export function getDefaultQuickMatchConfig(mode: OnlineRoomMode): {
+  mode: OnlineRoomMode;
+  maxPlayers: number;
+  topicMode: OnlineTopicSelectionMode;
+  poolFilter: RoulettePoolFilter;
+  towerFloors?: TowerRushTowerFloors;
+  initialLives?: number;
+  captainWinMode?: CapitanOtakuWinMode;
+  captainRounds?: CapitanOtakuRoundsOption;
+} {
+  const maxPlayers = getMaxPlayersForMode(mode);
+  if (mode === 'survival') {
+    return { mode, maxPlayers, topicMode: 'roulette', poolFilter: 'all', initialLives: 3 };
+  }
+  if (mode === 'tower-rush') {
+    return { mode, maxPlayers, topicMode: 'roulette', poolFilter: 'all', towerFloors: 7 };
+  }
+  if (mode === 'capitan-otaku') {
+    return {
+      mode,
+      maxPlayers,
+      topicMode: 'roulette',
+      poolFilter: 'all',
+      captainWinMode: 'rounds',
+      captainRounds: CAPITAN_OTAKU_TOTAL_ROUNDS as CapitanOtakuRoundsOption,
+    };
+  }
+  return { mode: 'versus', maxPlayers, topicMode: 'roulette', poolFilter: 'all' };
+}
+
 export class RoomManager {
   private readonly rooms = new Map<string, InternalRoom>();
   private readonly tournamentMatchRooms = new Map<string, string>();
@@ -270,6 +402,11 @@ export class RoomManager {
     RoomSocketLike,
     { code: string; playerId: string }
   >();
+  private readonly quickMatchQueue: QuickMatchQueueEntry[] = [];
+  private readonly directorySubscribers = new Map<OnlineRoomMode, Set<RoomSocketLike>>();
+  private readonly pendingDirectoryModes = new Set<OnlineRoomMode>();
+  private readonly lastDirectoryPayloadByMode = new Map<OnlineRoomMode, string>();
+  private directoryFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly gcInterval: ReturnType<typeof setInterval>;
   private readonly options: {
     useAi?: boolean;
@@ -280,8 +417,15 @@ export class RoomManager {
     versusMaxLatencyCompensationMs?: number;
     towerRushFloorDurationMs?: number;
     towerRushMaxLatencyCompensationMs?: number;
+    captainIntroDurationMs?: number;
+    captainRevealDurationMs?: number;
+    captainRevealSuspenseDurationMs?: number;
+    captainQuestionProvider?: CapitanOtakuQuestionProvider;
+    captainRepository?: CapitanOtakuRepository;
     versusQuestionQueue?: VersusInfiniteQuestionQueue;
     lobbyDisconnectGraceMs?: number;
+    directoryFlushMs?: number;
+    allowAllAvatarsInDev?: boolean;
     validateAnswer?: typeof validateAnswerWithAI;
     getDynamicAliasesForTopic?: (
       topicId: string
@@ -308,8 +452,15 @@ export class RoomManager {
       versusMaxLatencyCompensationMs?: number;
       towerRushFloorDurationMs?: number;
       towerRushMaxLatencyCompensationMs?: number;
+      captainIntroDurationMs?: number;
+      captainRevealDurationMs?: number;
+      captainRevealSuspenseDurationMs?: number;
+      captainQuestionProvider?: CapitanOtakuQuestionProvider;
+      captainRepository?: CapitanOtakuRepository;
       versusQuestionQueue?: VersusInfiniteQuestionQueue;
       lobbyDisconnectGraceMs?: number;
+      directoryFlushMs?: number;
+      allowAllAvatarsInDev?: boolean;
       validateAnswer?: typeof validateAnswerWithAI;
       getDynamicAliasesForTopic?: (
         topicId: string
@@ -335,6 +486,13 @@ export class RoomManager {
 
   public dispose(): void {
     clearInterval(this.gcInterval);
+    if (this.directoryFlushTimer) {
+      clearTimeout(this.directoryFlushTimer);
+      this.directoryFlushTimer = null;
+    }
+    this.directorySubscribers.clear();
+    this.pendingDirectoryModes.clear();
+    this.lastDirectoryPayloadByMode.clear();
     for (const room of this.rooms.values()) {
       this.clearRoomTimers(room);
       room.versusEngine?.dispose();
@@ -345,10 +503,13 @@ export class RoomManager {
       }
       room.towerRushEngine?.dispose();
       room.towerRushEngine = null;
+      room.captainOtakuEngine?.closeMatch();
+      room.captainOtakuEngine = null;
     }
     this.rooms.clear();
     this.tournamentMatchRooms.clear();
     this.socketMembership.clear();
+    this.quickMatchQueue.length = 0;
   }
 
   private emitPlayerQuestionSafe(event: RecordPlayerQuestionInput): void {
@@ -371,6 +532,451 @@ export class RoomManager {
 
   public getActiveRoomCount(): number {
     return this.rooms.size;
+  }
+
+  /**
+   * Proyección segura e inmutable de salas públicas disponibles para el futuro directorio.
+   * Excluye estrictamente salas privadas, de torneo, vacías, llenas o fuera de lobby.
+   * No expone tokens, IDs de cuenta ni datos personales.
+   */
+  public listPublicRoomSummaries(mode?: OnlineRoomMode): PublicRoomSummaryDTO[] {
+    const out: PublicRoomSummaryDTO[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.visibility !== 'public') continue;
+      if (room.tournamentContext) continue;
+      if (mode && room.mode !== mode) continue;
+      if (room.phase !== 'lobby') continue;
+      if (room.players.length <= 0) continue;
+      const maxPlayers = getMaxPlayersForMode(room.mode);
+      if (room.players.length >= maxPlayers) continue;
+
+      const summary: PublicRoomSummaryDTO = {
+        code: room.code,
+        mode: room.mode,
+        phase: room.phase,
+        playerCount: room.players.length,
+        maxPlayers,
+        topicMode: room.topicMode,
+        selectedTopicId: room.selectedTopicId,
+        selectedTowerId: room.selectedTowerId,
+        poolFilter: room.poolFilter,
+        ...(room.mode === 'tower-rush' ? { towerFloors: room.towerFloors } : {}),
+        ...(room.mode === 'survival' ? { initialLives: room.initialLives } : {}),
+        ...(room.mode === 'capitan-otaku'
+          ? {
+              captainWinMode: room.captainWinMode,
+              captainRounds: room.captainRounds,
+              captainTargetScore: room.captainTargetScore,
+              captainTurnSeconds: room.captainTurnSeconds,
+            }
+          : {}),
+      };
+      out.push(Object.freeze(summary));
+    }
+    return out;
+  }
+
+  /**
+   * Suscribe una conexión WebSocket al directorio público de un modo y envía snapshot inicial inmediato.
+   * No afecta salas privadas ni requiere tablas SQL.
+   */
+  public subscribeDirectory(
+    mode: OnlineRoomMode,
+    socket: RoomSocketLike
+  ): PublicRoomSummaryDTO[] {
+    let subs = this.directorySubscribers.get(mode);
+    if (!subs) {
+      subs = new Set<RoomSocketLike>();
+      this.directorySubscribers.set(mode, subs);
+    }
+    subs.add(socket);
+
+    const rooms = this.listPublicRoomSummaries(mode);
+    this.lastDirectoryPayloadByMode.set(mode, JSON.stringify(rooms));
+    this.send(socket, {
+      type: 'directory:snapshot',
+      mode,
+      rooms,
+      serverNow: Date.now(),
+    });
+    return rooms;
+  }
+
+  /**
+   * Cancela la suscripción al directorio para un modo concreto o para todos los modos.
+   * Idempotente: repetir la cancelación no produce errores.
+   */
+  public unsubscribeDirectory(
+    socket: RoomSocketLike,
+    mode?: OnlineRoomMode
+  ): void {
+    if (mode !== undefined) {
+      const subs = this.directorySubscribers.get(mode);
+      if (!subs) return;
+      subs.delete(socket);
+      if (subs.size === 0) {
+        this.directorySubscribers.delete(mode);
+        this.lastDirectoryPayloadByMode.delete(mode);
+        this.pendingDirectoryModes.delete(mode);
+      }
+      return;
+    }
+
+    for (const [m, subs] of this.directorySubscribers.entries()) {
+      subs.delete(socket);
+      if (subs.size === 0) {
+        this.directorySubscribers.delete(m);
+        this.lastDirectoryPayloadByMode.delete(m);
+        this.pendingDirectoryModes.delete(m);
+      }
+    }
+  }
+
+  /**
+   * Notifica cambios potenciales en el directorio público de un modo.
+   * - Salas privadas retornan de inmediato (cero fugas, cero trabajo).
+   * - Modos sin suscriptores retornan de inmediato.
+   * - Un único timer compartido agrupa ráfagas y evita emitir snapshots idénticos.
+   */
+  private notifyDirectoryChange(mode: OnlineRoomMode, isPublicRoom: boolean): void {
+    if (!isPublicRoom) return;
+    const subs = this.directorySubscribers.get(mode);
+    if (!subs || subs.size === 0) return;
+
+    this.pendingDirectoryModes.add(mode);
+    if (this.directoryFlushTimer) return;
+
+    const flushMs = this.options.directoryFlushMs ?? 120;
+    this.directoryFlushTimer = setTimeout(() => {
+      this.directoryFlushTimer = null;
+      this.flushDirectoryUpdates();
+    }, flushMs);
+    if (typeof this.directoryFlushTimer.unref === 'function') {
+      this.directoryFlushTimer.unref();
+    }
+  }
+
+  /**
+   * Envía actualizaciones agrupadas (`directory:updated`) solo si el listado proyectado cambió.
+   * También limpia sockets desconectados durante el barrido.
+   */
+  private flushDirectoryUpdates(): void {
+    if (this.pendingDirectoryModes.size === 0) return;
+    const modes = Array.from(this.pendingDirectoryModes);
+    this.pendingDirectoryModes.clear();
+
+    const serverNow = Date.now();
+    for (const mode of modes) {
+      const subs = this.directorySubscribers.get(mode);
+      if (!subs || subs.size === 0) {
+        this.lastDirectoryPayloadByMode.delete(mode);
+        continue;
+      }
+
+      const rooms = this.listPublicRoomSummaries(mode);
+      const serialized = JSON.stringify(rooms);
+      if (this.lastDirectoryPayloadByMode.get(mode) === serialized) {
+        continue;
+      }
+      this.lastDirectoryPayloadByMode.set(mode, serialized);
+
+      for (const socket of Array.from(subs)) {
+        if (socket.readyState !== 1) {
+          subs.delete(socket);
+          continue;
+        }
+        this.send(socket, {
+          type: 'directory:updated',
+          mode,
+          rooms,
+          serverNow,
+        });
+      }
+
+      if (subs.size === 0) {
+        this.directorySubscribers.delete(mode);
+        this.lastDirectoryPayloadByMode.delete(mode);
+      }
+    }
+  }
+
+  private getRoomQuickMatchKey(room: InternalRoom): string {
+    return buildQuickMatchCompatibilityKey({
+      mode: room.mode,
+      maxPlayers: getMaxPlayersForMode(room.mode),
+      topicMode: room.topicMode,
+      selectedTopicId: room.selectedTopicId,
+      poolFilter: room.poolFilter,
+      towerFloors: room.towerFloors,
+      initialLives: room.initialLives,
+      captainWinMode: room.captainWinMode,
+      captainRounds: room.captainRounds,
+      captainTargetScore: room.captainTargetScore,
+      captainTurnSeconds: room.captainTurnSeconds,
+    });
+  }
+
+  public getQuickMatchQueueCount(mode?: OnlineRoomMode): number {
+    if (!mode) return this.quickMatchQueue.length;
+    return this.quickMatchQueue.filter((e) => e.mode === mode).length;
+  }
+
+  public cancelQuickMatch(
+    socket: RoomSocketLike,
+    options: { silent?: boolean } = {}
+  ): boolean {
+    const idx = this.quickMatchQueue.findIndex((e) => e.socket === socket);
+    if (idx < 0) return false;
+    const [removed] = this.quickMatchQueue.splice(idx, 1);
+    if (!options.silent) {
+      this.send(socket, {
+        type: 'quickmatch:status',
+        status: 'cancelled',
+        mode: removed.mode,
+      });
+    }
+    return true;
+  }
+
+  public requestQuickMatch(
+    params: {
+      mode: OnlineRoomMode;
+      playerName: string;
+      avatarId?: string;
+      accountPlayerId?: string | null;
+      accountUsername?: string | null;
+      needsUsernameSetup?: boolean;
+      unlockedAvatarIds?: string[];
+    },
+    socket: RoomSocketLike
+  ):
+    | { status: 'matched'; code: string; mode: OnlineRoomMode; source: 'existing_room' | 'queue_pair' }
+    | { status: 'searching'; mode: OnlineRoomMode; key: string }
+    | { status: 'error'; code: string; message: string } {
+    if (params.accountPlayerId && params.needsUsernameSetup) {
+      const msg = 'Debes configurar tu nombre de usuario permanente antes de buscar partida.';
+      this.send(socket, { type: 'room:error', code: 'USERNAME_SETUP_REQUIRED', message: msg });
+      return { status: 'error', code: 'USERNAME_SETUP_REQUIRED', message: msg };
+    }
+
+    if (this.socketMembership.has(socket)) {
+      const msg = 'Ya estás dentro de una sala.';
+      this.send(socket, { type: 'room:error', code: 'ALREADY_IN_ROOM', message: msg });
+      return { status: 'error', code: 'ALREADY_IN_ROOM', message: msg };
+    }
+
+    for (let i = this.quickMatchQueue.length - 1; i >= 0; i--) {
+      if (this.quickMatchQueue[i].socket.readyState !== 1) {
+        this.quickMatchQueue.splice(i, 1);
+      }
+    }
+
+    const defaults = getDefaultQuickMatchConfig(params.mode);
+    const key = buildQuickMatchCompatibilityKey(defaults);
+
+    // 1. Buscar sala pública abierta y estrictamente compatible (atómico en el mismo turno)
+    for (const room of this.rooms.values()) {
+      if (room.visibility !== 'public') continue;
+      if (room.tournamentContext) continue;
+      if (room.phase !== 'lobby') continue;
+      if (room.mode !== params.mode) continue;
+      if (room.players.length <= 0) continue;
+      const maxPlayers = getMaxPlayersForMode(room.mode);
+      if (room.players.length >= maxPlayers) continue;
+      if (this.getRoomQuickMatchKey(room) !== key) continue;
+      if (room.players.some((p) => p.socket === socket)) continue;
+      if (
+        params.accountPlayerId &&
+        room.players.some((p) => p.accountPlayerId === params.accountPlayerId)
+      ) {
+        continue;
+      }
+
+      const joined = this.joinRoom(
+        {
+          code: room.code,
+          playerName: params.playerName,
+          avatarId: params.avatarId,
+          accountPlayerId: params.accountPlayerId,
+          accountUsername: params.accountUsername,
+          needsUsernameSetup: params.needsUsernameSetup,
+          unlockedAvatarIds: params.unlockedAvatarIds,
+        },
+        socket
+      );
+      if (joined) {
+        this.cancelQuickMatch(socket, { silent: true });
+        this.send(socket, {
+          type: 'quickmatch:status',
+          status: 'matched',
+          mode: params.mode,
+          code: room.code,
+        });
+        return {
+          status: 'matched',
+          code: room.code,
+          mode: params.mode,
+          source: 'existing_room',
+        };
+      }
+    }
+
+    // 2. Deduplicar solicitud existente por socket o cuenta
+    const existingIdx = this.quickMatchQueue.findIndex(
+      (e) =>
+        e.socket === socket ||
+        (Boolean(params.accountPlayerId) && e.accountPlayerId === params.accountPlayerId)
+    );
+    if (existingIdx >= 0) {
+      const existing = this.quickMatchQueue[existingIdx];
+      if (existing.key === key && existing.socket === socket) {
+        this.send(socket, {
+          type: 'quickmatch:status',
+          status: 'searching',
+          mode: params.mode,
+        });
+        return { status: 'searching', mode: params.mode, key };
+      }
+      this.quickMatchQueue.splice(existingIdx, 1);
+    }
+
+    // 3. Emparejar con jugador compatible en la cola FIFO
+    const partnerIdx = this.quickMatchQueue.findIndex(
+      (e) =>
+        e.key === key &&
+        e.socket !== socket &&
+        e.socket.readyState === 1 &&
+        !this.socketMembership.has(e.socket) &&
+        (!params.accountPlayerId || e.accountPlayerId !== params.accountPlayerId)
+    );
+
+    if (partnerIdx >= 0) {
+      const [partner] = this.quickMatchQueue.splice(partnerIdx, 1);
+      const created = this.createRoom(
+        {
+          mode: defaults.mode,
+          visibility: 'public',
+          playerName: partner.playerName,
+          avatarId: partner.avatarId,
+          topicMode: defaults.topicMode,
+          poolFilter: defaults.poolFilter,
+          towerFloors: defaults.towerFloors,
+          initialLives: defaults.initialLives,
+          captainWinMode: defaults.captainWinMode,
+          captainRounds: defaults.captainRounds,
+          accountPlayerId: partner.accountPlayerId,
+          accountUsername: partner.accountUsername,
+          needsUsernameSetup: partner.needsUsernameSetup,
+          unlockedAvatarIds: partner.unlockedAvatarIds,
+          suppressDrainQuickMatch: true,
+        },
+        partner.socket
+      );
+      if (created) {
+        const joined = this.joinRoom(
+          {
+            code: created.code,
+            playerName: params.playerName,
+            avatarId: params.avatarId,
+            accountPlayerId: params.accountPlayerId,
+            accountUsername: params.accountUsername,
+            needsUsernameSetup: params.needsUsernameSetup,
+            unlockedAvatarIds: params.unlockedAvatarIds,
+          },
+          socket
+        );
+        if (joined) {
+          this.send(partner.socket, {
+            type: 'quickmatch:status',
+            status: 'matched',
+            mode: params.mode,
+            code: created.code,
+          });
+          this.send(socket, {
+            type: 'quickmatch:status',
+            status: 'matched',
+            mode: params.mode,
+            code: created.code,
+          });
+          return {
+            status: 'matched',
+            code: created.code,
+            mode: params.mode,
+            source: 'queue_pair',
+          };
+        }
+      }
+      if (partner.socket.readyState === 1 && !this.socketMembership.has(partner.socket)) {
+        this.quickMatchQueue.unshift(partner);
+      }
+    }
+
+    // 4. Encolar solicitud
+    this.quickMatchQueue.push({
+      id: `qm_${crypto.randomBytes(6).toString('hex')}`,
+      key,
+      mode: params.mode,
+      socket,
+      playerName: params.playerName,
+      avatarId: params.avatarId,
+      accountPlayerId: params.accountPlayerId ?? null,
+      accountUsername: params.accountUsername ?? null,
+      needsUsernameSetup: params.needsUsernameSetup === true,
+      unlockedAvatarIds: params.unlockedAvatarIds,
+      enqueuedAt: Date.now(),
+    });
+    this.send(socket, {
+      type: 'quickmatch:status',
+      status: 'searching',
+      mode: params.mode,
+    });
+    return { status: 'searching', mode: params.mode, key };
+  }
+
+  private tryDrainQuickMatchQueueForRoom(room: InternalRoom): void {
+    if (room.visibility !== 'public' || room.tournamentContext || room.phase !== 'lobby') {
+      return;
+    }
+    const maxPlayers = getMaxPlayersForMode(room.mode);
+    const key = this.getRoomQuickMatchKey(room);
+    for (let i = 0; i < this.quickMatchQueue.length; i++) {
+      if (room.players.length >= maxPlayers) break;
+      const entry = this.quickMatchQueue[i];
+      if (entry.key !== key) continue;
+      if (entry.socket.readyState !== 1 || this.socketMembership.has(entry.socket)) {
+        this.quickMatchQueue.splice(i, 1);
+        i -= 1;
+        continue;
+      }
+      if (
+        entry.accountPlayerId &&
+        room.players.some((p) => p.accountPlayerId === entry.accountPlayerId)
+      ) {
+        continue;
+      }
+      this.quickMatchQueue.splice(i, 1);
+      i -= 1;
+      const joined = this.joinRoom(
+        {
+          code: room.code,
+          playerName: entry.playerName,
+          avatarId: entry.avatarId,
+          accountPlayerId: entry.accountPlayerId,
+          accountUsername: entry.accountUsername,
+          needsUsernameSetup: entry.needsUsernameSetup,
+          unlockedAvatarIds: entry.unlockedAvatarIds,
+        },
+        entry.socket
+      );
+      if (joined) {
+        this.send(entry.socket, {
+          type: 'quickmatch:status',
+          status: 'matched',
+          mode: room.mode,
+          code: room.code,
+        });
+      }
+    }
   }
 
   public hasLiveTournamentMatch(matchId: string): boolean {
@@ -428,6 +1034,7 @@ export class RoomManager {
       roomId: `tm_${crypto.randomBytes(8).toString('hex')}`,
       code,
       mode: 'versus',
+      visibility: 'private',
       phase: 'lobby',
       hostPlayerId: '',
       players: [],
@@ -439,6 +1046,10 @@ export class RoomManager {
       selectedTowerId: resolvedTowerId,
       towerOverriddenByHost: Boolean(context.towerId),
       towerFloors: 7,
+      captainWinMode: 'rounds',
+      captainRounds: CAPITAN_OTAKU_TOTAL_ROUNDS as CapitanOtakuRoundsOption,
+      captainTargetScore: CAPITAN_OTAKU_DEFAULT_TARGET_SCORE,
+      captainTurnSeconds: 15,
       poolFilter: 'all',
       initialLives: 3,
       roundNumber: 0,
@@ -465,8 +1076,17 @@ export class RoomManager {
       feedbackCounter: 0,
       roulette: null,
       result: null,
+      chatMessages: [],
       versusEngine: null,
       towerRushEngine: null,
+      captainOtakuEngine: null,
+      captainQuestionSources: new Map(),
+      captainTurnTimer: null,
+      captainRevealTimer: null,
+      captainRevealTimerGeneration: null,
+      captainPersistedRevealGenerations: new Set(),
+      captainOpChain: Promise.resolve(),
+      captainMatchPersisted: false,
       tournamentContext: {
         tournamentId: context.tournamentId,
         matchId: context.matchId,
@@ -619,18 +1239,24 @@ export class RoomManager {
   public createRoom(
     params: {
       mode: OnlineRoomMode;
+      visibility?: RoomVisibility;
       playerName: string;
       avatarId?: string;
       topicMode?: OnlineTopicSelectionMode;
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
       towerFloors?: TowerRushTowerFloors;
+      captainWinMode?: CapitanOtakuWinMode;
+      captainRounds?: CapitanOtakuRoundsOption;
+      captainTargetScore?: CapitanOtakuTargetScoreOption;
+      captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
       accountPlayerId?: string | null;
       accountUsername?: string | null;
       needsUsernameSetup?: boolean;
       unlockedAvatarIds?: string[];
+      suppressDrainQuickMatch?: boolean;
     },
     socket: RoomSocketLike
   ): { code: string; playerId: string; playerToken: string; state: OnlineRoomState } | null {
@@ -661,12 +1287,39 @@ export class RoomManager {
         ? 'survival'
         : params.mode === 'tower-rush'
           ? 'tower-rush'
-          : 'versus';
+          : params.mode === 'capitan-otaku'
+            ? 'capitan-otaku'
+            : 'versus';
+    const visibility: RoomVisibility =
+      params.visibility === 'public' ? 'public' : 'private';
     const topicMode: OnlineTopicSelectionMode =
       params.topicMode === 'manual' && (mode === 'versus' || mode === 'tower-rush')
         ? 'manual'
         : 'roulette';
     const towerFloors: TowerRushTowerFloors = params.towerFloors === 10 ? 10 : 7;
+    const captainWinMode: CapitanOtakuWinMode =
+      params.captainWinMode === 'points' ? 'points' : 'rounds';
+    const captainRounds: CapitanOtakuRoundsOption =
+      typeof params.captainRounds === 'number' &&
+      Number.isInteger(params.captainRounds) &&
+      params.captainRounds >= CAPITAN_OTAKU_MIN_ROUNDS &&
+      params.captainRounds <= CAPITAN_OTAKU_MAX_ROUNDS
+        ? (params.captainRounds as CapitanOtakuRoundsOption)
+        : (CAPITAN_OTAKU_TOTAL_ROUNDS as CapitanOtakuRoundsOption);
+    const captainTargetScore: CapitanOtakuTargetScoreOption =
+      params.captainTargetScore === 15 ||
+      params.captainTargetScore === 20 ||
+      params.captainTargetScore === 25 ||
+      params.captainTargetScore === 30
+        ? params.captainTargetScore
+        : CAPITAN_OTAKU_DEFAULT_TARGET_SCORE;
+    const captainTurnSeconds: CapitanOtakuTurnSecondsOption =
+      params.captainTurnSeconds === 15 ||
+      params.captainTurnSeconds === 20 ||
+      params.captainTurnSeconds === 25 ||
+      params.captainTurnSeconds === 30
+        ? params.captainTurnSeconds
+        : 15;
     const validTopic =
       params.selectedTopicId && getTopicById(params.selectedTopicId)
         ? params.selectedTopicId
@@ -698,7 +1351,8 @@ export class RoomManager {
     const resolvedAvatarId = resolveAuthorizedAvatar(
       params.avatarId,
       params.accountPlayerId ?? null,
-      unlockedAvatarIds
+      unlockedAvatarIds,
+      this.options.allowAllAvatarsInDev === true
     );
 
     const hostPlayer: InternalPlayer = {
@@ -734,6 +1388,7 @@ export class RoomManager {
       roomId: crypto.randomUUID(),
       code,
       mode,
+      visibility,
       phase: 'lobby',
       hostPlayerId: hostId,
       topicMode,
@@ -741,6 +1396,10 @@ export class RoomManager {
       selectedTowerId: initialTowerId,
       towerOverriddenByHost: hasExplicitTower,
       towerFloors,
+      captainWinMode,
+      captainRounds,
+      captainTargetScore,
+      captainTurnSeconds,
       poolFilter,
       initialLives,
       roundNumber: 0,
@@ -771,8 +1430,17 @@ export class RoomManager {
       feedbackCounter: 0,
       roulette: null,
       result: null,
+      chatMessages: [],
       versusEngine: null,
       towerRushEngine: null,
+      captainOtakuEngine: null,
+      captainQuestionSources: new Map(),
+      captainTurnTimer: null,
+      captainRevealTimer: null,
+      captainRevealTimerGeneration: null,
+      captainPersistedRevealGenerations: new Set(),
+      captainOpChain: Promise.resolve(),
+      captainMatchPersisted: false,
       prepareSeq: 0,
       lastActivityAt: Date.now(),
       turnTimer: null,
@@ -783,6 +1451,7 @@ export class RoomManager {
 
     this.rooms.set(code, room);
     this.socketMembership.set(socket, { code, playerId: hostId });
+    this.notifyDirectoryChange(room.mode, room.visibility === 'public');
 
     const publicState = this.serializeRoom(room);
     this.send(socket, {
@@ -793,6 +1462,9 @@ export class RoomManager {
       state: publicState,
     });
     this.emitSnapshot(room);
+    if (!params.suppressDrainQuickMatch) {
+      this.tryDrainQuickMatchQueueForRoom(room);
+    }
     return { code, playerId: hostId, playerToken: hostToken, state: publicState };
   }
 
@@ -911,7 +1583,8 @@ export class RoomManager {
     const resolvedAvatarId = resolveAuthorizedAvatar(
       params.avatarId,
       params.accountPlayerId ?? null,
-      unlockedAvatarIds
+      unlockedAvatarIds,
+      this.options.allowAllAvatarsInDev === true
     );
 
     const guest: InternalPlayer = {
@@ -947,6 +1620,7 @@ export class RoomManager {
     room.players.sort((a, b) => a.slot - b.slot);
     room.lastActivityAt = Date.now();
     this.socketMembership.set(socket, { code: room.code, playerId });
+    this.notifyDirectoryChange(room.mode, room.visibility === 'public');
 
     const publicState = this.serializeRoom(room);
     this.send(socket, {
@@ -956,6 +1630,12 @@ export class RoomManager {
       playerToken,
       state: publicState,
     });
+    if (room.chatMessages.length > 0) {
+      this.send(socket, {
+        type: 'room:chat-history',
+        messages: [...room.chatMessages],
+      });
+    }
     this.broadcastState(room, playerId);
     this.emitSnapshot(room);
     return { code: room.code, playerId, playerToken, state: publicState };
@@ -1042,12 +1722,17 @@ export class RoomManager {
     const handledByTowerRushEngine = Boolean(
       room.mode === 'tower-rush' && room.towerRushEngine
     );
+    const handledByCaptainEngine = Boolean(
+      room.mode === 'capitan-otaku' && room.captainOtakuEngine
+    );
     if (handledByVersusEngine) {
       // Update engine before attaching socket so the engine's onStateChanged()
       // broadcasts to peers without sending room:state before room:joined to the rejoining socket.
       room.versusEngine!.setPlayerConnection(player.id, true);
     } else if (handledByTowerRushEngine) {
       room.towerRushEngine!.setPlayerConnection(player.id, true);
+    } else if (handledByCaptainEngine) {
+      room.captainOtakuEngine!.setPlayerConnection(player.id, true);
     }
     player.socket = socket;
     room.lastActivityAt = Date.now();
@@ -1061,10 +1746,82 @@ export class RoomManager {
       playerToken: player.token,
       state: publicState,
     });
+    if (room.chatMessages.length > 0) {
+      this.send(socket, {
+        type: 'room:chat-history',
+        messages: [...room.chatMessages],
+      });
+    }
     if (!handledByVersusEngine && !handledByTowerRushEngine) {
       this.broadcastState(room, player.id);
     }
     return true;
+  }
+
+  public sendChatMessage(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      text: string;
+    },
+    socket: RoomSocketLike
+  ): void {
+    const code = normalizeRoomCode(params.code);
+    const room = this.rooms.get(code);
+    if (!room) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'NOT_FOUND',
+        message: 'La sala no existe o ya expiró.',
+      });
+      return;
+    }
+    const player = room.players.find((p) => p.id === params.playerId);
+    if (!player || !safeTokenEquals(player.token, params.playerToken)) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'UNAUTHORIZED',
+        message: 'Sesión de sala inválida.',
+      });
+      return;
+    }
+    const cleaned =
+      typeof params.text === 'string'
+        ? params.text.replace(/[\u0000-\u001F\u007F]/g, '').trim()
+        : '';
+    if (cleaned.length < 1 || cleaned.length > 200) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MESSAGE',
+        message: 'El mensaje debe tener entre 1 y 200 caracteres.',
+      });
+      return;
+    }
+
+    const message: OnlineRoomChatMessage = {
+      id: crypto.randomUUID(),
+      playerId: player.id,
+      playerName: player.name,
+      avatarId: player.avatarId,
+      text: cleaned,
+      createdAt: Date.now(),
+    };
+    const MAX_ROOM_CHAT_MESSAGES = 50;
+    room.chatMessages.push(message);
+    if (room.chatMessages.length > MAX_ROOM_CHAT_MESSAGES) {
+      room.chatMessages.splice(0, room.chatMessages.length - MAX_ROOM_CHAT_MESSAGES);
+    }
+    room.lastActivityAt = message.createdAt;
+
+    for (const member of room.players) {
+      if (member.socket && member.socket.readyState === WS_OPEN_STATE) {
+        this.send(member.socket, {
+          type: 'room:chat-message',
+          message,
+        });
+      }
+    }
   }
 
   public updateSettings(
@@ -1077,6 +1834,10 @@ export class RoomManager {
       selectedTopicId?: string;
       selectedTowerId?: TowerId;
       towerFloors?: TowerRushTowerFloors;
+      captainWinMode?: CapitanOtakuWinMode;
+      captainRounds?: CapitanOtakuRoundsOption;
+      captainTargetScore?: CapitanOtakuTargetScoreOption;
+      captainTurnSeconds?: CapitanOtakuTurnSecondsOption;
       poolFilter?: RoulettePoolFilter;
       initialLives?: number;
     },
@@ -1085,6 +1846,7 @@ export class RoomManager {
     const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
     if (!auth) return false;
     const { room, player } = auth;
+    const previousMode = room.mode;
 
     if (!player.isHost) {
       this.send(socket, {
@@ -1116,17 +1878,48 @@ export class RoomManager {
     if (
       params.mode === 'versus' ||
       params.mode === 'survival' ||
-      params.mode === 'tower-rush'
+      params.mode === 'tower-rush' ||
+      params.mode === 'capitan-otaku'
     ) {
       room.mode = params.mode;
       this.rebalanceSlotsAndTeams(room);
-      if (room.mode === 'survival') {
+      if (room.mode === 'survival' || room.mode === 'capitan-otaku') {
         room.topicMode = 'roulette';
       }
     }
 
     if (params.towerFloors === 7 || params.towerFloors === 10) {
       room.towerFloors = params.towerFloors;
+    }
+
+    if (params.captainWinMode === 'rounds' || params.captainWinMode === 'points') {
+      room.captainWinMode = params.captainWinMode;
+    }
+
+    if (
+      typeof params.captainRounds === 'number' &&
+      Number.isInteger(params.captainRounds) &&
+      params.captainRounds >= CAPITAN_OTAKU_MIN_ROUNDS &&
+      params.captainRounds <= CAPITAN_OTAKU_MAX_ROUNDS
+    ) {
+      room.captainRounds = params.captainRounds as CapitanOtakuRoundsOption;
+    }
+
+    if (
+      params.captainTargetScore === 15 ||
+      params.captainTargetScore === 20 ||
+      params.captainTargetScore === 25 ||
+      params.captainTargetScore === 30
+    ) {
+      room.captainTargetScore = params.captainTargetScore;
+    }
+    if (
+      params.captainTurnSeconds === 15 ||
+      params.captainTurnSeconds === 20 ||
+      params.captainTurnSeconds === 25 ||
+      params.captainTurnSeconds === 30
+    ) {
+      room.captainTurnSeconds = params.captainTurnSeconds;
     }
 
     if (params.topicMode === 'manual' || params.topicMode === 'roulette') {
@@ -1170,6 +1963,12 @@ export class RoomManager {
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
     this.emitSnapshot(room);
+    if (room.visibility === 'public') {
+      if (previousMode !== room.mode) {
+        this.notifyDirectoryChange(previousMode, true);
+      }
+      this.notifyDirectoryChange(room.mode, true);
+    }
     return true;
   }
 
@@ -1210,6 +2009,7 @@ export class RoomManager {
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
     this.emitSnapshot(room);
+    this.notifyDirectoryChange(room.mode, room.visibility === 'public');
     return true;
   }
 
@@ -1220,6 +2020,7 @@ export class RoomManager {
     const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
     if (!auth) return false;
     const { room, player } = auth;
+    const previousMode = room.mode;
 
     if (!player.isHost) {
       this.send(socket, {
@@ -1355,6 +2156,23 @@ export class RoomManager {
       }
       this.rebalanceSlotsAndTeams(room);
     }
+    if (room.captainOtakuEngine) {
+      const engine = room.captainOtakuEngine;
+      // Anular la referencia antes de cerrar invalida cualquier callback pendiente de ronda/revelación
+      room.captainOtakuEngine = null;
+      engine.closeMatch();
+      room.captainQuestionSources.clear();
+      room.captainPersistedRevealGenerations.clear();
+      room.captainRevealTimerGeneration = null;
+      room.captainMatchPersisted = false;
+      this.pruneInactivePlayersForLobby(room);
+      if (room.players.length === 0) {
+        this.rooms.delete(room.code);
+        this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.', room.mode);
+        return true;
+      }
+      this.rebalanceSlotsAndTeams(room);
+    }
     room.phase = 'lobby';
     room.currentQuestion = null;
     room.questionQueue = [];
@@ -1375,6 +2193,7 @@ export class RoomManager {
     room.lastActivityAt = Date.now();
     this.broadcastState(room);
     this.emitSnapshot(room);
+    this.notifyDirectoryChange(room.mode, room.visibility === 'public');
     return true;
   }
 
@@ -1414,25 +2233,27 @@ export class RoomManager {
       return false;
     }
 
-    if (!player.accountPlayerId && params.avatarId !== DEFAULT_AVATAR_ID) {
-      this.send(socket, {
-        type: 'room:error',
-        code: 'AVATAR_NOT_OWNED',
-        message: 'Los invitados solo pueden usar el avatar inicial.',
-      });
-      return false;
-    }
+    if (!this.options.allowAllAvatarsInDev) {
+      if (!player.accountPlayerId && params.avatarId !== DEFAULT_AVATAR_ID) {
+        this.send(socket, {
+          type: 'room:error',
+          code: 'AVATAR_NOT_OWNED',
+          message: 'Los invitados solo pueden usar el avatar inicial.',
+        });
+        return false;
+      }
 
-    if (
-      player.accountPlayerId &&
-      !isAvatarUnlockedForPlayer(params.avatarId, player.unlockedAvatarIds)
-    ) {
-      this.send(socket, {
-        type: 'room:error',
-        code: 'AVATAR_NOT_OWNED',
-        message: 'No tienes desbloqueado este avatar.',
-      });
-      return false;
+      if (
+        player.accountPlayerId &&
+        !isAvatarUnlockedForPlayer(params.avatarId, player.unlockedAvatarIds)
+      ) {
+        this.send(socket, {
+          type: 'room:error',
+          code: 'AVATAR_NOT_OWNED',
+          message: 'No tienes desbloqueado este avatar.',
+        });
+        return false;
+      }
     }
 
     if (player.avatarId === params.avatarId) {
@@ -1554,6 +2375,8 @@ export class RoomManager {
       room.versusEngine = null;
       room.towerRushEngine?.dispose();
       room.towerRushEngine = null;
+      room.captainOtakuEngine?.closeMatch();
+      room.captainOtakuEngine = null;
       this.rooms.delete(room.code);
       this.emitRoomClosed(room.code, 'finished', 'Todos los jugadores salieron de la sala.');
       return true;
@@ -1691,6 +2514,538 @@ export class RoomManager {
 
     room.lastActivityAt = Date.now();
     return true;
+  }
+
+  private runCaptainSerialized<T>(room: InternalRoom, fn: () => Promise<T>): Promise<T> {
+    const run = room.captainOpChain.then(fn, fn);
+    room.captainOpChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  public async submitCaptainAction(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      actionId: string;
+      turnSeq: number;
+      action: CapitanOtakuPlayerAction;
+    },
+    socket: RoomSocketLike
+  ): Promise<boolean> {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'capitan-otaku' || !room.captainOtakuEngine) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Capitán Otaku.',
+      });
+      return false;
+    }
+
+    return this.runCaptainSerialized(room, async () => {
+      const engine = room.captainOtakuEngine;
+      if (!engine) return false;
+
+      const res = engine.submitAction({
+        playerId: player.id,
+        actionId: params.actionId,
+        turnSeq: params.turnSeq,
+        action: params.action,
+        nowMs: Date.now(),
+      });
+
+      if (!res.ok) {
+        this.send(socket, {
+          type: 'captain:action-rejected',
+          actionId: res.actionId,
+          code: res.code,
+          message: res.message,
+          currentTurnSeq: res.currentTurnSeq,
+          deduplicated: res.deduplicated,
+        });
+        // Red de seguridad: si el cliente chocó con TURN_EXPIRED antes de que disparara el setTimeout,
+        // resolver inmediatamente el timeout en el servidor para que la ronda nunca quede bloqueada.
+        if (res.code === 'TURN_EXPIRED') {
+          const handled = engine.handleTimeout({
+            expectedTurnSeq: res.currentTurnSeq,
+            nowMs: Date.now(),
+          });
+          if (handled) {
+            await this.syncCaptainTimersAndPersistence(room);
+            this.broadcastState(room);
+          }
+        }
+        return false;
+      }
+
+      this.send(socket, {
+        type: 'captain:action-accepted',
+        actionId: res.actionId,
+        turnSeq: res.acceptedTurnSeq,
+        deduplicated: res.deduplicated,
+        currentCaptainId: res.currentCaptainId,
+        currentBidCanonical: res.currentBidCanonical,
+        roundClosed: res.roundClosed,
+      });
+
+      room.lastActivityAt = Date.now();
+      if (!res.deduplicated) {
+        await this.syncCaptainTimersAndPersistence(room);
+        this.broadcastState(room);
+      }
+      return true;
+    });
+  }
+
+  public async submitCaptainContinue(
+    params: {
+      code: string;
+      playerId: string;
+      playerToken: string;
+      roundNumber: number;
+    },
+    socket: RoomSocketLike
+  ): Promise<boolean> {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'capitan-otaku' || !room.captainOtakuEngine) {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Capitán Otaku.',
+      });
+      return false;
+    }
+
+    return this.runCaptainSerialized(room, async () => {
+      const engine = room.captainOtakuEngine;
+      if (!engine) return false;
+
+      const res = engine.confirmContinue({
+        playerId: player.id,
+        roundNumber: params.roundNumber,
+        nowMs: Date.now(),
+      });
+
+      if (!res.ok) {
+        if (res.code === 'REVEAL_EXPIRED') {
+          const handled = engine.handleRevealTimeout({
+            expectedRoundNumber: res.currentRoundNumber,
+            expectedRevealGeneration: res.currentRevealGeneration,
+            nowMs: Date.now(),
+          });
+          if (handled) {
+            await this.syncCaptainTimersAndPersistence(room);
+            this.broadcastState(room);
+          }
+          return false;
+        }
+        this.send(socket, {
+          type: 'room:error',
+          code: res.code,
+          message: res.message,
+        });
+        return false;
+      }
+
+      room.lastActivityAt = Date.now();
+      if (!res.deduplicated) {
+        if (res.advanced) {
+          this.clearCaptainRevealTimer(room);
+          if (res.phase === 'next_round') {
+            engine.startNextRound(Date.now());
+            this.scheduleCaptainTurnTimer(room);
+          } else if (res.phase === 'podium') {
+            room.phase = 'finished';
+          }
+        }
+        this.broadcastState(room);
+      }
+      return true;
+    });
+  }
+
+  public syncCaptainState(
+    params: { code: string; playerId: string; playerToken: string },
+    socket: RoomSocketLike
+  ): boolean {
+    const auth = this.authenticatePlayer(params.code, params.playerId, params.playerToken, socket);
+    if (!auth) return false;
+    const { room, player } = auth;
+
+    if (room.mode !== 'capitan-otaku') {
+      this.send(socket, {
+        type: 'room:error',
+        code: 'INVALID_MODE',
+        message: 'Este evento solo aplica al modo Capitán Otaku.',
+      });
+      return false;
+    }
+
+    this.send(socket, {
+      type: 'room:state',
+      state: this.serializeRoom(room, player.id),
+    });
+    return true;
+  }
+
+  private async prepareAndStartCapitanOtakuMatch(room: InternalRoom): Promise<void> {
+    const expectedSeq = room.prepareSeq;
+    const provider =
+      this.options.captainQuestionProvider ?? new CapitanOtakuQuestionProvider();
+
+    const targetQuestionCount =
+      room.captainWinMode === 'points'
+        ? CAPITAN_OTAKU_POINTS_MODE_QUESTION_BUFFER
+        : room.captainRounds;
+
+    let questions;
+    try {
+      questions = await provider.prepareMatchSequence({
+        count: targetQuestionCount,
+      });
+    } catch {
+      if (room.prepareSeq !== expectedSeq) return;
+      room.phase = 'lobby';
+      room.feedback = {
+        id: ++room.feedbackCounter,
+        type: 'error',
+        message: 'No se pudieron preparar las preguntas de Capitán Otaku.',
+      };
+      this.broadcastState(room);
+      return;
+    }
+
+    if (room.prepareSeq !== expectedSeq || room.players.length < 2) return;
+    const minQuestionsRequired = room.captainWinMode === 'points' ? 1 : room.captainRounds;
+    if (questions.length < minQuestionsRequired) {
+      room.phase = 'lobby';
+      room.feedback = {
+        id: ++room.feedbackCounter,
+        type: 'error',
+        message: 'No hay suficientes preguntas disponibles para iniciar la partida.',
+      };
+      this.broadcastState(room);
+      return;
+    }
+
+    const matchId = crypto.randomUUID();
+    const sources = new Map<string, CapitanOtakuQuestionSource>();
+    for (const q of questions) {
+      sources.set(q.questionId, q.source);
+    }
+
+    const engine = new CapitanOtakuMatchEngine({
+      matchId,
+      players: room.players.map((p, idx) => ({
+        id: p.id,
+        seatIndex: idx,
+        name: p.name,
+        avatarId: p.avatarId,
+        connected: p.connected,
+      })),
+      questions,
+      winMode: room.captainWinMode,
+      totalRounds: room.captainWinMode === 'points' ? questions.length : room.captainRounds,
+      targetScore: room.captainWinMode === 'points' ? room.captainTargetScore : null,
+      turnDurationMs: room.captainTurnSeconds * 1000,
+      openingTurnDurationMs:
+        room.captainTurnSeconds * 1000 + (room.captainTurnSeconds < 30 ? 5_000 : 0),
+      revealDurationMs: this.options.captainRevealDurationMs ?? CAPITAN_OTAKU_REVEAL_DURATION_MS,
+      revealSuspenseDurationMs:
+        this.options.captainRevealSuspenseDurationMs ?? CAPITAN_OTAKU_REVEAL_SUSPENSE_MS,
+    });
+
+    if (this.options.captainRepository) {
+      try {
+        await this.options.captainRepository.createMatchWithParticipants({
+          matchId,
+          idempotencyKey: `capitan:${room.roomId}:m${room.seriesMatchesPlayed}:${matchId}`,
+          roomCode: room.code,
+          participants: room.players.map((p, idx) => ({
+            participantKey: p.id,
+            playerId: p.accountPlayerId,
+            displayName: p.name,
+            avatarId: p.avatarId,
+            seatIndex: idx,
+          })),
+        });
+      } catch (err) {
+        logServerWarn('[roomManager] Error creando partida Capitán Otaku:', err);
+        room.phase = 'lobby';
+        this.broadcastState(room);
+        return;
+      }
+    }
+
+    if (room.prepareSeq !== expectedSeq || room.players.length < 2) return;
+
+    room.captainOtakuEngine = engine;
+    room.captainQuestionSources = sources;
+    room.captainMatchPersisted = Boolean(this.options.captainRepository);
+    room.captainPersistedRevealGenerations = new Set();
+    room.captainRevealTimerGeneration = null;
+    room.seriesMatchesPlayed += 1;
+
+    // Secuencia cinematográfica estándar de ANIME TOWER (7220 ms: 3000 portada + apertura + título + ¡COMIENCEN!)
+    // antes de iniciar la Ronda 1 con sus 20 segundos completos de apuesta.
+    const introMs =
+      this.options.captainIntroDurationMs ??
+      this.options.introDurationMs ??
+      7_220;
+    if (introMs > 0) {
+      room.phase = 'intro';
+      room.introSource = 'manual';
+      room.introEndsAt = Date.now() + introMs;
+      this.broadcastState(room);
+
+      room.phaseTimer = setTimeout(() => {
+        room.phaseTimer = null;
+        if (room.captainOtakuEngine !== engine || room.prepareSeq !== expectedSeq) return;
+        room.phase = 'playing';
+        room.introEndsAt = null;
+        engine.startNextRound(Date.now());
+        this.scheduleCaptainTurnTimer(room);
+        this.broadcastState(room);
+      }, introMs);
+      if (typeof room.phaseTimer.unref === 'function') {
+        room.phaseTimer.unref();
+      }
+      return;
+    }
+
+    room.phase = 'playing';
+    room.introEndsAt = null;
+    engine.startNextRound(Date.now());
+    this.scheduleCaptainTurnTimer(room);
+    this.broadcastState(room);
+  }
+
+  private clearCaptainRevealTimer(room: InternalRoom): void {
+    if (room.captainRevealTimer) {
+      clearTimeout(room.captainRevealTimer);
+      room.captainRevealTimer = null;
+    }
+    room.captainRevealTimerGeneration = null;
+  }
+
+  private scheduleCaptainRevealTimer(room: InternalRoom): void {
+    const engine = room.captainOtakuEngine;
+    if (!engine) return;
+    const pub = engine.getPublicState();
+    if (pub.phase === 'round_suspense' && pub.suspenseEndsAtMs !== null) {
+      if (
+        room.captainRevealTimer !== null &&
+        room.captainRevealTimerGeneration === -(pub.roundNumber * 1000 + 1)
+      ) {
+        return;
+      }
+      this.clearCaptainRevealTimer(room);
+      const expectedRoundNumber = pub.roundNumber;
+      const targetEndsAtMs = pub.suspenseEndsAtMs;
+      const delayMs = Math.max(0, targetEndsAtMs - Date.now());
+      room.captainRevealTimerGeneration = -(expectedRoundNumber * 1000 + 1);
+      room.captainRevealTimer = setTimeout(() => {
+        room.captainRevealTimer = null;
+        room.captainRevealTimerGeneration = null;
+        void this.runCaptainSerialized(room, async () => {
+          if (room.captainOtakuEngine !== engine) return;
+          const cur = engine.getPublicState();
+          if (cur.phase !== 'round_suspense' || cur.roundNumber !== expectedRoundNumber) {
+            return;
+          }
+          if (cur.suspenseEndsAtMs !== null && Date.now() < cur.suspenseEndsAtMs) {
+            this.scheduleCaptainRevealTimer(room);
+            return;
+          }
+          const finished = engine.finishRevealSuspense({
+            expectedRoundNumber,
+            nowMs: Date.now(),
+          });
+          if (finished) {
+            await this.syncCaptainTimersAndPersistence(room);
+            this.broadcastState(room);
+          }
+        });
+      }, delayMs);
+      if (typeof room.captainRevealTimer.unref === 'function') {
+        room.captainRevealTimer.unref();
+      }
+      return;
+    }
+
+    if (pub.phase !== 'round_reveal' || pub.revealEndsAtMs === null) return;
+
+    // Preservar el temporizador original si ya está corriendo para esta misma revelación
+    if (
+      room.captainRevealTimer !== null &&
+      room.captainRevealTimerGeneration === pub.revealGeneration
+    ) {
+      return;
+    }
+
+    this.clearCaptainRevealTimer(room);
+
+    const expectedRoundNumber = pub.roundNumber;
+    const expectedRevealGeneration = pub.revealGeneration;
+    const targetEndsAtMs = pub.revealEndsAtMs;
+    const delayMs = Math.max(0, targetEndsAtMs - Date.now()) + 30;
+    room.captainRevealTimerGeneration = expectedRevealGeneration;
+    room.captainRevealTimer = setTimeout(() => {
+      room.captainRevealTimer = null;
+      room.captainRevealTimerGeneration = null;
+      void this.runCaptainSerialized(room, async () => {
+        if (room.captainOtakuEngine !== engine) return;
+        const cur = engine.getPublicState();
+        if (
+          cur.phase !== 'round_reveal' ||
+          cur.roundNumber !== expectedRoundNumber ||
+          cur.revealGeneration !== expectedRevealGeneration
+        ) {
+          return;
+        }
+        const now = Date.now();
+        if (now < targetEndsAtMs) {
+          this.scheduleCaptainRevealTimer(room);
+          return;
+        }
+        const handled = engine.handleRevealTimeout({
+          expectedRoundNumber,
+          expectedRevealGeneration,
+          nowMs: now,
+        });
+        if (!handled) return;
+        const after = engine.getPublicState();
+        if (after.phase === 'next_round') {
+          engine.startNextRound(now);
+          this.scheduleCaptainTurnTimer(room);
+        } else if (after.phase === 'podium') {
+          room.phase = 'finished';
+        }
+        this.broadcastState(room);
+      });
+    }, delayMs);
+    if (typeof room.captainRevealTimer.unref === 'function') {
+      room.captainRevealTimer.unref();
+    }
+  }
+
+  private scheduleCaptainTurnTimer(room: InternalRoom): void {
+    if (room.captainTurnTimer) {
+      clearTimeout(room.captainTurnTimer);
+      room.captainTurnTimer = null;
+    }
+    const engine = room.captainOtakuEngine;
+    if (!engine) return;
+    const pub = engine.getPublicState();
+    if (pub.phase !== 'betting' || pub.turnEndsAtMs === null) return;
+
+    const expectedTurnSeq = pub.turnSeq;
+    const targetEndsAtMs = pub.turnEndsAtMs;
+    // Pequeño margen (+30ms) para evitar que setTimeout dispare 1-15ms antes en Windows.
+    const delayMs = Math.max(0, targetEndsAtMs - Date.now()) + 30;
+    room.captainTurnTimer = setTimeout(() => {
+      room.captainTurnTimer = null;
+      void this.runCaptainSerialized(room, async () => {
+        if (room.captainOtakuEngine !== engine) return;
+        const now = Date.now();
+        // Si el timer del SO despertó antes del deadline real, reprogramar por el resto exacto.
+        if (now < targetEndsAtMs) {
+          this.scheduleCaptainTurnTimer(room);
+          return;
+        }
+        const handled = engine.handleTimeout({
+          expectedTurnSeq,
+          nowMs: now,
+        });
+        if (handled) {
+          await this.syncCaptainTimersAndPersistence(room);
+          this.broadcastState(room);
+        }
+      });
+    }, delayMs);
+    if (typeof room.captainTurnTimer.unref === 'function') {
+      room.captainTurnTimer.unref();
+    }
+  }
+
+  private async syncCaptainTimersAndPersistence(room: InternalRoom): Promise<void> {
+    const engine = room.captainOtakuEngine;
+    if (!engine) return;
+
+    const pub = engine.getPublicState();
+    if (pub.phase === 'betting') {
+      this.clearCaptainRevealTimer(room);
+      this.scheduleCaptainTurnTimer(room);
+      return;
+    }
+
+    if (room.captainTurnTimer) {
+      clearTimeout(room.captainTurnTimer);
+      room.captainTurnTimer = null;
+    }
+
+    if (pub.phase === 'next_round') {
+      this.clearCaptainRevealTimer(room);
+      engine.startNextRound(Date.now());
+      this.scheduleCaptainTurnTimer(room);
+      return;
+    }
+
+    if (pub.phase === 'round_suspense') {
+      this.scheduleCaptainRevealTimer(room);
+      return;
+    }
+
+    if (pub.phase === 'round_reveal') {
+      // Persistir la ronda resuelta de manera idempotente (una sola vez por revealGeneration)
+      if (
+        this.options.captainRepository &&
+        room.captainMatchPersisted &&
+        !room.captainPersistedRevealGenerations.has(pub.revealGeneration)
+      ) {
+        const snap = engine.getServerSnapshot();
+        const latest = snap.roundHistory[snap.roundHistory.length - 1];
+        if (latest) {
+          const source = room.captainQuestionSources.get(latest.questionId) ?? 'wiki';
+          try {
+            await this.options.captainRepository.persistResolvedRound({
+              matchId: snap.matchId,
+              questionSource: source,
+              round: latest,
+            });
+            room.captainPersistedRevealGenerations.add(pub.revealGeneration);
+          } catch (err) {
+            logServerWarn('[roomManager] Error persistiendo ronda Capitán Otaku:', err);
+            for (const p of room.players) {
+              if (p.socket) {
+                this.send(p.socket, {
+                  type: 'room:error',
+                  code: 'PERSISTENCE_FAILED',
+                  message: 'No se pudo guardar el resultado de la ronda en la base de datos.',
+                });
+              }
+            }
+            return;
+          }
+        }
+      }
+
+      // Programar (o preservar si ya existe para esta misma revelación) el timer autoritativo de 10s
+      this.scheduleCaptainRevealTimer(room);
+    } else if (pub.phase === 'podium' || pub.phase === 'closed') {
+      this.clearCaptainRevealTimer(room);
+      room.phase = 'finished';
+    }
   }
 
   public async submitAnswer(
@@ -2009,6 +3364,8 @@ export class RoomManager {
   }
 
   public handleDisconnect(socket: RoomSocketLike): void {
+    this.unsubscribeDirectory(socket);
+    this.cancelQuickMatch(socket, { silent: true });
     const membership = this.socketMembership.get(socket);
     if (!membership) return;
     this.socketMembership.delete(socket);
@@ -2026,6 +3383,9 @@ export class RoomManager {
       room.versusEngine.setPlayerConnection(player.id, false);
     } else if (room.mode === 'tower-rush' && room.towerRushEngine) {
       room.towerRushEngine.setPlayerConnection(player.id, false);
+    } else if (room.mode === 'capitan-otaku' && room.captainOtakuEngine) {
+      room.captainOtakuEngine.setPlayerConnection(player.id, false);
+      this.broadcastState(room);
     } else {
       this.broadcastState(room);
     }
@@ -2081,13 +3441,21 @@ export class RoomManager {
     room.activePlayerId = room.players[startIdx]?.id ?? room.players[0].id;
     room.lastActivityAt = Date.now();
 
+    if (room.mode === 'capitan-otaku') {
+      this.notifyDirectoryChange(room.mode, room.visibility === 'public');
+      void this.prepareAndStartCapitanOtakuMatch(room);
+      return;
+    }
+
     if ((room.mode === 'versus' || room.mode === 'tower-rush') && room.topicMode === 'manual') {
       const topic = getTopicById(room.selectedTopicId) ?? ALL_TOPICS[0];
       this.startTowerRound(room, topic, 'manual');
+      this.notifyDirectoryChange(room.mode, room.visibility === 'public');
       return;
     }
 
     this.triggerRouletteRound(room);
+    this.notifyDirectoryChange(room.mode, room.visibility === 'public');
   }
 
   private triggerRouletteRound(room: InternalRoom, notice?: string): void {
@@ -2666,7 +4034,10 @@ export class RoomManager {
       room.versusEngine = null;
       room.towerRushEngine?.dispose();
       room.towerRushEngine = null;
+      room.captainOtakuEngine?.closeMatch();
+      room.captainOtakuEngine = null;
       this.rooms.delete(room.code);
+      this.notifyDirectoryChange(room.mode, room.visibility === 'public');
       this.emitRoomClosed(
         room.code,
         room.phase === 'finished' ? 'finished' : 'expired',
@@ -2698,6 +4069,18 @@ export class RoomManager {
       return;
     }
 
+    if (room.mode === 'capitan-otaku' && room.captainOtakuEngine && room.phase !== 'lobby') {
+      void this.runCaptainSerialized(room, async () => {
+        const engine = room.captainOtakuEngine;
+        if (!engine) return;
+        engine.markPlayerLeft(playerId, Date.now());
+        room.lastActivityAt = Date.now();
+        await this.syncCaptainTimersAndPersistence(room);
+        this.broadcastState(room);
+      });
+      return;
+    }
+
     if (
       (room.mode === 'versus' || room.mode === 'tower-rush') &&
       (room.phase === 'roulette' || room.phase === 'preparing') &&
@@ -2716,12 +4099,14 @@ export class RoomManager {
       room.lastActivityAt = Date.now();
       this.broadcastState(room);
       this.emitSnapshot(room);
+      this.notifyDirectoryChange(room.mode, room.visibility === 'public');
       return;
     }
 
     let finishedByLeave: { winner: InternalPlayer; ordered: InternalPlayer[] } | null = null;
     if (room.phase === 'lobby') {
       this.rebalanceSlotsAndTeams(room);
+      this.notifyDirectoryChange(room.mode, room.visibility === 'public');
     } else if (
       (room.phase === 'playing' || room.phase === 'intro' || room.phase === 'roulette') &&
       explicitLeave
@@ -2901,6 +4286,11 @@ export class RoomManager {
       clearTimeout(room.phaseTimer);
       room.phaseTimer = null;
     }
+    if (room.captainTurnTimer) {
+      clearTimeout(room.captainTurnTimer);
+      room.captainTurnTimer = null;
+    }
+    this.clearCaptainRevealTimer(room);
     for (const player of room.players) {
       if (player.disconnectTimer) {
         clearTimeout(player.disconnectTimer);
@@ -2933,14 +4323,15 @@ export class RoomManager {
         room.towerRushEngine?.dispose();
         room.towerRushEngine = null;
         this.rooms.delete(code);
+        this.notifyDirectoryChange(room.mode, room.visibility === 'public');
         this.emitRoomClosed(code, 'expired', 'La sala expiró por inactividad.', room.mode);
       }
     }
   }
 
   private emitSnapshot(room: InternalRoom): void {
-    // Tower Rush v1 is isolated from persistence / room_snapshots
-    if (room.mode === 'tower-rush') return;
+    // Tower Rush v1 and Capitán Otaku v1 are isolated from room_snapshots
+    if (room.mode === 'tower-rush' || room.mode === 'capitan-otaku') return;
     const hook = this.options.persistenceHooks?.onSnapshot;
     if (!hook) return;
     const host = room.players.find((p) => p.id === room.hostPlayerId);
@@ -3034,7 +4425,7 @@ export class RoomManager {
 
     const payload: ServerVerifiedMatchInput = {
       idempotencyKey: `online:${room.roomId}:m${room.seriesMatchesPlayed}`,
-      mode: room.mode,
+      mode: room.mode === 'survival' ? 'survival' : 'versus',
       topicId,
       topicName,
       roomCode: room.code,
@@ -3152,6 +4543,26 @@ export class RoomManager {
       room.mode === 'tower-rush' && room.towerRushEngine
         ? room.towerRushEngine.serializeForPlayer(viewerPlayerId ?? '')
         : null;
+    const captainOtakuRaw =
+      room.mode === 'capitan-otaku' && room.captainOtakuEngine
+        ? room.captainOtakuEngine.getPublicState()
+        : null;
+    const captainOtakuPublic = captainOtakuRaw
+      ? {
+          ...captainOtakuRaw,
+          turnOrderPlayerIds: [...captainOtakuRaw.turnOrderPlayerIds],
+          players: captainOtakuRaw.players.map((p) => ({ ...p })),
+          reveal: captainOtakuRaw.reveal
+            ? {
+                ...captainOtakuRaw.reveal,
+                pointsDeltaByPlayerId: { ...captainOtakuRaw.reveal.pointsDeltaByPlayerId },
+                rolesByPlayerId: { ...captainOtakuRaw.reveal.rolesByPlayerId },
+              }
+            : null,
+          podium: captainOtakuRaw.podium.map((e) => ({ ...e })),
+          winnerIds: [...captainOtakuRaw.winnerIds],
+        }
+      : null;
 
     let effectivePhase: OnlineRoomPhase = room.phase;
     if (room.mode === 'versus' && versusPublic) {
@@ -3169,11 +4580,20 @@ export class RoomManager {
       } else {
         effectivePhase = 'playing';
       }
+    } else if (room.mode === 'capitan-otaku' && captainOtakuPublic) {
+      if (captainOtakuPublic.phase === 'waiting') {
+        effectivePhase = room.phase === 'intro' ? 'intro' : 'lobby';
+      } else if (captainOtakuPublic.phase === 'podium' || captainOtakuPublic.phase === 'closed') {
+        effectivePhase = 'finished';
+      } else {
+        effectivePhase = 'playing';
+      }
     }
 
     return {
       code: room.code,
       mode: room.mode,
+      visibility: room.visibility,
       phase: effectivePhase,
       serverNow: Date.now(),
       hostPlayerId: room.hostPlayerId,
@@ -3181,6 +4601,10 @@ export class RoomManager {
       selectedTopicId: room.selectedTopicId,
       selectedTowerId: room.selectedTowerId,
       towerFloors: room.towerFloors,
+      captainWinMode: room.captainWinMode,
+      captainRounds: room.captainRounds,
+      captainTargetScore: room.captainTargetScore,
+      captainTurnSeconds: room.captainTurnSeconds,
       poolFilter: room.poolFilter,
       initialLives: room.initialLives,
       roundNumber: versusPublic ? versusPublic.roundId : room.roundNumber,
@@ -3212,6 +4636,7 @@ export class RoomManager {
           : room.result,
       versus: versusPublic,
       towerRush: towerRushPublic,
+      captainOtaku: captainOtakuPublic,
     };
   }
 

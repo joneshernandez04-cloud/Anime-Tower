@@ -1,5 +1,6 @@
 import {
   generateDailyChallengeDefinition,
+  generateDailyClassicChallengeDefinition,
   getCurrentUtcDateString,
 } from './dailyChallengeQuestionProvider.ts';
 import { DailyChallengeRepository } from './dailyChallengeRepository.ts';
@@ -52,40 +53,72 @@ export async function prepareDailyChallengeHorizon(params: {
     const targetDate = addUtcDays(baseDateUtc, offset);
     datesChecked.push(targetDate);
 
+    let expertTopicId: string | undefined;
+
+    // 1. Ensure Expert daily challenge exists (independent error isolation)
     try {
-      const exists = await params.repo.hasChallengeForDate(targetDate);
-      if (exists) {
+      const existingExpert = await params.repo.getChallengeByDate(targetDate, 'expert');
+      if (existingExpert) {
+        expertTopicId = existingExpert.topicId;
         existingDates.push(targetDate);
-        continue;
-      }
-
-      const generated = generateDailyChallengeDefinition({
-        challengeDate: targetDate,
-        createdAt: now.toISOString(),
-      });
-      if (!generated.ok) {
-        failedDates.push({ date: targetDate, reason: generated.message });
-        logServerWarn(
-          `DailyChallengeScheduler: failed to generate ${targetDate}: ${generated.message}`,
-          null
-        );
-        continue;
-      }
-
-      const { created } = await params.repo.createChallengeIfNotExists(
-        generated.definition,
-        { preparedBy: 'scheduler_horizon' }
-      );
-      if (created) {
-        createdDates.push(targetDate);
       } else {
-        existingDates.push(targetDate);
+        const generated = generateDailyChallengeDefinition({
+          challengeDate: targetDate,
+          createdAt: now.toISOString(),
+        });
+        if (!generated.ok) {
+          failedDates.push({ date: targetDate, reason: `expert: ${generated.message}` });
+          logServerWarn(
+            `DailyChallengeScheduler: failed to generate expert ${targetDate}: ${generated.message}`,
+            null
+          );
+        } else {
+          const { created, challenge } = await params.repo.createChallengeIfNotExists(
+            generated.definition,
+            { preparedBy: 'scheduler_horizon', mode: 'expert' }
+          );
+          expertTopicId = challenge.topicId;
+          if (created) {
+            createdDates.push(targetDate);
+          } else {
+            existingDates.push(targetDate);
+          }
+        }
       }
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Error inesperado al preparar reto diario.';
-      failedDates.push({ date: targetDate, reason: message });
-      logServerError(`DailyChallengeScheduler error preparing ${targetDate}`, err);
+        err instanceof Error ? err.message : 'Error inesperado al preparar reto diario experto.';
+      failedDates.push({ date: targetDate, reason: `expert: ${message}` });
+      logServerError(`DailyChallengeScheduler error preparing expert ${targetDate}`, err);
+    }
+
+    // 2. Independently ensure Classic daily challenge exists with a distinct topic from Expert
+    try {
+      const classicExists = await params.repo.hasChallengeForDate(targetDate, 'classic');
+      if (!classicExists) {
+        const generatedClassic = generateDailyClassicChallengeDefinition({
+          challengeDate: targetDate,
+          excludeTopicId: expertTopicId,
+          createdAt: now.toISOString(),
+        });
+        if (!generatedClassic.ok) {
+          failedDates.push({ date: targetDate, reason: `classic: ${generatedClassic.message}` });
+          logServerWarn(
+            `DailyChallengeScheduler: failed to generate classic ${targetDate}: ${generatedClassic.message}`,
+            null
+          );
+        } else {
+          await params.repo.createChallengeIfNotExists(
+            generatedClassic.definition,
+            { preparedBy: 'scheduler_horizon', mode: 'classic' }
+          );
+        }
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Error inesperado al preparar reto diario clásico.';
+      failedDates.push({ date: targetDate, reason: `classic: ${message}` });
+      logServerError(`DailyChallengeScheduler error preparing classic ${targetDate}`, err);
     }
   }
 

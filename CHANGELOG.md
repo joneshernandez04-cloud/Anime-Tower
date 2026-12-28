@@ -2,6 +2,60 @@
 
 Todos los cambios notables de **ANIME TOWER** se documentan en este archivo.
 
+## [1.4.2] - 2026-12-28
+
+### Added
+- Nuevo modo online **Capitán Otaku** (`capitan_otaku`): juego por turnos de apuestas y capitanía con formato configurable por rondas (`5` a `10`) o meta de puntos (`15`, `20`, `25`, `30`), tiempo por turno (`15s` a `30s`), transición por paneo entre rondas, animaciones de barco, salvavidas por deserción y podio unificado.
+- Directorios públicos de **Salas Online** para Versus, Supervivencia, Tower Rush y Capitán Otaku, incluyendo botón de **Partida Rápida**, creación con parámetros y listado de salas públicas activas.
+- **Reto Diario dual**: soporte para modo **Clásico** además del modo **Experto**, reutilizando la interfaz del modo Clásico con temáticas diarias diferenciadas.
+- **Chat en tiempo real** dentro del lobby online y en el encabezado de partida (con selector de 20 emojis) sin interferir con la interfaz de juego.
+- Filtro de ruleta `poolFilter` (`Todas`, `Animes`, `Géneros`) en los modos online Versus y Tower Rush.
+
+### Improved
+- Acceso directo a salas online y Partida Rápida sin paso intermedio ni parpadeo visual al unirse.
+- Lectura nítida del dígito `5` mediante subset numérico de la fuente `Silkscreen`.
+- Limpieza visual general de textos de relleno, etiquetas redundantes y alineación de botones e íconos en el HUD de Capitán Otaku (`reload`, sonido y chat integrados en el encabezado).
+- Revisión y depuración del banco de preguntas numéricas de Capitán Otaku para evitar pistas implícitas o sobreexplicaciones.
+
+### Fixed
+- Corrección de alineación del sombrero de capitán, recorte de animaciones en el podio y avance automático tras finalizar tiempos de turno y resultados.
+
+### Technical
+- Nuevas migraciones SQL `014_capitan_otaku.sql` (tablas `capitan_otaku_match_participants`, `capitan_otaku_rounds` y restricción de modo en `matches`) y `015_daily_challenge_modes.sql` (soporte de columna `mode` en `daily_challenges` y `daily_challenge_attempts`).
+
+## [1.4.1] - 2026-12-23
+
+### Added
+- **Reto Diario Experto** reutilizando la interfaz del modo Clásico, con pre-generación anticipada del horizonte diario, validación autoritativa en servidor y registro de abandono.
+- **Torneos Online** de eliminación directa para 4 jugadores reutilizando la UI de Versus.
+- Tutoriales animados con video v2 para los modos de juego.
+
+### Technical
+- Migraciones SQL `011_daily_challenge.sql`, `012_tournaments.sql` y `013_tournament_min_4.sql`.
+
+## [1.4.0] - 2026-12-18
+
+### Added
+- Nuevo modo online **Tower Rush** con podio actualizado.
+- Escenario oficial **Konoha V6** integrado en el juego online.
+
+## [1.3.4] - 2026-12-18
+
+### Improved
+- Actualización oficial de **Konoha V6**, pipeline `img2img` y soporte de laboratorio DEV.
+
+### Fixed
+- Eliminación de `package-lock.json` generado en Windows para corregir el build en Render.
+
+## [1.3.3] - 2026-12-17
+
+### Added
+- Integración de 36 íconos pixel-art `48x48` para franquicias y categorías, más íconos `16-bit` en `PixelIcon`.
+- Reglas de UI (`ui-copy-budget`), transiciones arcade, retratos `64x64`, fondo pixel-art de Konoha y Stage Lab DEV.
+
+### Improved
+- Centrado de portada en `TopicIntroCover` eliminando la cabecera superior.
+
 ## [1.3.2] - 2026-12-14
 
 ### Identidad, bienvenida y experiencia de usuario (M1)

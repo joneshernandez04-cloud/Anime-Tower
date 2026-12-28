@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getTopicById } from '../game/catalog.ts';
+import { ALL_TOPICS, getTopicById } from '../game/catalog.ts';
 import {
   getExpertSingleAnswerEntriesForTopic,
   getRegisteredExpertSingleTopicIds,
@@ -10,7 +10,7 @@ import {
   normalizeAnswerText,
   resolveEquivalentCanonicalId,
 } from '../game/matcher.ts';
-import { getThematicQuestionPool } from '../game/questionBank.ts';
+import { buildLocalTowerQuestions, getThematicQuestionPool } from '../game/questionBank.ts';
 import { getDifficultyForLevel } from '../game/scoring.ts';
 import type { KnownAnswer, TowerQuestion } from '../game/types.ts';
 import { buildClosedEntityUniverse } from './towerRushQuestionProvider.ts';
@@ -18,6 +18,13 @@ import { buildClosedEntityUniverse } from './towerRushQuestionProvider.ts';
 export const DAILY_CHALLENGE_TOTAL_FLOORS = 7 as const;
 export const DAILY_CHALLENGE_FLOOR_DURATION_MS = 30_000;
 export const DAILY_CHALLENGE_GENERATOR_VERSION = 'daily-expert-v1';
+export const DAILY_CLASSIC_GENERATOR_VERSION = 'daily-classic-v1';
+
+export type DailyChallengeMode = 'expert' | 'classic';
+
+export function isDailyChallengeMode(raw: unknown): raw is DailyChallengeMode {
+  return raw === 'expert' || raw === 'classic';
+}
 
 export const EXPERT_MAX_CANONICAL_ANSWERS_BY_FLOOR: Readonly<Record<number, number>> =
   Object.freeze({
@@ -32,7 +39,8 @@ export const EXPERT_MAX_CANONICAL_ANSWERS_BY_FLOOR: Readonly<Record<number, numb
 
 export type DailyChallengeQuestionOrigin =
   | 'curated_expert'
-  | 'curated_expert_single';
+  | 'curated_expert_single'
+  | 'curated_classic';
 
 export interface DailyChallengePreparedQuestion {
   readonly floor: number;
@@ -52,6 +60,7 @@ export interface DailyChallengePreparedQuestion {
 
 export interface DailyChallengeDefinition {
   readonly challengeDate: string; // YYYY-MM-DD (UTC)
+  readonly mode?: DailyChallengeMode; // defaults to 'expert' for backwards compatibility
   readonly topicId: string;
   readonly topicName: string;
   readonly generatorVersion: string;
@@ -685,12 +694,156 @@ export function generateDailyChallengeDefinition(
     ok: true,
     definition: {
       challengeDate,
+      mode: 'expert',
       topicId,
       topicName,
       generatorVersion,
       seedHash,
       questions: Object.freeze(preparedQuestions),
       witnessRouteCanonicalIds: built.witnessRoute,
+      createdAt,
+    },
+  };
+}
+
+export interface GenerateDailyClassicChallengeOptions {
+  readonly challengeDate: string;
+  readonly excludeTopicId?: string;
+  readonly topicIdOverride?: string;
+  readonly generatorVersion?: string;
+  readonly createdAt?: string;
+}
+
+/**
+ * Generates a deterministic 7-floor Classic Daily Challenge by reusing the canonical
+ * Classic tower builder (`buildLocalTowerQuestions`) over `ALL_TOPICS`.
+ * Guarantees a distinct topic from Expert when `excludeTopicId` is provided.
+ */
+export function generateDailyClassicChallengeDefinition(
+  options: GenerateDailyClassicChallengeOptions
+): GenerateDailyChallengeResult {
+  const {
+    challengeDate,
+    excludeTopicId,
+    generatorVersion = DAILY_CLASSIC_GENERATOR_VERSION,
+    createdAt = new Date().toISOString(),
+  } = options;
+
+  if (!isValidUtcDateString(challengeDate)) {
+    return {
+      ok: false,
+      code: 'INVALID_DATE',
+      message: `Fecha UTC inválida para el reto diario clásico: "${challengeDate}". Se esperaba formato YYYY-MM-DD.`,
+    };
+  }
+
+  const allIds = ALL_TOPICS.map((t) => t.id).sort();
+  const eligible = excludeTopicId ? allIds.filter((id) => id !== excludeTopicId) : allIds;
+  if (eligible.length === 0) {
+    return {
+      ok: false,
+      code: 'NO_ELIGIBLE_TOPICS',
+      message: 'No hay temáticas disponibles distintas a la del Reto Diario Experto.',
+    };
+  }
+
+  const topicId =
+    options.topicIdOverride && eligible.includes(options.topicIdOverride)
+      ? options.topicIdOverride
+      : (() => {
+          const digest = crypto
+            .createHash('sha256')
+            .update(`${generatorVersion}:${challengeDate}:classic-topic`, 'utf8')
+            .digest();
+          const idx = digest.readUInt32BE(0) % eligible.length;
+          return eligible[idx];
+        })();
+
+  const topic = getTopicById(topicId);
+  const topicName = topic?.name ?? topicId;
+  const seedHash = crypto
+    .createHash('sha256')
+    .update(`${generatorVersion}:${challengeDate}:classic:${topicId}`, 'utf8')
+    .digest('hex');
+
+  const classicQuestions = buildLocalTowerQuestions(topicId);
+  if (classicQuestions.length !== DAILY_CHALLENGE_TOTAL_FLOORS) {
+    return {
+      ok: false,
+      code: 'NO_SOLVABLE_SEQUENCE',
+      message: `La torre clásica para "${topicId}" no devolvió ${DAILY_CHALLENGE_TOTAL_FLOORS} pisos.`,
+    };
+  }
+
+  const preparedQuestions: DailyChallengePreparedQuestion[] = [];
+  const witnessRoute: string[] = [];
+  const usedWitness = new Set<string>();
+
+  for (let idx = 0; idx < classicQuestions.length; idx += 1) {
+    const q = classicQuestions[idx];
+    const floor = idx + 1;
+
+    const byId = new Map<string, KnownAnswer>();
+    for (const ka of q.knownAnswers) {
+      const cid = resolveEquivalentCanonicalId(ka.canonicalId);
+      if (!cid || byId.has(cid)) continue;
+      byId.set(cid, {
+        canonicalId: cid,
+        canonicalName: ka.canonicalName,
+        aliases: [...ka.aliases],
+      });
+    }
+    const knownAnswers = Array.from(byId.values());
+    const allowedCanonicalIds = knownAnswers.map((k) => k.canonicalId).sort();
+    if (allowedCanonicalIds.length === 0) {
+      return {
+        ok: false,
+        code: 'NO_SOLVABLE_SEQUENCE',
+        message: `La pregunta clásica del piso ${floor} en "${topicId}" no tiene respuestas válidas.`,
+      };
+    }
+
+    const rawObviousId = q.mostObviousCanonicalId
+      ? resolveEquivalentCanonicalId(q.mostObviousCanonicalId)
+      : '';
+    const obviousEntity =
+      (rawObviousId ? byId.get(rawObviousId) : undefined) ?? knownAnswers[0];
+    const alternativeAnswers = knownAnswers
+      .filter((k) => k.canonicalId !== obviousEntity.canonicalId)
+      .map((k) => k.canonicalName);
+
+    const witnessPick =
+      allowedCanonicalIds.find((cid) => !usedWitness.has(cid)) ?? obviousEntity.canonicalId;
+    usedWitness.add(witnessPick);
+    witnessRoute.push(witnessPick);
+
+    preparedQuestions.push({
+      floor,
+      opaqueQuestionId: buildOpaqueQuestionId(seedHash, floor, q.id),
+      prompt: q.prompt.trim(),
+      difficultyLabel: getDifficultyForLevel(floor),
+      origin: 'curated_classic',
+      sourceQuestionId: q.id,
+      allowedCanonicalIds,
+      knownAnswers,
+      mostObviousCanonicalId: obviousEntity.canonicalId,
+      mostObviousAnswer: obviousEntity.canonicalName,
+      alternativeAnswers,
+      referenceNotes: q.referenceNotes ?? '',
+    });
+  }
+
+  return {
+    ok: true,
+    definition: {
+      challengeDate,
+      mode: 'classic',
+      topicId,
+      topicName,
+      generatorVersion,
+      seedHash,
+      questions: Object.freeze(preparedQuestions),
+      witnessRouteCanonicalIds: Object.freeze(witnessRoute),
       createdAt,
     },
   };
