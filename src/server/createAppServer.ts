@@ -538,6 +538,10 @@ export function createAnimeTowerServer(
     onWarn: (msg) => logServerWarn(msg, null),
   });
 
+  app.get('/api/ping', (_req, res) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
   app.get('/api/health', async (req, res) => {
     const clientIp = resolveExpressClientIp(req);
     const wantsProbe =

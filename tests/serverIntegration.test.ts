@@ -162,6 +162,70 @@ describe('Integración local — Servidor Express HTTP y WebSocket (/ws/rooms) c
     expect(await notFoundRes.json()).toEqual({ error: 'Endpoint no encontrado.' });
   });
 
+  it('expone GET /api/ping ligero sin consultar PostgreSQL ni Gemini y rechaza métodos no implementados', async () => {
+    const queryMock = vi.fn().mockRejectedValue(new Error('DB query should not be called'));
+    const withTransactionMock = vi
+      .fn()
+      .mockRejectedValue(new Error('DB transaction should not be called'));
+    const pingMock = vi.fn().mockResolvedValue({
+      configured: true,
+      ok: true,
+      driver: 'pg' as const,
+      latencyMs: 5,
+    });
+    const probeMock = vi.fn().mockResolvedValue({
+      ok: true,
+      model: 'gemini-3.5-flash-lite',
+      latencyMs: 120,
+      summary: 'Sonda simulada OK',
+    });
+    const getHealthDiagnosticsMock = vi.fn().mockReturnValue({
+      pinnedModel: null,
+      fallbackModel: null,
+      circuitOpen: false,
+      consecutiveFailures: 0,
+    });
+
+    const { baseUrl } = await startTestServer({
+      database: {
+        driverName: 'pg',
+        isConfigured: () => false,
+        query: queryMock,
+        withTransaction: withTransactionMock,
+        ping: pingMock,
+        close: vi.fn().mockResolvedValue(undefined),
+      },
+      enableDailyChallengeScheduler: false,
+      closeDatabaseOnShutdown: false,
+      probeGemini: probeMock,
+      getHealthDiagnostics: getHealthDiagnosticsMock,
+    });
+
+    const pingRes = await fetch(`${baseUrl}/api/ping`);
+    expect(pingRes.status).toBe(200);
+    expect(pingRes.headers.get('content-type')).toContain('application/json');
+    expect(await pingRes.json()).toEqual({ status: 'ok' });
+
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(withTransactionMock).not.toHaveBeenCalled();
+    expect(pingMock).not.toHaveBeenCalled();
+    expect(probeMock).not.toHaveBeenCalled();
+    expect(getHealthDiagnosticsMock).not.toHaveBeenCalled();
+
+    for (const method of ['POST', 'PUT', 'DELETE', 'PATCH'] as const) {
+      const res = await fetch(`${baseUrl}/api/ping`, { method });
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: 'Endpoint no encontrado.' });
+    }
+
+    // Confirm /api/health keeps calling database health check and diagnostics
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    expect(healthRes.status).toBe(200);
+    expect(pingMock).toHaveBeenCalledTimes(1);
+    expect(getHealthDiagnosticsMock).toHaveBeenCalledTimes(1);
+    expect(probeMock).not.toHaveBeenCalled();
+  });
+
   it('valida payloads y conecta mocks en /api/questions/* y /api/answers/validate', async () => {
     const validateMock = vi.fn().mockResolvedValue({
       isValid: true,
