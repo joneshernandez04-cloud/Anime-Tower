@@ -71,14 +71,27 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    const indexFile = path.join(distDir, 'index.html');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
+    app.get('/', (_req, res) => {
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build not found');
       }
+    });
+    app.get('*', (req, res) => {
+      const acceptsHtml = req.accepts('html') === 'html' && !path.extname(req.path);
+      if (acceptsHtml) {
+        res
+          .status(404)
+          .type('html')
+          .send(
+            '<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>404 — ANIME TOWER</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#101426;color:#F7F2E7;font-family:system-ui,sans-serif;text-align:center;padding:24px"><main><h1 style="margin:0 0 8px">404 — Página no encontrada</h1><p style="margin:0 0 20px;opacity:.85">Esta ruta no existe en ANIME TOWER.</p><a href="/" style="display:inline-block;padding:10px 18px;background:#F4C869;color:#101426;text-decoration:none;font-weight:700;border-radius:6px">Volver al inicio</a></main></body></html>',
+          );
+        return;
+      }
+      res.status(404).type('text/plain').send('Not found');
     });
   }
 
